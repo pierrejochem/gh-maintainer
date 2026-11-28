@@ -16,7 +16,7 @@ let published: StoredEvent[];
 const publish = (e: StoredEvent): void => void published.push(e);
 
 function pr(over: Partial<PrDetails> = {}): PrDetails {
-  return { number: 7, title: 'Bump x', body: '', checks: 'success', mergeable: true, conflict: false, state: 'open', merged: false, headRef: 'dependabot/x', ...over };
+  return { number: 7, title: 'Bump x', body: '', checks: 'success', mergeable: true, conflict: false, state: 'open', merged: false, headRef: 'dependabot/x', headSha: 'sha-checked', ...over };
 }
 
 type Fake = GitHub & { getPr: ReturnType<typeof vi.fn>; mergePr: ReturnType<typeof vi.fn>; closeApprovalComment: ReturnType<typeof vi.fn>; comment: ReturnType<typeof vi.fn> };
@@ -51,7 +51,7 @@ describe('approve()', () => {
     expect(await approve(db, gh, ID, publish)).toEqual({ ok: true });
     expect(gh.getPr).toHaveBeenCalledWith('r', 7);
     expect(gh.mergePr).toHaveBeenCalledTimes(1);
-    expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash');
+    expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash', 'sha-checked');
     expect(status()).toBe('merged');
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({ runId: 'server', type: 'pr.merged', repo: 'r', data: { pr: 7, title: 'Bump x' } });
@@ -127,11 +127,35 @@ describe('approve()', () => {
     expect(gh.mergePr).toHaveBeenCalledTimes(1);
   });
 
+  test('a reject while an approve is in flight: 409 approval in progress', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const gh = fakeGh(async () => {
+      await gate;
+      return pr();
+    });
+    const first = approve(db, gh, ID, publish);
+    expect(await reject(db, gh, ID, 'no', publish)).toEqual({ ok: false, status: 409, reason: 'approval in progress' });
+    expect(gh.closeApprovalComment).not.toHaveBeenCalled();
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(status()).toBe('merged');
+  });
+
+  test('head moved between check and merge (GitHub 409): 409 pr changed, re-check, still open', async () => {
+    const gh = fakeGh();
+    gh.mergePr.mockRejectedValueOnce(Object.assign(new Error('Head branch was modified. Review and try the merge again.'), { status: 409 }));
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'pr changed, re-check' });
+    expect(status()).toBe('open');
+    expect(published).toEqual([]);
+  });
+
   test('the lock is released after a GitHub error', async () => {
     const gh = fakeGh();
     gh.mergePr.mockRejectedValueOnce(new Error('boom'));
     await expect(approve(db, gh, ID, publish)).rejects.toThrow();
     expect(status()).toBe('open');
+    expect(published).toEqual([]);
     expect(await approve(db, gh, ID, publish)).toEqual({ ok: true });
   });
 });
@@ -192,7 +216,7 @@ describe('routes', () => {
     const res = await post(`/approve/${URL_ID}`);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ ok: true });
-    expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash');
+    expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash', 'sha-checked');
     expect(seen.map((e) => e.type)).toEqual(['pr.merged']);
     expect(status()).toBe('merged');
   });
@@ -201,7 +225,7 @@ describe('routes', () => {
     expect((await post(`/approve/${URL_ID}`)).statusCode).toBe(200);
   });
 
-  test('a repo#pr id with an encoded slash or hash resolves', async () => {
+  test('a repo#pr id with an encoded hash, dots and dashes resolves', async () => {
     request('my.repo-x', 12);
     const res = await post(`/approve/${encodeURIComponent('my.repo-x#12')}`);
     expect(res.statusCode).toBe(200);
@@ -225,6 +249,14 @@ describe('routes', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ ok: false, reason: 'approval not open' });
     expect(gh.mergePr).toHaveBeenCalledTimes(1);
+  });
+
+  test('GitHub 409 on merge maps to 409 pr changed, re-check', async () => {
+    gh.mergePr.mockRejectedValueOnce(Object.assign(new Error('Head branch was modified'), { status: 409 }));
+    const res = await post(`/approve/${URL_ID}`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ ok: false, reason: 'pr changed, re-check' });
+    expect(status()).toBe('open');
   });
 
   test('rate limit maps to 503, approval stays open', async () => {

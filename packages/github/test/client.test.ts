@@ -113,7 +113,7 @@ test('a failing commit status makes checks failure even when check-runs pass', a
   expect(p?.body).toBe('');
 });
 
-test('getPr returns the snapshot plus state, merged and headRef', async () => {
+test('getPr returns the snapshot plus state, merged, headRef and headSha', async () => {
   nock(API)
     .get(`${R}/pulls/7`)
     .reply(200, pull(7, 'dependabot[bot]', { state: 'closed', merged: true, mergeable: null, mergeable_state: 'unknown' }));
@@ -129,6 +129,7 @@ test('getPr returns the snapshot plus state, merged and headRef', async () => {
     state: 'closed',
     merged: true,
     headRef: 'branch-7',
+    headSha: 'sha7',
   });
 });
 
@@ -400,6 +401,27 @@ test('mergePr squash-merges', async () => {
     .reply(200, { merged: true });
   await gh().mergePr('r', 3, 'squash');
   expect(scope.isDone()).toBe(true);
+});
+
+test('mergePr without a sha sends no sha', async () => {
+  const scope = nock(API)
+    .put(`${R}/pulls/3/merge`, (b) => b.merge_method === 'squash' && !('sha' in b))
+    .reply(200, { merged: true });
+  await gh().mergePr('r', 3, 'squash');
+  expect(scope.isDone()).toBe(true);
+});
+
+test('mergePr pins the merge to the given head sha', async () => {
+  const scope = nock(API)
+    .put(`${R}/pulls/3/merge`, (b) => b.merge_method === 'squash' && b.sha === 'abc123')
+    .reply(200, { merged: true });
+  await gh().mergePr('r', 3, 'squash', 'abc123');
+  expect(scope.isDone()).toBe(true);
+});
+
+test('mergePr on a moved head rejects with status 409', async () => {
+  nock(API).put(`${R}/pulls/3/merge`).reply(409, { message: 'Head branch was modified. Review and try the merge again.' });
+  await expect(gh().mergePr('r', 3, 'squash', 'old')).rejects.toMatchObject({ status: 409 });
 });
 
 test('comment and closeApprovalComment post issue comments', async () => {

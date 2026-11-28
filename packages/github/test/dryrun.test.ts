@@ -16,6 +16,7 @@ function fake(): GitHub {
       state: 'open' as const,
       merged: false,
       headRef: 'h',
+      headSha: 's',
     })),
     failedJobLogs: vi.fn(async () => 'logs'),
     listBranches: vi.fn(async () => []),
@@ -81,4 +82,10 @@ test('read methods pass through to the inner client', async () => {
 
 test('approvalClosedBody includes the reason', () => {
   expect(approvalClosedBody('superseded')).toContain('superseded');
+});
+
+test('would_merge carries the pinned sha when given', async () => {
+  const emit = vi.fn();
+  await withDryRun(fake(), emit).mergePr('r', 1, 'squash', 'abc123');
+  expect(emit.mock.calls).toEqual([['action.would_merge', 'r', { pr: 1, method: 'squash', sha: 'abc123' }]]);
 });

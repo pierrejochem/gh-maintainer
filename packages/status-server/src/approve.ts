@@ -32,6 +32,10 @@ function emit(db: Db, publish: (e: StoredEvent) => void, repo: string, type: Age
   ingest(db, [{ runId: 'server', ts: new Date().toISOString(), type, repo, data }], publish);
 }
 
+function httpStatus(err: unknown): unknown {
+  return typeof err === 'object' && err !== null ? (err as { status?: unknown }).status : undefined;
+}
+
 const fail = (status: 404 | 409, reason: string): ApprovalResult => ({ ok: false, status, reason });
 
 /**
@@ -75,7 +79,13 @@ export function approve(db: Db, gh: GitHub, id: string, publish: (e: StoredEvent
     if (details.checks !== 'success') return fail(409, 'checks not green');
     if (details.mergeable !== true) return fail(409, 'not mergeable');
 
-    await call(() => gh.mergePr(repo, pr, 'squash'));
+    try {
+      // Pinned to the sha whose checks were just read: a push in between makes GitHub answer 409.
+      await gh.mergePr(repo, pr, 'squash', details.headSha);
+    } catch (err) {
+      if (httpStatus(err) === 409) return fail(409, 'pr changed, re-check');
+      throw new GitHubCallError(err);
+    }
     emit(db, publish, repo, 'pr.merged', { pr, title });
     return { ok: true };
   });

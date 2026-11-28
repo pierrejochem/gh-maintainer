@@ -18,8 +18,8 @@ export function withDryRun(gh: GitHub, emit: DryRunEmit): GitHub {
     listWorkflowFiles: (repo) => gh.listWorkflowFiles(repo),
     rateRemaining: () => gh.rateRemaining(),
 
-    async mergePr(repo, pr, method) {
-      emit('action.would_merge', repo, { pr, method });
+    async mergePr(repo, pr, method, sha) {
+      emit('action.would_merge', repo, { pr, method, ...(sha !== undefined ? { sha } : {}) });
     },
     async comment(repo, pr, body) {
       emit('action.would_comment', repo, { pr, body });

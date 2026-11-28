@@ -11,7 +11,8 @@ export interface RepoSummary {
   empty: boolean;
 }
 
-export type PrDetails = PrSnapshot & { state: 'open' | 'closed'; merged: boolean; headRef: string };
+/** headSha: the head commit the checks were read for; pass it to mergePr to pin the merge. */
+export type PrDetails = PrSnapshot & { state: 'open' | 'closed'; merged: boolean; headRef: string; headSha: string };
 
 export interface AlertsResult {
   findings: Finding[];
@@ -32,7 +33,8 @@ export interface GitHub {
   /** Last seen `x-ratelimit-remaining`; Infinity until a response has been seen. */
   rateRemaining(): number;
   // writes
-  mergePr(repo: string, pr: number, method: 'squash'): Promise<void>;
+  /** With `sha`, GitHub merges only if the head is still that commit (409 otherwise). */
+  mergePr(repo: string, pr: number, method: 'squash', sha?: string): Promise<void>;
   comment(repo: string, pr: number, body: string): Promise<void>;
   closeApprovalComment(repo: string, pr: number, reason: string): Promise<void>;
   deleteBranch(repo: string, name: string): Promise<void>;
@@ -230,6 +232,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       state: p.state === 'closed' ? 'closed' : 'open',
       merged: p.merged === true,
       headRef: p.head.ref,
+      headSha: p.head.sha,
     };
   }
 
@@ -461,8 +464,8 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       return remaining;
     },
 
-    async mergePr(repo, pr, method) {
-      await octokit.rest.pulls.merge({ ...r(repo), pull_number: pr, merge_method: method });
+    async mergePr(repo, pr, method, sha) {
+      await octokit.rest.pulls.merge({ ...r(repo), pull_number: pr, merge_method: method, ...(sha !== undefined ? { sha } : {}) });
     },
 
     async comment(repo, pr, body) {

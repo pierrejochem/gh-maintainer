@@ -96,10 +96,17 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       const title = needString(e, 'title');
       const url = needString(e, 'url');
       if (!APPROVAL_REASONS.has(e.data.reason)) fail(e, 'invalid reason');
+      const id = `${repo}#${pr}`;
+      // The agent re-requests every run while the PR is open. A human reject sticks
+      // until the request changes (new Dependabot version = new title, or a new reason).
+      const prev = db.prepare('SELECT title, reason, status FROM approvals WHERE id = ?').get(id) as
+        | { title: string; reason: string; status: string }
+        | undefined;
+      if (prev?.status === 'rejected' && prev.title === title && prev.reason === e.data.reason) return [];
       db.prepare(
         `INSERT INTO approvals (id, repo, pr, title, url, reason, status) VALUES (?, ?, ?, ?, ?, ?, 'open')
          ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, reason = excluded.reason, status = 'open'`,
-      ).run(`${repo}#${pr}`, repo, pr, title, url, e.data.reason);
+      ).run(id, repo, pr, title, url, e.data.reason);
       return [];
     }
 

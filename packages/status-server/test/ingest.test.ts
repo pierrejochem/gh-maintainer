@@ -1,6 +1,6 @@
 import type { AgentEvent, Finding, FindingSource, StoredEvent } from '@ghm/core';
 import { findingId } from '@ghm/core';
-import { beforeEach, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
 import { getState, ingest, lastFixAttempt, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
 
@@ -120,6 +120,39 @@ test('approval.rejected and approval.closed set the approval status', () => {
     { id: 'r#8', status: 'closed' },
   ]);
   expect(getState(db).approvals).toEqual([]);
+});
+
+describe('approval.requested after a reject', () => {
+  const req = { pr: 7, title: 'Bump x from 1 to 2', url: 'https://github.com/pierrejochem/r/pull/7', reason: 'major' };
+  const status = () => rows("SELECT status FROM approvals WHERE id = 'r#7'");
+  beforeEach(() => {
+    run([ev('approval.requested', req, 'r'), ev('approval.rejected', { pr: 7, reason: 'no' }, 'r')]);
+    published = [];
+  });
+
+  test('same title and reason: stays rejected, but the event is stored and published', () => {
+    run([ev('approval.requested', req, 'r')]);
+    expect(status()).toEqual([{ status: 'rejected' }]);
+    expect(getState(db).approvals).toEqual([]);
+    expect(published.map((e) => e.type)).toEqual(['approval.requested']);
+    expect(rows("SELECT COUNT(*) AS n FROM events WHERE type = 'approval.requested'")).toEqual([{ n: 2 }]);
+  });
+
+  test('changed title (new version): reopened', () => {
+    run([ev('approval.requested', { ...req, title: 'Bump x from 1 to 3' }, 'r')]);
+    expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: 'Bump x from 1 to 3', url: req.url, reason: 'major', status: 'open' }]);
+  });
+
+  test('changed reason (major -> ai-fix): reopened', () => {
+    run([ev('approval.requested', { ...req, reason: 'ai-fix' }, 'r')]);
+    expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: req.title, url: req.url, reason: 'ai-fix', status: 'open' }]);
+  });
+
+  test('a closed approval still reopens on the same request', () => {
+    run([ev('approval.requested', { ...req, pr: 8 }, 'r'), ev('approval.closed', { pr: 8, reason: 'pr closed' }, 'r')]);
+    run([ev('approval.requested', { ...req, pr: 8 }, 'r')]);
+    expect(rows("SELECT status FROM approvals WHERE id = 'r#8'")).toEqual([{ status: 'open' }]);
+  });
 });
 
 test('pr.merged without an approval creates none', () => {

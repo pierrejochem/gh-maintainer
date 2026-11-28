@@ -1,0 +1,30 @@
+import type { Approval } from './events.js';
+import type { Finding } from './findings.js';
+
+export interface RunRow {
+  id: string;
+  status: 'running' | 'finished' | 'aborted' | 'error';
+  startedAt: string;
+  finishedAt?: string;
+  totals?: Record<string, number>;
+}
+
+export interface RepoRow {
+  name: string;
+  status: 'ok' | 'pending' | 'failing' | 'error' | 'skipped';
+  lastRunId: string;
+  message?: string;
+}
+
+/** Snapshot served by the status server's `/state` route. */
+export interface StateSnapshot {
+  /** Most recently started run, or null when no run was ever seen. */
+  run: RunRow | null;
+  repos: RepoRow[];
+  /** Open approvals only. */
+  approvals: Approval[];
+  /** Open findings only. */
+  findings: Finding[];
+  /** Highest stored event id (0 when there are none). */
+  lastEventId: number;
+}

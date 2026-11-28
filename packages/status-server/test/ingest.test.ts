@@ -1,0 +1,245 @@
+import type { AgentEvent, Finding, FindingSource, StoredEvent } from '@ghm/core';
+import { findingId } from '@ghm/core';
+import { beforeEach, expect, test } from 'vitest';
+import type { Db } from '../src/index.js';
+import { getState, ingest, lastFixAttempt, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
+
+const RUN1 = '2026-11-28T10:00:00.000Z';
+const RUN2 = '2026-11-28T12:00:00.000Z';
+
+let db: Db;
+let published: StoredEvent[];
+
+beforeEach(() => {
+  db = openDb(':memory:');
+  published = [];
+});
+
+function run(events: AgentEvent[]): void {
+  ingest(db, events, (e) => published.push(e));
+}
+
+function ev(type: AgentEvent['type'], data: Record<string, unknown> = {}, repo?: string, extra: Partial<AgentEvent> = {}): AgentEvent {
+  return { runId: RUN1, ts: '2026-11-28T10:00:01.000Z', type, ...(repo ? { repo } : {}), data, ...extra };
+}
+
+function finding(repo: string, source: FindingSource, rule: string, location = ''): Finding {
+  return { id: findingId(repo, source, rule, location), repo, source, rule, severity: 'high', title: `${rule} title`, location };
+}
+
+function rows(sql: string): unknown[] {
+  return db.prepare(sql).all();
+}
+
+test('every event is stored and published with increasing ids', () => {
+  run([ev('run.started', { dryRun: false }), ev('pr.pending', { pr: 1, title: 't' }, 'r'), ev('action.would_merge', { pr: 2 }, 'r')]);
+  expect(published.map((e) => e.type)).toEqual(['run.started', 'pr.pending', 'action.would_merge']);
+  expect(published.map((e) => e.id)).toEqual([1, 2, 3]);
+  expect(published[1]).toEqual({ id: 2, runId: RUN1, ts: '2026-11-28T10:00:01.000Z', type: 'pr.pending', repo: 'r', data: { pr: 1, title: 't' } });
+  const stored = rows('SELECT id, runId, ts, type, repo, data FROM events ORDER BY id') as { data: string; repo: string | null }[];
+  expect(stored).toHaveLength(3);
+  expect(JSON.parse(stored[1]!.data)).toEqual({ pr: 1, title: 't' });
+  expect(stored[0]!.repo).toBeNull();
+  expect(getState(db).lastEventId).toBe(3);
+});
+
+test('empty database yields an empty snapshot', () => {
+  expect(getState(db)).toEqual({ run: null, repos: [], approvals: [], findings: [], lastEventId: 0 });
+});
+
+test('run.started inserts a running run', () => {
+  run([ev('run.started', { dryRun: true }, undefined, { ts: RUN1 })]);
+  expect(getState(db).run).toEqual({ id: RUN1, status: 'running', startedAt: RUN1 });
+});
+
+test('a second run.started aborts the first (killed agent pod)', () => {
+  run([ev('run.started', {}, undefined, { ts: RUN1 })]);
+  run([ev('run.started', {}, undefined, { runId: RUN2, ts: RUN2 })]);
+  expect(getState(db).run).toEqual({ id: RUN2, status: 'running', startedAt: RUN2 });
+  expect(rows('SELECT id, status FROM runs ORDER BY startedAt')).toEqual([
+    { id: RUN1, status: 'aborted' },
+    { id: RUN2, status: 'running' },
+  ]);
+});
+
+test('run.finished sets finished, finishedAt and totals', () => {
+  const totals = { merged: 2, approvals: 1, fixes: 0, branchesDeleted: 3, errors: 0, rateLimited: 0 };
+  run([ev('run.started', {}, undefined, { ts: RUN1 }), ev('run.finished', totals, undefined, { ts: '2026-11-28T10:30:00.000Z' })]);
+  expect(getState(db).run).toEqual({ id: RUN1, status: 'finished', startedAt: RUN1, finishedAt: '2026-11-28T10:30:00.000Z', totals });
+});
+
+test('run.rate_limited with null remaining is stored without other effects', () => {
+  run([ev('run.started', {}, undefined, { ts: RUN1 }), ev('run.rate_limited', { remaining: null })]);
+  expect(published.map((e) => e.type)).toEqual(['run.started', 'run.rate_limited']);
+  expect(getState(db).run?.status).toBe('running');
+});
+
+test('repo.started creates a pending repo, but keeps the status of a known repo', () => {
+  run([ev('repo.started', {}, 'a')]);
+  expect(getState(db).repos).toEqual([{ name: 'a', status: 'pending', lastRunId: RUN1 }]);
+  run([ev('repo.done', { status: 'ok', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 }, 'a')]);
+  run([ev('repo.started', {}, 'a', { runId: RUN2 })]);
+  expect(getState(db).repos).toEqual([{ name: 'a', status: 'ok', lastRunId: RUN2 }]);
+});
+
+test('repo.done sets data.status and repo.error sets error with message', () => {
+  run([
+    ev('repo.started', {}, 'a'),
+    ev('repo.started', {}, 'b'),
+    ev('repo.done', { status: 'failing' }, 'a'),
+    ev('repo.error', { message: 'boom' }, 'b'),
+  ]);
+  expect(getState(db).repos).toEqual([
+    { name: 'a', status: 'failing', lastRunId: RUN1 },
+    { name: 'b', status: 'error', lastRunId: RUN1, message: 'boom' },
+  ]);
+  run([ev('repo.done', { status: 'ok' }, 'b', { runId: RUN2 })]);
+  expect(getState(db).repos[1]).toEqual({ name: 'b', status: 'ok', lastRunId: RUN2 });
+});
+
+test('approval.requested upserts an open approval; pr.merged closes it; a re-request reopens it', () => {
+  const req = { pr: 7, title: 'Bump x', url: 'https://github.com/pierrejochem/r/pull/7', reason: 'major' };
+  run([ev('approval.requested', req, 'r')]);
+  expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: 'Bump x', url: req.url, reason: 'major', status: 'open' }]);
+
+  run([ev('pr.merged', { pr: 7, title: 'Bump x' }, 'r')]);
+  expect(getState(db).approvals).toEqual([]);
+  expect(rows("SELECT status FROM approvals WHERE id = 'r#7'")).toEqual([{ status: 'merged' }]);
+
+  run([ev('approval.requested', { ...req, title: 'Fix y', reason: 'ai-fix' }, 'r')]);
+  expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: 'Fix y', url: req.url, reason: 'ai-fix', status: 'open' }]);
+  expect(rows('SELECT COUNT(*) AS n FROM approvals')).toEqual([{ n: 1 }]);
+});
+
+test('pr.merged without an approval creates none', () => {
+  run([ev('pr.merged', { pr: 3, title: 't' }, 'r')]);
+  expect(rows('SELECT COUNT(*) AS n FROM approvals')).toEqual([{ n: 0 }]);
+});
+
+test('pr.fix_pushed and pr.fix_failed record fix attempts; action.would_push_fix does not', () => {
+  expect(lastFixAttempt(db, 'r', 5)).toBeNull();
+  run([ev('pr.fix_pushed', { pr: 5, sha: 'abc' }, 'r', { ts: '2026-11-28T10:00:05.000Z' })]);
+  expect(lastFixAttempt(db, 'r', 5)).toBe('2026-11-28T10:00:05.000Z');
+  run([ev('pr.fix_failed', { pr: 5, status: 'failed', summary: 's' }, 'r', { ts: '2026-11-28T11:00:00.000Z' })]);
+  expect(lastFixAttempt(db, 'r', 5)).toBe('2026-11-28T11:00:00.000Z');
+  run([ev('action.would_push_fix', { pr: 6, summary: 's' }, 'r')]);
+  expect(lastFixAttempt(db, 'r', 6)).toBeNull();
+  expect(lastFixAttempt(db, 'other', 5)).toBeNull();
+});
+
+test('repo.findings stores added findings and publishes finding.new derived events', () => {
+  const f1 = finding('r', 'hygiene', 'no-security-md');
+  const f2 = finding('r', 'workflow', 'pull-request-target', '.github/workflows/ci.yml');
+  run([ev('repo.findings', { sources: ['hygiene', 'workflow'], findings: [f1, f2] }, 'r', { ts: '2026-11-28T10:00:09.000Z' })]);
+  expect(published.map((e) => e.type)).toEqual(['repo.findings', 'finding.new', 'finding.new']);
+  expect(published[1]).toEqual({ id: 2, runId: RUN1, ts: '2026-11-28T10:00:09.000Z', type: 'finding.new', repo: 'r', data: f1 });
+  expect(published[2]!.data).toEqual(f2);
+  expect(getState(db).findings).toEqual([f1, f2]);
+  const stored = rows("SELECT id, runId, ts, type FROM events WHERE type = 'finding.new' ORDER BY id");
+  expect(stored).toEqual([
+    { id: 2, runId: RUN1, ts: '2026-11-28T10:00:09.000Z', type: 'finding.new' },
+    { id: 3, runId: RUN1, ts: '2026-11-28T10:00:09.000Z', type: 'finding.new' },
+  ]);
+});
+
+test('repo.findings sent twice with the same findings publishes finding.new once', () => {
+  const f1 = finding('r', 'hygiene', 'no-security-md');
+  const data = { sources: ['hygiene'], findings: [f1] };
+  run([ev('repo.findings', data, 'r')]);
+  run([ev('repo.findings', data, 'r', { runId: RUN2 })]);
+  expect(published.filter((e) => e.type === 'finding.new')).toHaveLength(1);
+  expect(getState(db).findings).toEqual([f1]);
+});
+
+test('repo.findings resolves missing findings of scanned sources only', () => {
+  const h = finding('r', 'hygiene', 'no-security-md');
+  const t = finding('r', 'trivy', 'CVE-1', 'package-lock.json');
+  const other = finding('s', 'hygiene', 'no-security-md');
+  run([ev('repo.findings', { sources: ['hygiene', 'trivy'], findings: [h, t] }, 'r')]);
+  run([ev('repo.findings', { sources: ['hygiene'], findings: [other] }, 's')]);
+  published = [];
+  // trivy did not run this time, so its finding stays open; hygiene ran and h is gone.
+  run([ev('repo.findings', { sources: ['hygiene'], findings: [] }, 'r', { runId: RUN2, ts: RUN2 })]);
+  expect(published.map((e) => [e.type, e.data])).toEqual([
+    ['repo.findings', { sources: ['hygiene'], findings: [] }],
+    ['finding.resolved', { id: h.id }],
+  ]);
+  expect(published[1]).toMatchObject({ runId: RUN2, ts: RUN2, repo: 'r' });
+  expect(getState(db).findings).toEqual([t, other]);
+  expect(rows(`SELECT status FROM findings WHERE id = '${h.id}'`)).toEqual([{ status: 'resolved' }]);
+});
+
+test('a resolved finding that reappears is reopened, not duplicated', () => {
+  const h = finding('r', 'hygiene', 'no-security-md');
+  run([ev('repo.findings', { sources: ['hygiene'], findings: [h] }, 'r')]);
+  run([ev('repo.findings', { sources: ['hygiene'], findings: [] }, 'r')]);
+  expect(getState(db).findings).toEqual([]);
+  published = [];
+  run([ev('repo.findings', { sources: ['hygiene'], findings: [h] }, 'r')]);
+  expect(published.map((e) => e.type)).toEqual(['repo.findings', 'finding.new']);
+  expect(getState(db).findings).toEqual([h]);
+  expect(rows('SELECT COUNT(*) AS n FROM findings')).toEqual([{ n: 1 }]);
+});
+
+test('repo.findings updates scan_meta only when a local scanner source is present', () => {
+  run([ev('repo.findings', { sources: ['hygiene', 'workflow'], findings: [] }, 'r')]);
+  expect(lastLocalScan(db, 'r')).toBeNull();
+  run([ev('repo.findings', { sources: ['hygiene', 'osv'], findings: [] }, 'r', { ts: '2026-11-28T10:05:00.000Z' })]);
+  expect(lastLocalScan(db, 'r')).toBe('2026-11-28T10:05:00.000Z');
+  run([ev('repo.findings', { sources: ['gitleaks'], findings: [] }, 'r', { ts: '2026-11-29T10:05:00.000Z' })]);
+  expect(lastLocalScan(db, 'r')).toBe('2026-11-29T10:05:00.000Z');
+  expect(lastLocalScan(db, 'other')).toBeNull();
+});
+
+test('malformed data on a known type is stored but skipped; the rest of the batch still applies', () => {
+  const f1 = finding('r', 'hygiene', 'no-security-md');
+  expect(() =>
+    run([
+      ev('approval.requested', { title: 't', url: 'u', reason: 'major' }, 'r'), // missing pr
+      ev('pr.fix_pushed', { sha: 'abc' }, 'r'), // missing pr
+      ev('repo.done', { status: 'weird' }, 'r'),
+      ev('repo.findings', { sources: ['hygiene'], findings: 'nope' }, 'r'),
+      ev('repo.findings', { sources: ['hygiene'], findings: [f1, { id: 5 }] }, 'r'), // one bad finding
+      ev('repo.started', {}), // repo missing
+      ev('run.finished', { merged: 1 }, undefined, { runId: 'unknown-run' }),
+      ev('approval.requested', { pr: 9, title: 't', url: 'u', reason: 'major' }, 'r'),
+      ev('repo.findings', { sources: ['hygiene'], findings: [f1] }, 'r'),
+    ]),
+  ).not.toThrow();
+  expect(published.map((e) => e.type)).toEqual([
+    'approval.requested',
+    'pr.fix_pushed',
+    'repo.done',
+    'repo.findings',
+    'repo.findings',
+    'repo.started',
+    'run.finished',
+    'approval.requested',
+    'repo.findings',
+    'finding.new',
+  ]);
+  expect(rows('SELECT COUNT(*) AS n FROM events')).toEqual([{ n: 10 }]);
+  const state = getState(db);
+  expect(state.approvals.map((a) => a.id)).toEqual(['r#9']);
+  expect(state.repos).toEqual([]);
+  expect(state.findings).toEqual([f1]);
+  expect(rows('SELECT COUNT(*) AS n FROM fix_attempts')).toEqual([{ n: 0 }]);
+});
+
+test('ingest runs in a single transaction: publish happens only after commit', () => {
+  let seen = -1;
+  ingest(db, [ev('run.started'), ev('repo.started', {}, 'a')], () => {
+    seen = (db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n;
+  });
+  expect(seen).toBe(2);
+});
+
+test('pruneEvents deletes 31-day-old events and keeps 29-day-old ones', () => {
+  const now = new Date('2026-11-28T12:00:00.000Z');
+  const daysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000).toISOString();
+  run([ev('pr.pending', { pr: 1 }, 'r', { ts: daysAgo(31) }), ev('pr.pending', { pr: 2 }, 'r', { ts: daysAgo(29) })]);
+  expect(pruneEvents(db, now)).toBe(1);
+  expect(rows('SELECT ts FROM events')).toEqual([{ ts: daysAgo(29) }]);
+  expect(pruneEvents(db, now, 10)).toBe(1);
+  expect(getState(db).lastEventId).toBe(2); // AUTOINCREMENT ids never go backwards
+});

@@ -1,4 +1,9 @@
 {
   "files": [],
-  "references": [{ "path": "packages/core" }, { "path": "packages/agent" }, { "path": "packages/github" }]
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/agent" },
+    { "path": "packages/github" },
+    { "path": "packages/status-server" }
+  ]
 }

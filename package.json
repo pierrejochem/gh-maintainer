@@ -11,7 +11,7 @@
     "test:rust": "cargo test --manifest-path packages/widget-desktop/tray-core/Cargo.toml"
   },
   "devDependencies": {
-    "@types/node": "^22",
+    "@types/node": "^26",
     "eslint": "^9",
     "typescript": "~5.7",
     "typescript-eslint": "^8",

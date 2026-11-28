@@ -17,6 +17,8 @@ const NO_BRANCH_HYGIENE: HygieneInput = {
   isEmpty: true,
 };
 
+const SCANNER_SOURCES = ['trivy', 'gitleaks', 'osv'] as const satisfies readonly FindingSource[];
+
 const ALERT_SOURCES = [
   ['dependabot', 'dependabot-alert'],
   ['codeScanning', 'code-scanning'],
@@ -65,13 +67,24 @@ export async function runSecurity(ctx: ModuleContext): Promise<void> {
   for (const wf of await ctx.gh.listWorkflowFiles(repo)) findings.push(...auditWorkflow(repo, wf.path, wf.content));
 
   if (await localScanDue(ctx)) {
-    const dir = await ctx.clone(repo, ctx.defaultBranch);
+    let dir: string | undefined;
     try {
-      findings.push(...(await ctx.scan(dir, repo)));
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+      dir = await ctx.clone(repo, ctx.defaultBranch);
+    } catch {
+      // No checkout: report the other findings, claim no scanner source, retry next run.
     }
-    sources.push('trivy', 'gitleaks', 'osv');
+    if (dir !== undefined) {
+      let scanned: Finding[];
+      try {
+        scanned = await ctx.scan(dir, repo);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+      findings.push(...scanned);
+      // A failed scanner reports `scanner-error`; leave its source out so its findings are not resolved.
+      const failed = new Set(scanned.filter((f) => f.rule === 'scanner-error').map((f) => f.source));
+      for (const s of SCANNER_SOURCES) if (!failed.has(s)) sources.push(s);
+    }
   }
 
   ctx.emit('repo.findings', { sources, findings });

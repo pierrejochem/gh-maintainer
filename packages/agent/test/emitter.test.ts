@@ -18,6 +18,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** A fetch that never settles and ignores its abort signal. */
+const hangingFetch = () => vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+
+
 describe('createEmitter', () => {
   test('batches events into one POST with bearer auth', async () => {
     const calls: FetchCall[] = [];
@@ -120,6 +124,57 @@ describe('createEmitter', () => {
     expect(lines).toHaveLength(1);
   });
 
+  test('every POST carries an abort signal', async () => {
+    const calls: FetchCall[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, okFetch(calls), { sleep: async () => {} });
+    em.emit('run.started', undefined, {});
+    await em.flush();
+    expect(calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  test('a POST that never resolves times out, is retried, then falls back to stdout', async () => {
+    const fetchFn = hangingFetch();
+    const lines: string[] = [];
+    const sleeps: number[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, {
+      sleep: async (ms) => void sleeps.push(ms),
+      stdout: (l) => lines.push(l),
+      timeoutMs: 20,
+    });
+    em.emit('run.started', undefined, {});
+    await expect(em.flush()).resolves.toBeUndefined();
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(sleeps).toEqual([1000, 2000, 4000]);
+    expect(lines).toHaveLength(1);
+  });
+
+  test('events queued during a send are coalesced into one next batch, in order', async () => {
+    const bodies: { type: string }[][] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let n = 0;
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as { type: string }[]);
+      if (n++ === 0) await gate;
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, { sleep: async () => {} });
+    em.emit('run.started', undefined, {});
+    const first = em.flush();
+    em.emit('repo.started', 'a', {});
+    const second = em.flush();
+    em.emit('repo.done', 'a', {});
+    const third = em.flush();
+    em.emit('repo.started', 'b', {});
+    release();
+    await Promise.all([first, second, third]);
+    await em.flush();
+    expect(bodies.map((b) => b.map((e) => e.type))).toEqual([
+      ['run.started'],
+      ['repo.started', 'repo.done', 'repo.started'],
+    ]);
+  });
+
   test('keeps event order across batches', async () => {
     const calls: FetchCall[] = [];
     const em = createEmitter(URL_, TOKEN, RUN_ID, okFetch(calls), { sleep: async () => {} });
@@ -160,6 +215,26 @@ describe('createServerMeta', () => {
     await expect(meta.lastLocalScan('a/b')).resolves.toBe('2026-11-27T12:00:00.000Z');
     expect(calls[0]!.url).toBe(`${URL_}/scan-meta/a%2Fb`);
     expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test('requests carry an abort signal', async () => {
+    const calls: FetchCall[] = [];
+    const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return Response.json({ lastAttemptAt: null, lastLocalScanAt: null });
+    }) as unknown as typeof fetch;
+    const meta = createServerMeta(URL_, TOKEN, fetchFn);
+    await meta.lastFixAttempt('demo', 1);
+    await meta.lastLocalScan('demo');
+    for (const c of calls) expect(c.init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  test('a hung server times out: lastFixAttempt returns now, lastLocalScan returns null', async () => {
+    const meta = createServerMeta(URL_, TOKEN, hangingFetch(), { timeoutMs: 20 });
+    const before = Date.now();
+    const fix = await meta.lastFixAttempt('demo', 1);
+    expect(Date.parse(fix!)).toBeGreaterThanOrEqual(before - 1);
+    await expect(meta.lastLocalScan('demo')).resolves.toBeNull();
   });
 
   test.each([

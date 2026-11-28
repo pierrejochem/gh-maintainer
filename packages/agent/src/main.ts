@@ -36,12 +36,13 @@ async function main(): Promise<number> {
   let cfg: Config;
   let ghToken: string;
   let eventToken: string;
+  let claudeOAuthToken: string;
   try {
     cfg = loadConfig(await readFile(configPath, 'utf8'));
     ghToken = await readSecret(secretsDir, 'GITHUB_TOKEN');
     eventToken = await readSecret(secretsDir, 'EVENT_TOKEN');
-    // claude reads its token from the env; the fixer strips GitHub/event tokens, which never enter process.env.
-    env.CLAUDE_CODE_OAUTH_TOKEN = await readSecret(secretsDir, 'CLAUDE_CODE_OAUTH_TOKEN');
+    // No secret enters process.env; the fixer injects the OAuth token into claude's env only.
+    claudeOAuthToken = await readSecret(secretsDir, 'CLAUDE_CODE_OAUTH_TOKEN');
   } catch (e) {
     console.error(`gh-maintainer: startup failed: ${e instanceof Error ? e.message : String(e)}`);
     return 1;
@@ -61,6 +62,7 @@ async function main(): Promise<number> {
       clone: createClone(cfg.owner, ghToken, workDir),
       now: () => new Date(),
       token: ghToken,
+      claudeOAuthToken,
       fixWorkDir: join(workDir, 'fix'),
     });
     console.log(`gh-maintainer: run ${runId} finished ${JSON.stringify(res)}`);

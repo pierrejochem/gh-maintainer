@@ -42,12 +42,16 @@ async function fixPr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
     timeoutMs: ctx.cfg.fixer.timeoutMinutes * 60_000,
     maxTurns: ctx.cfg.fixer.maxTurns,
     dryRun: ctx.cfg.dryRun,
+    ...(ctx.claudeOAuthToken ? { claudeOAuthToken: ctx.claudeOAuthToken } : {}),
   });
   if (res.status === 'pushed') {
     ctx.emit('pr.fix_pushed', { pr: pr.number, sha: res.sha });
     ctx.counts.fixes++;
     // An AI-fixed PR always goes to a human; it is never merged here.
     requestApproval(ctx, { ...pr, title: details.title }, 'ai-fix');
+  } else if (ctx.cfg.dryRun && res.status === 'no-change') {
+    // Dry run: the fixer never pushes; report what it would have done. Not a failure, not a fix.
+    ctx.emit('action.would_push_fix', { pr: pr.number, summary: res.summary });
   } else {
     ctx.emit('pr.fix_failed', { pr: pr.number, status: res.status, summary: res.summary });
     ctx.counts.failing = true;
@@ -62,8 +66,11 @@ export async function runDependabot(ctx: ModuleContext): Promise<void> {
     switch (d.kind) {
       case 'merge':
         await ctx.gh.mergePr(ctx.repo, pr.number, 'squash');
-        ctx.emit('pr.merged', { pr: pr.number, title: pr.title });
-        ctx.counts.merged++;
+        // In dry run the action.would_merge event from withDryRun is the record.
+        if (!ctx.cfg.dryRun) {
+          ctx.emit('pr.merged', { pr: pr.number, title: pr.title });
+          ctx.counts.merged++;
+        }
         break;
       case 'approve':
         requestApproval(ctx, pr, d.reason);
@@ -74,7 +81,7 @@ export async function runDependabot(ctx: ModuleContext): Promise<void> {
         break;
       case 'rebase':
         await ctx.gh.comment(ctx.repo, pr.number, '@dependabot rebase');
-        ctx.emit('pr.rebase_requested', { pr: pr.number });
+        if (!ctx.cfg.dryRun) ctx.emit('pr.rebase_requested', { pr: pr.number });
         break;
       case 'fix':
         await fixPr(ctx, pr);

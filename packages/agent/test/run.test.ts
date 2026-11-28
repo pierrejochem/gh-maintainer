@@ -296,6 +296,10 @@ describe('runAll: errors and rate limits', () => {
     expect(ofType(t.events, 'run.rate_limited')).toHaveLength(1);
     expect(startedRepos(t.events)).toEqual(['a']);
     expect(res).toMatchObject({ rateLimited: true, errors: 0 });
+    // The interrupted repo is closed with repo.done before run.rate_limited.
+    const types = t.events.map((e) => `${e.type}:${e.repo ?? ''}`);
+    expect(types.slice(-3)).toEqual(['repo.done:a', 'run.rate_limited:', 'run.finished:']);
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toMatchObject({ status: 'pending', rateLimited: true });
   });
 
   test('a RateLimitedError thrown by a write (mergePr) also stops the loop', async () => {
@@ -307,6 +311,18 @@ describe('runAll: errors and rate limits', () => {
     expect(ofType(t.events, 'repo.error')).toHaveLength(0);
     expect(res.rateLimited).toBe(true);
     expect(startedRepos(t.events)).toEqual(['a']);
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toMatchObject({ status: 'pending', rateLimited: true });
+  });
+
+  test('a RateLimitedError from listRepos gives run.rate_limited and run.finished', async () => {
+    const t = setup([]);
+    t.deps.gh.listRepos = async () => {
+      throw new RateLimitedError('rate limit');
+    };
+    const res = await runAll(t.deps);
+    expect(res.rateLimited).toBe(true);
+    expect(t.events.map((e) => e.type)).toEqual(['run.started', 'run.rate_limited', 'run.finished']);
+    expect(ofType(t.events, 'run.finished')[0]?.data).toMatchObject({ rateLimited: true, errors: 0 });
   });
 });
 
@@ -443,6 +459,33 @@ describe('runAll: dry run', () => {
     expect(ofType(t.events, 'action.would_comment')[0]?.data).toMatchObject({ pr: 2, body: '@dependabot rebase' });
     expect(ofType(t.events, 'action.would_delete_branch')[0]?.data).toEqual({ branch: 'old' });
     expect(ofType(t.events, 'run.started')[0]?.data).toEqual({ dryRun: true });
+    // The would_* events are the record: no outcome events, nothing counted.
+    expect(ofType(t.events, 'pr.merged')).toEqual([]);
+    expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
+    expect(ofType(t.events, 'branch.deleted')).toEqual([]);
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 });
+    expect(ofType(t.events, 'run.finished')[0]?.data).toMatchObject({ merged: 0, branchesDeleted: 0 });
+  });
+
+  test('dry-run fix → action.would_push_fix, not pr.fix_failed; repo status unaffected', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(3, { checks: 'failure' })] }], {
+      cfg: 'dryRun: true',
+      fix: { status: 'no-change', summary: 'dry-run: Updated the call site.' },
+    });
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'action.would_push_fix')).toEqual([
+      { type: 'action.would_push_fix', repo: 'a', data: { pr: 3, summary: 'dry-run: Updated the call site.' } },
+    ]);
+    expect(ofType(t.events, 'pr.fix_failed')).toEqual([]);
+    expect(ofType(t.events, 'pr.fix_pushed')).toEqual([]);
+    expect(res.fixes).toBe(0);
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data.status).toBe('ok');
+  });
+
+  test('claudeOAuthToken dep is passed to the fixer', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(3, { checks: 'failure' })] }]);
+    await runAll({ ...t.deps, claudeOAuthToken: 'oauth-x' });
+    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ claudeOAuthToken: 'oauth-x' });
   });
 
   test('dryRun is passed to the fixer', async () => {
@@ -583,6 +626,40 @@ describe('runAll: security module', () => {
     expect(data.findings).toContainEqual(scanFinding);
   });
 
+  test('a failed scanner is left out of sources; the others stay', async () => {
+    const trivyErr: Finding = {
+      id: findingId('a', 'trivy', 'scanner-error'),
+      repo: 'a',
+      source: 'trivy',
+      rule: 'scanner-error',
+      severity: 'low',
+      title: 'trivy exited with code 2',
+    };
+    const t = setup([{ summary: { name: 'a' } }], { meta: { lastLocalScan: vi.fn(async () => null) }, scanFindings: [trivyErr] });
+    await runAll(t.deps);
+    const data = ofType(t.events, 'repo.findings')[0]!.data as { sources: string[]; findings: Finding[] };
+    expect(data.sources).not.toContain('trivy');
+    expect(data.sources).toEqual(expect.arrayContaining(['gitleaks', 'osv']));
+    expect(data.findings).toContainEqual(trivyErr);
+  });
+
+  test('clone failure keeps the other findings, omits scanner sources and continues the repo', async () => {
+    const t = setup(
+      [{ summary: { name: 'a' }, hygiene: { hasSecurityMd: false } }, { summary: { name: 'b' } }],
+      { meta: { lastLocalScan: vi.fn(async () => null) } },
+    );
+    t.clone.mockRejectedValueOnce(new Error('git clone failed with exit code 128'));
+    await runAll(t.deps);
+    expect(t.scan).toHaveBeenCalledTimes(1); // only repo b
+    expect(ofType(t.events, 'repo.error')).toEqual([]);
+    const data = ofType(t.events, 'repo.findings', 'a')[0]!.data as { sources: string[]; findings: Finding[] };
+    for (const s of ['trivy', 'gitleaks', 'osv']) expect(data.sources).not.toContain(s);
+    expect([...data.sources].sort()).toEqual(['code-scanning', 'dependabot-alert', 'hygiene', 'secret-scanning', 'workflow']);
+    expect(data.findings.map((f) => f.rule)).toEqual(['no-security-md']);
+    expect(data.findings.some((f) => f.rule === 'scanner-error')).toBe(false);
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data.status).toBe('ok');
+  });
+
   test('the clone is removed even when the scan throws', async () => {
     const t = setup([{ summary: { name: 'a' } }], { meta: { lastLocalScan: vi.fn(async () => null) } });
     t.scan.mockRejectedValueOnce(new Error('scan exploded'));
@@ -667,5 +744,14 @@ describe('runAll: event order', () => {
       throw new Error('Bad credentials');
     };
     await expect(runAll(t.deps)).rejects.toThrow('Bad credentials');
+    expect(t.events.map((e) => e.type)).toEqual(['run.started', 'run.finished']);
+    expect(ofType(t.events, 'run.finished')[0]?.data).toEqual({
+      merged: 0,
+      approvals: 0,
+      fixes: 0,
+      branchesDeleted: 0,
+      errors: 1,
+      rateLimited: false,
+    });
   });
 });

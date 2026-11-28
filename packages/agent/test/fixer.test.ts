@@ -118,6 +118,33 @@ describe('runFix', () => {
     expect(calls[1]?.args).toEqual(['-C', dir, 'remote', 'set-url', 'origin', 'https://github.com/pierrejochem/demo.git']);
   });
 
+  test('claudeOAuthToken goes only into claude\'s env, never git\'s or the clone\'s', async () => {
+    const prev = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    try {
+      const OAUTH = 'oauth-param-secret';
+      const { exec, calls } = fakeExec((c) =>
+        c.cmd === 'claude' ? { code: 0, stdout: JSON.stringify({ result: `used ${OAUTH}` }) } : undefined,
+      );
+      const res = await runFix(params({ claudeOAuthToken: OAUTH }), exec);
+      const claude = calls.filter((c) => c.cmd === 'claude');
+      expect(claude).toHaveLength(1);
+      expect(claude[0]?.opts.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe(OAUTH);
+      const git = calls.filter((c) => c.cmd === 'git');
+      expect(git.length).toBeGreaterThan(2);
+      for (const c of git) {
+        expect(JSON.stringify(c.opts.env ?? {})).not.toContain(OAUTH);
+        expect(c.args.join(' ')).not.toContain(OAUTH);
+      }
+      // The clone inherits process.env, which never holds the token.
+      expect(process.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(JSON.stringify(res)).not.toContain(OAUTH);
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+      else process.env.CLAUDE_CODE_OAUTH_TOKEN = prev;
+    }
+  });
+
   test('calls claude headless in the clone with a scrubbed env', async () => {
     const prevGh = process.env.GITHUB_TOKEN;
     const prevEv = process.env.EVENT_TOKEN;

@@ -13,11 +13,40 @@ export interface EmitterOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Sink for events that could not be delivered: one JSON line each (default process.stdout). */
   stdout?: (line: string) => void;
+  /** Per-request timeout in ms (default 10s). */
+  timeoutMs?: number;
 }
 
 /** Waits before retry 1, 2 and 3. */
 export const RETRY_BACKOFF_MS = [1000, 2000, 4000] as const;
 const DEFAULT_INTERVAL_MS = 500;
+/** Timeout for every request to the status server. */
+export const STATUS_TIMEOUT_MS = 10_000;
+
+/**
+ * fetch with `AbortSignal.timeout(timeoutMs)`. The call is also raced against
+ * the signal, so even a fetch that ignores it cannot hang the caller.
+ */
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  read: (res: Response) => Promise<unknown> = async () => undefined,
+): Promise<{ res: Response; body: unknown }> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const aborted = new Promise<never>((_, reject) => {
+    const fail = () => reject(signal.reason instanceof Error ? signal.reason : new Error('request timed out'));
+    if (signal.aborted) fail();
+    else signal.addEventListener('abort', fail, { once: true });
+  });
+  aborted.catch(() => {});
+  const work = (async () => {
+    const res = await fetchFn(url, { ...init, signal });
+    return { res, body: await read(res) };
+  })();
+  return Promise.race([work, aborted]);
+}
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const defaultStdout = (line: string) => void process.stdout.write(`${line}\n`);
@@ -25,9 +54,9 @@ const defaultStdout = (line: string) => void process.stdout.write(`${line}\n`);
 /**
  * Event emitter that batches events and POSTs them as a JSON array to
  * `<url>/events` every `intervalMs`. A failed POST (network error or non-2xx)
- * is retried 3 times with 1s/2s/4s backoff; after that each event is written
- * to stdout as one JSON line and dropped. Batches are sent one at a time, in
- * order. Maintenance never depends on the status server.
+ * or a timeout (10s per request) is retried 3 times with 1s/2s/4s backoff; after that each event is written
+ * to stdout as one JSON line and dropped. One send is in flight at a time;
+ * everything queued meanwhile goes out as one batch, in order. Maintenance never depends on the status server.
  */
 export function createEmitter(
   url: string,
@@ -39,20 +68,26 @@ export function createEmitter(
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
   const sleep = opts.sleep ?? defaultSleep;
   const stdout = opts.stdout ?? defaultStdout;
+  const timeoutMs = opts.timeoutMs ?? STATUS_TIMEOUT_MS;
   const endpoint = `${url.replace(/\/+$/, '')}/events`;
 
   let queue: AgentEvent[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** Tail of the send chain; every batch waits for the previous one. */
-  let chain: Promise<void> = Promise.resolve();
+  /** The single in-flight send loop, if any. */
+  let sending: Promise<void> | undefined;
 
   async function post(batch: AgentEvent[]): Promise<boolean> {
     try {
-      const res = await fetchFn(endpoint, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify(batch),
-      });
+      const { res } = await fetchWithTimeout(
+        fetchFn,
+        endpoint,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(batch),
+        },
+        timeoutMs,
+      );
       return res.ok;
     } catch {
       return false;
@@ -74,17 +109,28 @@ export function createEmitter(
     }
   }
 
+  /** Sends until the queue is empty; each pass takes everything queued as ONE batch. */
+  async function loop(): Promise<void> {
+    while (queue.length > 0) {
+      const batch = queue;
+      queue = [];
+      await send(batch).catch(() => {});
+    }
+  }
+
   function drain(): Promise<void> {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
-    if (queue.length > 0) {
-      const batch = queue;
-      queue = [];
-      chain = chain.then(() => send(batch)).catch(() => {});
-    }
-    return chain;
+    // A send is in flight: wait for it (it picks up newly queued events), then drain again.
+    if (sending) return sending.then(drain);
+    if (queue.length === 0) return Promise.resolve();
+    const p = loop().finally(() => {
+      if (sending === p) sending = undefined;
+    });
+    sending = p;
+    return p;
   }
 
   return {
@@ -114,13 +160,24 @@ export interface ServerMeta {
  * `lastFixAttempt` answers "just now" (the fix is skipped) and `lastLocalScan`
  * answers null (the scan runs).
  */
-export function createServerMeta(url: string, token: string, fetchFn: typeof fetch = fetch): ServerMeta {
+export function createServerMeta(
+  url: string,
+  token: string,
+  fetchFn: typeof fetch = fetch,
+  opts: { timeoutMs?: number } = {},
+): ServerMeta {
   const base = url.replace(/\/+$/, '');
+  const timeoutMs = opts.timeoutMs ?? STATUS_TIMEOUT_MS;
 
   async function getField(path: string, field: string): Promise<string | null> {
-    const res = await fetchFn(`${base}${path}`, { headers: { authorization: `Bearer ${token}` } });
+    const { res, body: json } = await fetchWithTimeout(
+      fetchFn,
+      `${base}${path}`,
+      { headers: { authorization: `Bearer ${token}` } },
+      timeoutMs,
+      (r) => (r.ok ? r.json() : Promise.resolve(undefined)),
+    );
     if (!res.ok) throw new Error(`status server returned ${res.status}`);
-    const json: unknown = await res.json();
     const v = typeof json === 'object' && json !== null ? (json as Record<string, unknown>)[field] : undefined;
     if (v === null) return null;
     if (typeof v === 'string') return v;

@@ -32,6 +32,8 @@ export interface ModuleContext {
   /** When the run started; local scans are not started after RUN_SCAN_CUTOFF_MS. */
   runStart: Date;
   token: string;
+  /** Handed to the fixer for claude's env only. */
+  claudeOAuthToken?: string;
   fixWorkDir: string;
   emit: (type: EventType, data: object) => void;
   counts: RepoCounts;

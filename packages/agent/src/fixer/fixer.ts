@@ -20,6 +20,8 @@ export interface FixParams {
   timeoutMs: number;
   maxTurns: number;
   dryRun: boolean;
+  /** Claude Code OAuth token. Injected only into claude's env, never into git's or process.env. */
+  claudeOAuthToken?: string;
 }
 
 /** Per-git-command timeout: 5 minutes. */
@@ -48,9 +50,11 @@ function scrubbedEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** claude's env: scrubbed, with HOME pointed at the writable work dir. */
-function claudeEnv(): NodeJS.ProcessEnv {
-  return { ...scrubbedEnv(), HOME: CLAUDE_HOME };
+/** claude's env: scrubbed, with HOME pointed at the writable work dir and the OAuth token when given. */
+function claudeEnv(oauthToken?: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...scrubbedEnv(), HOME: CLAUDE_HOME };
+  if (oauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
+  return env;
 }
 
 /**
@@ -161,7 +165,8 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
   let gitDir = '';
   const publicUrl = `https://github.com/${p.owner}/${p.repo}.git`;
   const authUrl = `https://x-access-token:${p.token}@github.com/${p.owner}/${p.repo}.git`;
-  const scrub = (s: string) => (p.token ? s.split(p.token).join('***') : s);
+  const secrets = [p.token, p.claudeOAuthToken].filter((t): t is string => !!t);
+  const scrub = (s: string) => secrets.reduce((acc, t) => acc.split(t).join('***'), s);
   const scrubResult = (r: FixResult): FixResult => (r.status === 'pushed' ? { status: 'pushed', sha: scrub(r.sha) } : { status: r.status, summary: scrub(r.summary) });
 
   const run = async (args: string[], cwd: string, label: string, env?: NodeJS.ProcessEnv): Promise<string> => {
@@ -198,7 +203,7 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
       out = await exec(
         'claude',
         ['-p', prompt, '--permission-mode', 'acceptEdits', '--max-turns', String(p.maxTurns), '--output-format', 'json'],
-        { cwd: dir, timeoutMs: p.timeoutMs, env: claudeEnv() },
+        { cwd: dir, timeoutMs: p.timeoutMs, env: claudeEnv(p.claudeOAuthToken) },
       );
     } catch (err) {
       if (err instanceof Error && err.name === 'TimeoutError') {

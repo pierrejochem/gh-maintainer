@@ -23,6 +23,8 @@ export interface RunDeps {
   now: () => Date;
   /** GitHub token: handed to the fixer and scrubbed from every error message. */
   token: string;
+  /** Claude Code OAuth token, passed to the fixer for claude's env only. */
+  claudeOAuthToken?: string;
   /** Parent dir for fixer clones (default /work/fix). */
   fixWorkDir?: string;
 }
@@ -52,6 +54,13 @@ export function selectRepos(repos: RepoSummary[], cfg: Config): RepoSummary[] {
     .filter((r) => !exclude.includes(r.name));
 }
 
+const repoTotals = ({ counts: c }: ModuleContext) => ({
+  merged: c.merged,
+  approvals: c.approvals,
+  fixes: c.fixes,
+  branchesDeleted: c.branchesDeleted,
+});
+
 const remainingData = (gh: GitHub) => {
   const n = gh.rateRemaining();
   return { remaining: Number.isFinite(n) ? n : null };
@@ -63,7 +72,10 @@ const remainingData = (gh: GitHub) => {
  * `run.finished` with totals. With `cfg.dryRun`, `gh` is wrapped with
  * `withDryRun`, so every write becomes an `action.would_*` event.
  * A rate limit (remaining < 100 before a repo, or a RateLimitedError anywhere)
- * emits `run.rate_limited` and stops the loop. Any other repo error emits
+ * emits `run.rate_limited` and stops the loop; a repo interrupted by it first
+ * gets `repo.done {status:'pending', rateLimited:true}`. In dry run the
+ * `action.would_*` events replace pr.merged, pr.rebase_requested and
+ * branch.deleted, and those are not counted. Any other repo error emits
  * `repo.error` and the loop continues. Only a non-rate-limit `listRepos`
  * failure rejects (after `run.finished`).
  */
@@ -110,6 +122,7 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       now: deps.now,
       runStart,
       token,
+      ...(deps.claudeOAuthToken ? { claudeOAuthToken: deps.claudeOAuthToken } : {}),
       fixWorkDir: deps.fixWorkDir ?? DEFAULT_FIX_WORK_DIR,
       emit: (type, data) => emit.emit(type, r.name, data),
       counts: newCounts(),
@@ -122,6 +135,8 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
     } catch (e) {
       if (e instanceof RateLimitedError) {
         totals.rateLimited = true;
+        // Close the interrupted repo; it is picked up again next run.
+        ctx.emit('repo.done', { ...repoTotals(ctx), status: 'pending', rateLimited: true });
         emit.emit('run.rate_limited', undefined, remainingData(gh));
         break;
       }
@@ -137,13 +152,7 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       totals.branchesDeleted += ctx.counts.branchesDeleted;
     }
     const c = ctx.counts;
-    ctx.emit('repo.done', {
-      status: c.failing ? 'failing' : c.pending ? 'pending' : 'ok',
-      merged: c.merged,
-      approvals: c.approvals,
-      fixes: c.fixes,
-      branchesDeleted: c.branchesDeleted,
-    });
+    ctx.emit('repo.done', { status: c.failing ? 'failing' : c.pending ? 'pending' : 'ok', ...repoTotals(ctx) });
   }
 
   finish();

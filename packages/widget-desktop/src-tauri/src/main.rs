@@ -152,6 +152,11 @@ fn main() {
     let (url_tx, url_rx) = watch::channel(None);
     let nav = Arc::new(Mutex::new(Nav::default()));
     tauri::Builder::default()
+        // Must be registered first: a second launch exits at once and the
+        // running instance brings its window back instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            tray::show_main(app);
+        }))
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         // Used from Rust only (no JS permission granted): opens external links.

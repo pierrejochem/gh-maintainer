@@ -185,10 +185,17 @@ describe('runScanners', () => {
     expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
   });
 
-  test('exit 1 counts as "ran"', async () => {
-    const { exec } = fakeExec({ gitleaks: { code: 1 }, trivy: { code: 1 }, 'osv-scanner': { code: 1 } });
+  test('exit 1 with parseable JSON counts as "ran" for gitleaks and osv', async () => {
+    const { exec } = fakeExec({ gitleaks: { code: 1 }, 'osv-scanner': { code: 1 } });
     const fs = await runScanners('/w', REPO, exec);
     expect(fs).toHaveLength(5);
+    expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
+  });
+
+  test('trivy: any non-zero exit is a scanner-error, even with valid JSON (trivy exits 0 with vulns)', async () => {
+    const { exec } = fakeExec({ trivy: { code: 1 } });
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs.filter((f) => f.source === 'trivy').map((f) => f.rule)).toEqual(['scanner-error']);
   });
 
   test('one scanner exits >= 2: other two still report and a low scanner-error is added', async () => {
@@ -256,15 +263,57 @@ describe('runScanners fix round 1', () => {
     expect(fs.filter((f) => f.rule === 'scanner-error').map((f) => f.source)).toEqual(['trivy', 'gitleaks']);
   });
 
-  test('empty or whitespace-only stdout with exit 0/1 = zero findings', async () => {
+  test('empty or whitespace-only stdout with exit 0 = zero findings', async () => {
     const exec: ExecFn = async (cmd) => {
       if (cmd === 'gitleaks') return { code: 0, stdout: '' };
-      if (cmd === 'osv-scanner') return { code: 1, stdout: '  \n\t ' };
+      if (cmd === 'osv-scanner') return { code: 0, stdout: '  \n\t ' };
       return { code: 0, stdout: ok[cmd] ?? '' };
     };
     const fs = await runScanners('/w', REPO, exec);
     expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
     expect(fs.map((f) => f.source)).toEqual(['trivy', 'trivy', 'trivy']);
+  });
+
+  test('empty stdout with a non-zero exit is a scanner-error (a failed scanner must not resolve its findings)', async () => {
+    const exec: ExecFn = async (cmd) => {
+      if (cmd === 'trivy') return { code: 1, stdout: '' };
+      if (cmd === 'gitleaks') return { code: 1, stdout: '' };
+      return { code: 1, stdout: '  \n\t ' };
+    };
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs.map((f) => [f.source, f.rule])).toEqual([
+      ['trivy', 'scanner-error'],
+      ['gitleaks', 'scanner-error'],
+      ['osv', 'scanner-error'],
+    ]);
+  });
+
+  test('wrong top-level JSON shape is a scanner-error', async () => {
+    const cases: Record<string, string>[] = [
+      { trivy: '{"Results":[]}', gitleaks: '{}', 'osv-scanner': '[]' },
+      { trivy: '[]', gitleaks: 'null', 'osv-scanner': '{"results":null}' },
+      { trivy: '"x"', gitleaks: '42', 'osv-scanner': '{"other":1}' },
+    ];
+    for (const c of cases) {
+      const exec: ExecFn = async (cmd) => ({ code: 0, stdout: c[cmd] ?? '' });
+      const fs = await runScanners('/w', REPO, exec);
+      expect(fs.map((f) => [f.source, f.rule])).toEqual([
+        ['trivy', 'scanner-error'],
+        ['gitleaks', 'scanner-error'],
+        ['osv', 'scanner-error'],
+      ]);
+    }
+  });
+
+  test('valid minimal shapes = ran with zero findings: trivy {SchemaVersion}, gitleaks [], osv {} or {results:[]}', async () => {
+    for (const osv of ['{}', '{"results":[]}']) {
+      const out: Record<string, string> = { trivy: '{"SchemaVersion":2}', gitleaks: '[]', 'osv-scanner': osv };
+      const exec: ExecFn = async (cmd) => ({ code: 0, stdout: out[cmd] ?? '' });
+      expect(await runScanners('/w', REPO, exec)).toEqual([]);
+    }
+    // gitleaks exit 1 with an (unusual) empty array is still parseable JSON: ran.
+    const exec: ExecFn = async (cmd) => (cmd === 'gitleaks' ? { code: 1, stdout: '[]' } : { code: 0, stdout: ok[cmd] ?? '' });
+    expect((await runScanners('/w', REPO, exec)).some((f) => f.rule === 'scanner-error')).toBe(false);
   });
 
   test('all three scanners start before any resolves; order and failure isolation kept', async () => {

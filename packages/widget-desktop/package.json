@@ -1,0 +1,12 @@
+{
+  "name": "@ghm/widget-desktop",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "test": "cargo test --manifest-path tray-core/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

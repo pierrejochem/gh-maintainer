@@ -7,7 +7,8 @@
     "build": "tsc -b",
     "test": "vitest run",
     "typecheck": "tsc -b",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:rust": "cargo test --manifest-path packages/widget-desktop/tray-core/Cargo.toml"
   },
   "devDependencies": {
     "@types/node": "^22",

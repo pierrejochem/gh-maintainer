@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Local settings page only. The remote widget page gets no IPC access (no `remote` entry).",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

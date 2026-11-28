@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>gh-maintainer settings</title>
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+      body { margin: 0; padding: 24px; }
+      h1 { font-size: 18px; margin: 0 0 8px; }
+      p { font-size: 13px; opacity: 0.8; line-height: 1.4; }
+      label { display: block; font-size: 13px; margin: 16px 0 6px; }
+      input { box-sizing: border-box; width: 100%; padding: 8px; font-size: 14px; }
+      button { margin-top: 12px; padding: 8px 16px; font-size: 14px; }
+      #error { color: #dc2626; font-size: 13px; min-height: 1.2em; }
+      code { font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>gh-maintainer</h1>
+    <p>Enter the status-server URL. If it sits behind basic auth, include the
+      credentials: <code>https://user:pass@ghm.example.com</code>.
+      Percent-encode special characters in the password (<code>@</code> is <code>%40</code>).</p>
+    <form id="form">
+      <label for="url">Server URL</label>
+      <input id="url" type="url" required autocomplete="off" spellcheck="false"
+             placeholder="https://user:pass@ghm.example.com" />
+      <button type="submit">Save and connect</button>
+      <div id="error" role="alert"></div>
+    </form>
+    <script src="settings.js"></script>
+  </body>
+</html>

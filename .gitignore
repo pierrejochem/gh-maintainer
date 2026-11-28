@@ -3,3 +3,4 @@ node_modules/
 dist/
 target/
 *.tsbuildinfo
+packages/widget-desktop/src-tauri/gen/

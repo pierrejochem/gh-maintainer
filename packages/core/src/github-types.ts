@@ -9,6 +9,12 @@ export interface PrSnapshot {
   /** null = GitHub has not computed mergeability yet. */
   mergeable: boolean | null;
   conflict: boolean;
+  /** GitHub's mergeable_state (clean, has_hooks, blocked, behind, unstable, dirty, unknown, draft); null when absent. */
+  mergeableState: string | null;
+  /** Head commit the checks were read for; merges are pinned to it. */
+  headSha: string;
+  /** Some commit on the PR is not Dependabot's (e.g. pushed by the fixer or a human). Such a PR is never auto-merged. */
+  foreignCommits: boolean;
 }
 
 export type BranchPrState = 'open' | 'merged' | 'closed' | 'none';

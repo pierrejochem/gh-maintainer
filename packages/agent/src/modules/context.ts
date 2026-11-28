@@ -34,6 +34,10 @@ export interface ModuleContext {
   token: string;
   /** Handed to the fixer for claude's env only. */
   claudeOAuthToken?: string;
+  /** Other secret values (e.g. EVENT_TOKEN): handed to the fixer's diff check and scrubbed from messages. */
+  extraSecrets: string[];
+  /** Removes token, OAuth token and extraSecrets from a message. */
+  scrub: (message: string) => string;
   fixWorkDir: string;
   emit: (type: EventType, data: object) => void;
   counts: RepoCounts;

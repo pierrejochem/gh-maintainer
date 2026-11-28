@@ -7,6 +7,7 @@ import { newCounts, type ModuleContext } from './modules/context.js';
 import { runDependabot } from './modules/dependabot.js';
 import { runSecurity } from './modules/security.js';
 import type { runScanners } from './scanners/run.js';
+import { scrubSecrets } from './scrub.js';
 
 /** Stop starting new repos below this many remaining GitHub requests. */
 export const RATE_LIMIT_FLOOR = 100;
@@ -25,6 +26,8 @@ export interface RunDeps {
   token: string;
   /** Claude Code OAuth token, passed to the fixer for claude's env only. */
   claudeOAuthToken?: string;
+  /** Other secret values (e.g. EVENT_TOKEN): the fixer refuses a diff containing them; scrubbed from every message. */
+  extraSecrets?: string[];
   /** Parent dir for fixer clones (default /work/fix). */
   fixWorkDir?: string;
 }
@@ -38,11 +41,19 @@ export interface RunResult {
   rateLimited: boolean;
 }
 
-/** Removes the token (and any `x-access-token:<secret>@` credential) from a message. */
-export function scrubToken(message: string, token: string): string {
-  let out = message.replace(/x-access-token:[^@\s]+@/g, 'x-access-token:***@');
-  if (token) out = out.split(token).join('***');
-  return out;
+export { scrubSecrets, scrubToken } from './scrub.js';
+
+const SLOT_MS = 2 * 3_600_000;
+
+/**
+ * Rotates the repo list so a different repo goes first each run: the start
+ * index is the 2-hour slot since the epoch (one per scheduled run) mod N.
+ * Late repos are therefore not always the ones starved by the time budgets.
+ */
+export function rotateRepos<T>(repos: T[], runStart: Date): T[] {
+  if (repos.length === 0) return repos;
+  const start = Math.floor(runStart.getTime() / SLOT_MS) % repos.length;
+  return [...repos.slice(start), ...repos.slice(0, start)];
 }
 
 /** Non-archived, non-fork repos, then `include` (when non-empty) and `exclude`. */
@@ -76,11 +87,15 @@ const remainingData = (gh: GitHub) => {
  * gets `repo.done {status:'pending', rateLimited:true}`. In dry run the
  * `action.would_*` events replace pr.merged, pr.rebase_requested and
  * branch.deleted, and those are not counted. Any other repo error emits
- * `repo.error` and the loop continues. Only a non-rate-limit `listRepos`
- * failure rejects (after `run.finished`).
+ * `repo.error` and the loop continues (a failure on a single Dependabot PR is
+ * only `pr.pending {reason:'error'}`). Repos run in `rotateRepos` order. Every
+ * message is scrubbed of the token, the OAuth token and `extraSecrets`. Only a
+ * non-rate-limit `listRepos` failure rejects (after `run.finished`).
  */
 export async function runAll(deps: RunDeps): Promise<RunResult> {
   const { cfg, emit, token } = deps;
+  const extraSecrets = deps.extraSecrets ?? [];
+  const scrub = (m: string) => scrubSecrets(m, [token, deps.claudeOAuthToken, ...extraSecrets]);
   const gh = cfg.dryRun ? withDryRun(deps.gh, (type, repo, data) => emit.emit(type, repo, data)) : deps.gh;
   const runStart = deps.now();
   const totals: RunResult = { merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0, errors: 0, rateLimited: false };
@@ -90,7 +105,7 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
 
   let repos: RepoSummary[];
   try {
-    repos = selectRepos(await gh.listRepos(cfg.owner), cfg);
+    repos = rotateRepos(selectRepos(await gh.listRepos(cfg.owner), cfg), runStart);
   } catch (e) {
     if (e instanceof RateLimitedError) {
       totals.rateLimited = true;
@@ -123,6 +138,8 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       runStart,
       token,
       ...(deps.claudeOAuthToken ? { claudeOAuthToken: deps.claudeOAuthToken } : {}),
+      extraSecrets,
+      scrub,
       fixWorkDir: deps.fixWorkDir ?? DEFAULT_FIX_WORK_DIR,
       emit: (type, data) => emit.emit(type, r.name, data),
       counts: newCounts(),
@@ -142,7 +159,7 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       }
       totals.errors++;
       const message = e instanceof Error ? e.message : String(e);
-      ctx.emit('repo.error', { message: scrubToken(message, token) });
+      ctx.emit('repo.error', { message: scrub(message) });
       continue;
     } finally {
       // Actions already taken count even when the repo failed later on.

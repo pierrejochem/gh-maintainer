@@ -5,7 +5,7 @@ import { createGitHub } from '@ghm/github';
 import { createClone } from './clone.js';
 import { createEmitter, createServerMeta } from './emitter.js';
 import { runFix } from './fixer/fixer.js';
-import { runAll, scrubToken } from './run.js';
+import { runAll, scrubSecrets } from './run.js';
 import { runScanners } from './scanners/run.js';
 
 /** Reads one secret file (k8s secret volume); throws when missing or empty. */
@@ -63,11 +63,12 @@ async function main(): Promise<number> {
       now: () => new Date(),
       token: ghToken,
       claudeOAuthToken,
+      extraSecrets: [eventToken],
       fixWorkDir: join(workDir, 'fix'),
     });
     console.log(`gh-maintainer: run ${runId} finished ${JSON.stringify(res)}`);
   } catch (e) {
-    const msg = scrubToken(e instanceof Error ? e.message : String(e), ghToken);
+    const msg = scrubSecrets(e instanceof Error ? e.message : String(e), [ghToken, claudeOAuthToken, eventToken]);
     console.error(`gh-maintainer: run failed: ${msg}`);
     if (statusOf(e) === 401) code = 1;
   }

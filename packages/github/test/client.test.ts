@@ -48,6 +48,27 @@ function mockChecks(sha: string, runs: { status: string; conclusion: string | nu
   nock(API).get(`${R}/commits/${sha}/status`).query(true).reply(200, status);
 }
 
+const DEP_EMAIL = '49699333+dependabot[bot]@users.noreply.github.com';
+
+/** A commit as GET /pulls/{n}/commits returns it; Dependabot's unless overridden. */
+function commit(over: { login?: string | null; committerLogin?: string | null; name?: string; email?: string; committerName?: string; committerEmail?: string } = {}) {
+  const login = over.login === undefined ? 'dependabot[bot]' : over.login;
+  const committerLogin = over.committerLogin === undefined ? login : over.committerLogin;
+  return {
+    sha: 'c',
+    author: login === null ? null : { login },
+    committer: committerLogin === null ? null : { login: committerLogin },
+    commit: {
+      author: { name: over.name ?? 'dependabot[bot]', email: over.email ?? DEP_EMAIL },
+      committer: { name: over.committerName ?? over.name ?? 'dependabot[bot]', email: over.committerEmail ?? over.email ?? DEP_EMAIL },
+    },
+  };
+}
+
+function mockCommits(n: number, commits: unknown[] = [commit()]) {
+  nock(API).get(`${R}/pulls/${n}/commits`).query(true).reply(200, commits);
+}
+
 test('listRepos maps size 0 to empty and filters nothing', async () => {
   nock(API).get(`/users/${OWNER}`).reply(200, { login: OWNER, type: 'User' });
   nock(API)
@@ -95,12 +116,14 @@ test('listDependabotPrs keeps only dependabot PRs and derives checks/conflict', 
   ]);
   mockChecks('sha4', []);
   mockChecks('sha5', [{ status: 'queued', conclusion: null }]);
+  for (const n of [1, 3, 4, 5]) mockCommits(n);
   const prs = await gh().listDependabotPrs('r');
+  const extra = (n: number, mergeableState: string) => ({ mergeableState, headSha: `sha${n}`, foreignCommits: false });
   expect(prs).toEqual([
-    { number: 1, title: 'PR 1', body: 'body 1', checks: 'success', mergeable: true, conflict: false },
-    { number: 3, title: 'PR 3', body: 'body 3', checks: 'failure', mergeable: false, conflict: true },
-    { number: 4, title: 'PR 4', body: 'body 4', checks: 'pending', mergeable: null, conflict: false },
-    { number: 5, title: 'PR 5', body: 'body 5', checks: 'pending', mergeable: true, conflict: false },
+    { number: 1, title: 'PR 1', body: 'body 1', checks: 'success', mergeable: true, conflict: false, ...extra(1, 'clean') },
+    { number: 3, title: 'PR 3', body: 'body 3', checks: 'failure', mergeable: false, conflict: true, ...extra(3, 'dirty') },
+    { number: 4, title: 'PR 4', body: 'body 4', checks: 'pending', mergeable: null, conflict: false, ...extra(4, 'unknown') },
+    { number: 5, title: 'PR 5', body: 'body 5', checks: 'pending', mergeable: true, conflict: false, ...extra(5, 'unstable') },
   ]);
 });
 
@@ -108,6 +131,7 @@ test('a failing commit status makes checks failure even when check-runs pass', a
   nock(API).get(`${R}/pulls`).query(true).reply(200, [pull(1, 'dependabot[bot]')]);
   nock(API).get(`${R}/pulls/1`).reply(200, pull(1, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean', body: null }));
   mockChecks('sha1', [{ status: 'completed', conclusion: 'success' }], { state: 'error', statuses: [{ state: 'error' }] });
+  mockCommits(1);
   const [p] = await gh().listDependabotPrs('r');
   expect(p?.checks).toBe('failure');
   expect(p?.body).toBe('');
@@ -118,6 +142,7 @@ test('getPr returns the snapshot plus state, merged, headRef and headSha', async
     .get(`${R}/pulls/7`)
     .reply(200, pull(7, 'dependabot[bot]', { state: 'closed', merged: true, mergeable: null, mergeable_state: 'unknown' }));
   mockChecks('sha7', [{ status: 'completed', conclusion: 'success' }]);
+  mockCommits(7);
   const p = await gh().getPr('r', 7);
   expect(p).toEqual({
     number: 7,
@@ -126,6 +151,8 @@ test('getPr returns the snapshot plus state, merged, headRef and headSha', async
     checks: 'success',
     mergeable: null,
     conflict: false,
+    mergeableState: 'unknown',
+    foreignCommits: false,
     state: 'closed',
     merged: true,
     headRef: 'branch-7',
@@ -515,6 +542,48 @@ test('check-run conclusions: cancelled/skipped/neutral ignored, action_required 
     { status: 'completed', conclusion: 'success' },
     { status: 'completed', conclusion: 'action_required' },
   ]);
+  mockCommits(1);
+  mockCommits(2);
   const prs = await gh().listDependabotPrs('r');
   expect(prs.map((p) => p.checks)).toEqual(['success', 'pending']);
+});
+
+// C1: foreign commits on a Dependabot PR (fixer push, human edit) block auto-merge.
+async function foreignFor(commits: unknown[]): Promise<boolean | undefined> {
+  nock(API).get(`${R}/pulls`).query(true).reply(200, [pull(1, 'dependabot[bot]')]);
+  nock(API).get(`${R}/pulls/1`).reply(200, pull(1, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean' }));
+  mockChecks('sha1', [{ status: 'completed', conclusion: 'success' }]);
+  mockCommits(1, commits);
+  const [p] = await gh().listDependabotPrs('r');
+  return p?.foreignCommits;
+}
+
+test('foreignCommits: only Dependabot commits → false', async () => {
+  expect(await foreignFor([commit(), commit()])).toBe(false);
+});
+
+test('foreignCommits: Dependabot git identity without a linked GitHub user → false', async () => {
+  expect(await foreignFor([commit({ login: null })])).toBe(false);
+});
+
+test('foreignCommits: a gh-maintainer[bot] fixer commit → true', async () => {
+  const fix = commit({ login: null, name: 'gh-maintainer[bot]', email: 'gh-maintainer@users.noreply.github.com' });
+  expect(await foreignFor([commit(), fix])).toBe(true);
+});
+
+test('foreignCommits: the gh-maintainer email is foreign even under a dependabot login', async () => {
+  expect(await foreignFor([commit({ email: 'gh-maintainer@users.noreply.github.com' })])).toBe(true);
+});
+
+test('foreignCommits: a human web-UI edit (author human, committer web-flow) → true', async () => {
+  const human = commit({ login: 'pierrejochem', committerLogin: 'web-flow', name: 'Pierre', email: 'p@example.com', committerName: 'GitHub', committerEmail: 'noreply@github.com' });
+  expect(await foreignFor([commit(), human])).toBe(true);
+});
+
+test('foreignCommits: Dependabot author but a foreign committer → true', async () => {
+  expect(await foreignFor([commit({ committerLogin: 'someone', committerName: 'someone', committerEmail: 's@example.com' })])).toBe(true);
+});
+
+test('foreignCommits: a dependabot name with a non-Dependabot email and no login → true', async () => {
+  expect(await foreignFor([commit({ login: null, email: 'evil@example.com' })])).toBe(true);
 });

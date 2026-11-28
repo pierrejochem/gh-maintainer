@@ -104,8 +104,8 @@ function fakeGitHub(fixtures: RepoFixture[], rate: () => number = () => 5000) {
       return get('listWorkflowFiles', repo, [repo]).workflows ?? [];
     },
     rateRemaining: () => rate(),
-    async mergePr(repo, pr, method) {
-      write('mergePr', repo, [repo, pr, method]);
+    async mergePr(repo, pr, method, sha) {
+      write('mergePr', repo, sha === undefined ? [repo, pr, method] : [repo, pr, method, sha]);
     },
     async comment(repo, pr, body) {
       write('comment', repo, [repo, pr, body]);
@@ -144,6 +144,9 @@ const pr = (number: number, over: Partial<PrSnapshot> = {}): PrSnapshot => ({
   checks: 'success',
   mergeable: true,
   conflict: false,
+  mergeableState: 'clean',
+  headSha: `head-${number}`,
+  foreignCommits: false,
   ...over,
 });
 
@@ -327,10 +330,10 @@ describe('runAll: errors and rate limits', () => {
 });
 
 describe('runAll: dependabot module', () => {
-  test('green patch PR is squash-merged and pr.merged emitted', async () => {
+  test('green patch PR is squash-merged (pinned to the head sha) and pr.merged emitted', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [pr(1)] }]);
     const res = await runAll(t.deps);
-    expect(t.writes).toEqual([{ op: 'mergePr', args: ['a', 1, 'squash'] }]);
+    expect(t.writes).toEqual([{ op: 'mergePr', args: ['a', 1, 'squash', 'head-1'] }]);
     expect(ofType(t.events, 'pr.merged')[0]?.data).toEqual({ pr: 1, title: pr(1).title });
     expect(res.merged).toBe(1);
     expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 1, approvals: 0, fixes: 0, branchesDeleted: 0 });
@@ -454,7 +457,7 @@ describe('runAll: dry run', () => {
     await runAll(t.deps);
     expect(t.writes).toEqual([]);
     expect(ofType(t.events, 'action.would_merge')).toEqual([
-      { type: 'action.would_merge', repo: 'a', data: { pr: 1, method: 'squash' } },
+      { type: 'action.would_merge', repo: 'a', data: { pr: 1, method: 'squash', sha: 'head-1' } },
     ]);
     expect(ofType(t.events, 'action.would_comment')[0]?.data).toMatchObject({ pr: 2, body: '@dependabot rebase' });
     expect(ofType(t.events, 'action.would_delete_branch')[0]?.data).toEqual({ branch: 'old' });
@@ -753,5 +756,147 @@ describe('runAll: event order', () => {
       errors: 1,
       rateLimited: false,
     });
+  });
+});
+
+describe('runAll: final fix wave', () => {
+  const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
+
+  // C1
+  test('green patch PR with a foreign (fixer) commit → approval.requested ai-fix, never merged or re-fixed', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { foreignCommits: true })] }]);
+    const res = await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(t.fix).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'approval.requested')[0]?.data).toEqual({
+      pr: 1,
+      title: pr(1).title,
+      url: 'https://github.com/pierrejochem/a/pull/1',
+      reason: 'ai-fix',
+    });
+    expect(ofType(t.events, 'pr.merged')).toEqual([]);
+    expect(res).toMatchObject({ merged: 0, approvals: 1 });
+  });
+
+  test('a 409 from the sha-pinned merge (head moved) → pr.pending head moved, not repo.error', async () => {
+    const t = setup([
+      { summary: { name: 'a' }, prs: [pr(1)], fail: { mergePr: httpError(409, 'Head branch was modified') } },
+    ]);
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'repo.error')).toEqual([]);
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'head moved' });
+    expect(ofType(t.events, 'pr.merged')).toEqual([]);
+    expect(res).toMatchObject({ merged: 0, errors: 0 });
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data.status).toBe('pending');
+  });
+
+  // I1
+  test('green PR with mergeable_state blocked → pr.pending blocked, no merge attempt', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { mergeableState: 'blocked' })] }]);
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'blocked' });
+  });
+
+  test('one PR write failure → pr.pending error (token scrubbed); next PR, branches and security still run', async () => {
+    const major = 'Bump react from 17.0.2 to 18.0.0';
+    const t = setup([
+      {
+        summary: { name: 'a' },
+        prs: [pr(1), pr(2, { title: major })],
+        branches: [branch('feat/done', { prState: 'merged' })],
+        fail: { mergePr: httpError(405, `Base branch policy prohibits the merge (token ${TOKEN})`) },
+      },
+    ]);
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'repo.error')).toEqual([]);
+    const pending = ofType(t.events, 'pr.pending')[0]?.data;
+    expect(pending).toMatchObject({ pr: 1, title: pr(1).title, reason: 'error' });
+    expect(String(pending?.message)).toContain('Base branch policy prohibits the merge');
+    expect(String(pending?.message)).not.toContain(TOKEN);
+    expect(ofType(t.events, 'approval.requested')[0]?.data).toMatchObject({ pr: 2, reason: 'major' });
+    expect(t.writes).toContainEqual({ op: 'deleteBranch', args: ['a', 'feat/done'] });
+    expect(ofType(t.events, 'repo.findings', 'a')).toHaveLength(1);
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data.status).toBe('pending');
+    expect(res.errors).toBe(0);
+  });
+
+  test('a read failure while preparing a fix is per-PR too', async () => {
+    const t = setup([
+      { summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' }), pr(2, { title: 'Bump react from 17.0.2 to 18.0.0' })], fail: { failedJobLogs: new Error('logs gone') } },
+    ]);
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'error', message: 'logs gone' });
+    expect(ofType(t.events, 'approval.requested')).toHaveLength(1);
+    expect(ofType(t.events, 'repo.error')).toEqual([]);
+  });
+
+  // I2
+  test('no new fixes once the run is older than 45 minutes → pr.pending time budget', async () => {
+    let calls = 0;
+    const now = () => (calls++ === 0 ? NOW : new Date(NOW.getTime() + 46 * 60_000));
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] }], { now });
+    await runAll(t.deps);
+    expect(t.fix).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'time budget' });
+  });
+
+  test('fixes still start 44 minutes into the run', async () => {
+    let calls = 0;
+    const now = () => (calls++ === 0 ? NOW : new Date(NOW.getTime() + 44 * 60_000));
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] }], { now });
+    await runAll(t.deps);
+    expect(t.fix).toHaveBeenCalledTimes(1);
+  });
+
+  test('repo order rotates by run (2-hour slot since epoch mod N)', async () => {
+    const fixtures = [{ summary: { name: 'a' } }, { summary: { name: 'b' } }, { summary: { name: 'c' } }];
+    const orderAt = async (offsetHours: number) => {
+      const t = setup(fixtures, { now: () => new Date(NOW.getTime() + offsetHours * HOUR) });
+      await runAll(t.deps);
+      return startedRepos(t.events);
+    };
+    // NOW is slot 249426, which is 0 mod 3.
+    expect(await orderAt(0)).toEqual(['a', 'b', 'c']);
+    expect(await orderAt(1)).toEqual(['a', 'b', 'c']);
+    expect(await orderAt(2)).toEqual(['b', 'c', 'a']);
+    expect(await orderAt(4)).toEqual(['c', 'a', 'b']);
+    expect(await orderAt(6)).toEqual(['a', 'b', 'c']);
+  });
+
+  // I4
+  test('fixer.enabled false → pr.pending fixer disabled, fixer never called', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] }], { cfg: 'dryRun: false\nfixer:\n  enabled: false' });
+    await runAll(t.deps);
+    expect(t.fix).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'fixer disabled' });
+    expect(ofType(t.events, 'approval.requested')).toEqual([]);
+  });
+
+  test('fixer.repos allow-list: fixer runs only there; elsewhere pr.pending fixer disabled', async () => {
+    const t = setup(
+      [
+        { summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] },
+        { summary: { name: 'b' }, prs: [pr(2, { checks: 'failure' })] },
+      ],
+      { cfg: 'dryRun: false\nfixer:\n  repos: [b]' },
+    );
+    await runAll(t.deps);
+    expect(t.fix).toHaveBeenCalledTimes(1);
+    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ repo: 'b', pr: 2 });
+    expect(ofType(t.events, 'pr.pending', 'a')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'fixer disabled' });
+  });
+
+  test('extraSecrets (EVENT_TOKEN) reach the fixer and are scrubbed from error messages', async () => {
+    const EV = 'evt_SECRET_456';
+    const t = setup([
+      { summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] },
+      { summary: { name: 'b' }, fail: { listBranches: new Error(`boom ${EV}`) } },
+    ]);
+    await runAll({ ...t.deps, extraSecrets: [EV] });
+    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ extraSecrets: [EV] });
+    const msg = String(ofType(t.events, 'repo.error', 'b')[0]?.data.message);
+    expect(msg).not.toContain(EV);
+    expect(msg).toContain('***');
   });
 });

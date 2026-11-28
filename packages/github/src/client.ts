@@ -11,8 +11,8 @@ export interface RepoSummary {
   empty: boolean;
 }
 
-/** headSha: the head commit the checks were read for; pass it to mergePr to pin the merge. */
-export type PrDetails = PrSnapshot & { state: 'open' | 'closed'; merged: boolean; headRef: string; headSha: string };
+/** headSha (from PrSnapshot): the head commit the checks were read for; pass it to mergePr to pin the merge. */
+export type PrDetails = PrSnapshot & { state: 'open' | 'closed'; merged: boolean; headRef: string };
 
 export interface AlertsResult {
   findings: Finding[];
@@ -61,6 +61,10 @@ export interface CreateGitHubOptions {
 }
 
 const DEPENDABOT = 'dependabot[bot]';
+/** Dependabot's git email (`<id>+dependabot[bot]@users.noreply.github.com`). */
+const DEPENDABOT_EMAIL = /^(\d+\+)?dependabot\[bot\]@users\.noreply\.github\.com$/i;
+/** The fixer's commit email: always foreign, whatever login GitHub links it to. */
+const FIXER_EMAIL = 'gh-maintainer@users.noreply.github.com';
 /** Check-run / job conclusions that count as a failure. */
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 /** Check-run conclusions that are ignored when deriving the checks state. */
@@ -145,6 +149,19 @@ function codeScanningSeverity(securityLevel: string | undefined | null, ruleSeve
   }
 }
 
+type GitIdentity = { name?: string | null; email?: string | null } | null | undefined;
+
+/**
+ * One commit role (author or committer) is Dependabot's when GitHub links it to
+ * the dependabot[bot] login, or, with no linked login, when its git name and
+ * email are both Dependabot's. The fixer's email is never Dependabot's.
+ */
+function isDependabotRole(user: { login?: string } | null | undefined, git: GitIdentity): boolean {
+  if (git?.email?.toLowerCase() === FIXER_EMAIL) return false;
+  if (user?.login) return user.login === DEPENDABOT;
+  return git?.name === DEPENDABOT && DEPENDABOT_EMAIL.test(git.email ?? '');
+}
+
 const PR_STATE_RANK: Record<BranchPrState, number> = { none: 0, closed: 1, merged: 2, open: 3 };
 
 export function createGitHub(token: string, owner: string, opts: CreateGitHubOptions = {}): GitHub {
@@ -220,6 +237,12 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
     return 'success';
   }
 
+  /** True when any commit on the PR has a non-Dependabot author or committer. */
+  async function hasForeignCommits(repo: string, pr: number): Promise<boolean> {
+    const commits = await octokit.paginate(octokit.rest.pulls.listCommits, { ...r(repo), pull_number: pr, per_page: 100 });
+    return commits.some((c) => !isDependabotRole(c.author, c.commit.author) || !isDependabotRole(c.committer, c.commit.committer));
+  }
+
   async function prDetails(repo: string, pr: number): Promise<PrDetails> {
     const { data: p } = await octokit.rest.pulls.get({ ...r(repo), pull_number: pr });
     return {
@@ -229,6 +252,8 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       checks: await checksFor(repo, p.head.sha),
       mergeable: p.mergeable ?? null,
       conflict: p.mergeable_state === 'dirty',
+      mergeableState: p.mergeable_state ?? null,
+      foreignCommits: await hasForeignCommits(repo, pr),
       state: p.state === 'closed' ? 'closed' : 'open',
       merged: p.merged === true,
       headRef: p.head.ref,
@@ -279,7 +304,17 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       for (const p of open) {
         if (p.user?.login !== DEPENDABOT) continue;
         const d = await prDetails(repo, p.number);
-        out.push({ number: d.number, title: d.title, body: d.body, checks: d.checks, mergeable: d.mergeable, conflict: d.conflict });
+        out.push({
+          number: d.number,
+          title: d.title,
+          body: d.body,
+          checks: d.checks,
+          mergeable: d.mergeable,
+          conflict: d.conflict,
+          mergeableState: d.mergeableState,
+          headSha: d.headSha,
+          foreignCommits: d.foreignCommits,
+        });
       }
       return out;
     },

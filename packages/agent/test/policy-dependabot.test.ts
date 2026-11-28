@@ -11,6 +11,9 @@ function pr(over: Partial<PrSnapshot> = {}): PrSnapshot {
     checks: 'success',
     mergeable: true,
     conflict: false,
+    mergeableState: 'clean',
+    headSha: 'sha1',
+    foreignCommits: false,
     ...over,
   };
 }
@@ -34,3 +37,33 @@ test('pending skips', () => expect(decidePr(pr({ checks: 'pending' }), ['patch']
 test('failure fixes', () => expect(decidePr(pr({ checks: 'failure' }), ['patch']).kind).toBe('fix'));
 test('mergeable null treated as pending', () => expect(decidePr(pr({ mergeable: null }), ['patch', 'minor']).kind).toBe('pending'));
 test('mergeable false without conflict treated as pending', () => expect(decidePr(pr({ mergeable: false, conflict: false }), ['patch', 'minor']).kind).toBe('pending'));
+
+const both = ['patch', 'minor'] as const;
+test('pending checks carry reason checks', () => expect(decidePr(pr({ checks: 'pending' }), both)).toEqual({ kind: 'pending', reason: 'checks' }));
+test('mergeable null carries reason checks', () => expect(decidePr(pr({ mergeable: null }), both)).toEqual({ kind: 'pending', reason: 'checks' }));
+
+// C1: AI-fixed (or otherwise edited) PRs are never auto-merged.
+test.each([
+  ['green patch', {}],
+  ['conflict', { conflict: true, mergeable: false, mergeableState: 'dirty' }],
+  ['failing checks', { checks: 'failure' as const }],
+  ['pending checks', { checks: 'pending' as const }],
+  ['blocked', { mergeableState: 'blocked' }],
+])('foreign commits → approve ai-fix (%s)', (_name, over) =>
+  expect(decidePr(pr({ title: 'Bump lodash from 4.17.20 to 4.17.21', foreignCommits: true, ...over }), both)).toEqual({ kind: 'approve', reason: 'ai-fix' }),
+);
+
+// I1: only clean / has_hooks are auto-merged.
+test.each(['clean', 'has_hooks'])('green patch with mergeable_state %s merges', (mergeableState) =>
+  expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 1.0.1', mergeableState }), both)).toEqual({ kind: 'merge' }),
+);
+test.each(['blocked', 'behind', 'unstable', 'unknown', 'draft', null])('green PR with mergeable_state %s → pending blocked', (mergeableState) =>
+  expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 1.0.1', mergeableState }), both)).toEqual({ kind: 'pending', reason: 'blocked' }),
+);
+test('mergeable false without conflict → pending blocked', () =>
+  expect(decidePr(pr({ mergeable: false, mergeableState: 'blocked' }), both)).toEqual({ kind: 'pending', reason: 'blocked' }),
+);
+test('dirty stays rebase', () => expect(decidePr(pr({ conflict: true, mergeable: false, mergeableState: 'dirty' }), both)).toEqual({ kind: 'rebase' }));
+test('failing checks on an unstable PR still go to the fixer', () =>
+  expect(decidePr(pr({ checks: 'failure', mergeableState: 'unstable' }), both)).toEqual({ kind: 'fix' }),
+);

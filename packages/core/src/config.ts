@@ -31,6 +31,10 @@ export const ConfigSchema = z.object({
       timeoutMinutes: z.number().int().positive().default(15),
       maxTurns: z.number().int().positive().default(40),
       cooldownHours: z.number().positive().default(24),
+      /** Off: failing Dependabot PRs stay pending ('fixer disabled'). */
+      enabled: z.boolean().default(true),
+      /** When set, the fixer runs only in these repos (a fixer push runs the PR's CI with the owner's Actions secrets). */
+      repos: z.array(z.string()).optional(),
     })
     .strict()
     .default({}),

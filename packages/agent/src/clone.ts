@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultExec, type ExecFn } from './exec.js';
-import { scrubToken } from './run.js';
+import { scrubToken } from './scrub.js';
 
 /** Timeout per git command: 5 minutes. */
 export const CLONE_TIMEOUT_MS = 5 * 60 * 1000;

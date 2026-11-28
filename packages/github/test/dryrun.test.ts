@@ -13,6 +13,8 @@ function fake(): GitHub {
       checks: 'success' as const,
       mergeable: true,
       conflict: false,
+      mergeableState: 'clean',
+      foreignCommits: false,
       state: 'open' as const,
       merged: false,
       headRef: 'h',

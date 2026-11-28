@@ -28,6 +28,8 @@ const REDACT_PATHS = ['req.headers.authorization', 'request.headers.authorizatio
 
 export function buildServer(opts: BuildServerOptions): FastifyInstance {
   const app = Fastify({
+    // SSE sockets are long-lived: close() must not wait for them to go idle.
+    forceCloseConnections: true,
     logger: opts.logStream ? { level: 'info', stream: opts.logStream, redact: { paths: REDACT_PATHS, censor: '[redacted]' } } : false,
   });
   registerRoutes(app, {

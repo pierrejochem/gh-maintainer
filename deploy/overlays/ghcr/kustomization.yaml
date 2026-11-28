@@ -1,0 +1,42 @@
+# Deploy from GHCR instead of locally imported images.
+# Render: kubectl kustomize deploy/overlays/ghcr
+# Apply:  kubectl apply -k deploy/overlays/ghcr   (secrets first, see docs/RUNBOOK.md §2)
+#
+# The local-image root (deploy/) stays unchanged for scripts/build-images.sh --import
+# (local images, imagePullPolicy: Never). This overlay swaps in the images that
+# .github/workflows/release.yml pushes and lets the kubelet pull them.
+# `main` follows the main branch; pin a release with a version tag such as
+# "1.2.3" (the release workflow renders this overlay with the tag set).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: gh-maintainer/agent
+    newName: ghcr.io/pierrejochem/gh-maintainer-agent
+    newTag: main
+  - name: gh-maintainer/status-server
+    newName: ghcr.io/pierrejochem/gh-maintainer-status-server
+    newTag: main
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: status-server
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      group: batch
+      version: v1
+      kind: CronJob
+      name: gh-maintainer-agent
+    patch: |-
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/initContainers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent

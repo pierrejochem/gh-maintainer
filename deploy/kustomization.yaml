@@ -5,18 +5,13 @@
 #   - Secret gh-maintainer       (copy secret.example.yaml to secret.yaml, fill in, kubectl apply -f)
 #   - Secret gh-maintainer-auth  (kubectl -n gh-maintainer create secret generic gh-maintainer-auth --from-file=auth=deploy/auth.htpasswd)
 #
-# No top-level `namespace:` field: it would also stamp a namespace onto the
-# cluster-scoped ClusterIssuer CRD. Each namespaced manifest sets it itself.
+# The manifests live in base/ (shared with overlays/ghcr, which pulls the images
+# from GHCR instead; kustomize refuses an overlay nested inside its own base).
+# This root keeps the local-image path: imagePullPolicy: Never, tags pinned below.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - namespace.yaml
-  - configmap.yaml
-  - cronjob.yaml
-  - status-server.yaml
-  - certificate.yaml
-  - ingress.yaml
-  - networkpolicy.yaml
+  - base
 # Tags are rewritten by scripts/build-images.sh (git short sha).
 images:
   - name: gh-maintainer/agent

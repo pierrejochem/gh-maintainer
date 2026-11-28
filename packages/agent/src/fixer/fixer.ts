@@ -22,6 +22,8 @@ export interface FixParams {
   dryRun: boolean;
   /** Claude Code OAuth token. Injected only into claude's env, never into git's or process.env. */
   claudeOAuthToken?: string;
+  /** Other secret values (e.g. EVENT_TOKEN): a staged diff containing one is refused; scrubbed from every summary. */
+  extraSecrets?: string[];
 }
 
 /** Per-git-command timeout: 5 minutes. */
@@ -153,7 +155,8 @@ async function gitConfigHash(gitDir: string): Promise<string | null> {
  * (`<workDir>/.gd-XXXXXX/git`), so claude never sees repository metadata.
  * After claude, a changed git config, a git-dir redirect file
  * (`GITDIR_REDIRECTS`) or a recreated `<clone>/.git` aborts; staged gitlinks
- * or `.git` paths are refused before commit; and every later git command runs with explicit
+ * or `.git` paths, and a staged diff containing the GitHub token, the OAuth
+ * token or any `extraSecrets` value, are refused before commit; and every later git command runs with explicit
  * GIT_DIR/GIT_WORK_TREE, hooks/fsmonitor disabled, no global/system config,
  * a token-free env and `--no-verify`. Changes under `.github/` are refused.
  * Both directories are always removed. `dryRun` never commits or pushes.
@@ -165,7 +168,7 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
   let gitDir = '';
   const publicUrl = `https://github.com/${p.owner}/${p.repo}.git`;
   const authUrl = `https://x-access-token:${p.token}@github.com/${p.owner}/${p.repo}.git`;
-  const secrets = [p.token, p.claudeOAuthToken].filter((t): t is string => !!t);
+  const secrets = [p.token, p.claudeOAuthToken, ...(p.extraSecrets ?? [])].filter((t): t is string => !!t);
   const scrub = (s: string) => secrets.reduce((acc, t) => acc.split(t).join('***'), s);
   const scrubResult = (r: FixResult): FixResult => (r.status === 'pushed' ? { status: 'pushed', sha: scrub(r.sha) } : { status: r.status, summary: scrub(r.summary) });
 
@@ -235,6 +238,10 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
     await gitAfter(['add', '-A'], 'add');
     const unsafe = unsafeStagedPaths(await gitAfter(['diff', '--cached', '--raw', '--no-renames'], 'diff --cached'));
     if (unsafe.length > 0) return scrubResult({ status: 'error', summary: `refusing: staged gitlink or .git path: ${unsafe.slice(0, 5).join(', ')}` });
+    // A pushed secret would land in the PR (and run in its CI): refuse. --text so "binary" files are checked too;
+    // no external diff drivers or textconv (the work tree's .gitattributes is untrusted).
+    const patch = await gitAfter(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--text', '--no-color'], 'diff --cached');
+    if (secrets.some((t) => patch.includes(t))) return { status: 'error', summary: 'refusing: diff contains a secret' };
     await gitAfter(['-c', `user.name=${BOT_NAME}`, '-c', `user.email=${BOT_EMAIL}`, 'commit', '--no-verify', '-am', commitMessage(p.title)], 'commit');
     const sha = (await gitAfter(['rev-parse', 'HEAD'], 'rev-parse')).trim();
     await gitAfter(['push', '--no-verify', authUrl, `HEAD:refs/heads/${p.headRef}`], 'push');

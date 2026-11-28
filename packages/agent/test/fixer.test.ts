@@ -329,7 +329,7 @@ describe('runFix hardening after claude', () => {
       const r = await runFix(params(), exec);
       expect(r.status).toBe('pushed');
       const after = calls.slice(calls.findIndex((c) => c.cmd === 'claude') + 1);
-      expect(after.map((c) => gitSub(c)[0])).toEqual(['status', 'add', 'diff', 'commit', 'rev-parse', 'push']);
+      expect(after.map((c) => gitSub(c)[0])).toEqual(['status', 'add', 'diff', 'diff', 'commit', 'rev-parse', 'push']);
       for (const c of after) {
         expect(c.cmd).toBe('git');
         expect(c.args.slice(0, 4)).toEqual(HARDEN);
@@ -610,5 +610,48 @@ describe('runFix with real git (clone source is local, push is stubbed)', () => 
     expect(r.status === 'pushed' && r.sha).toMatch(/^[0-9a-f]{40}$/);
     expect(existsSync(join(workDir, 'w', 'demo-7'))).toBe(false);
     expect(leftovers(join(workDir, 'w'))).toEqual([]);
+  });
+});
+
+describe('runFix secret check on the staged diff (I4)', () => {
+  const OAUTH = 'sk-ant-oat-OAUTHSECRET';
+  const EV = 'evt_EVENTSECRET_789';
+  /** The full-patch diff call (not the --raw one). */
+  const patchDiff = (calls: Call[]) => calls.find((c) => c.cmd === 'git' && gitSub(c)[0] === 'diff' && !gitSub(c).includes('--raw'));
+
+  test.each([
+    ['GitHub token', TOKEN],
+    ['Claude OAuth token', OAUTH],
+    ['EVENT_TOKEN (extraSecrets)', EV],
+  ])('staged diff containing the %s -> refusing, no commit or push, secret never echoed', async (_name, secret) => {
+    const patch = `diff --git a/x.env b/x.env\n+++ b/x.env\n+KEY=${secret}\n`;
+    const { exec, calls } = fakeExec((c) => {
+      if (c.cmd !== 'git' || gitSub(c)[0] !== 'diff') return undefined;
+      return { code: 0, stdout: gitSub(c).includes('--raw') ? ':000000 100644 0 a A\tx.env\n' : patch };
+    });
+    const r = await runFix(params({ claudeOAuthToken: OAUTH, extraSecrets: [EV] }), exec);
+    expect(r).toEqual({ status: 'error', summary: 'refusing: diff contains a secret' });
+    expect(find(calls, 'commit')).toBeUndefined();
+    expect(find(calls, 'push')).toBeUndefined();
+    const diff = patchDiff(calls) as Call;
+    expect(diff.args.slice(0, 4)).toEqual(HARDEN);
+    expect(gitSub(diff)).toEqual(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--text', '--no-color']);
+    expect(diff.opts.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+  });
+
+  test('a clean staged diff is committed and pushed', async () => {
+    const { exec, calls } = fakeExec((c) =>
+      c.cmd === 'git' && gitSub(c)[0] === 'diff' && !gitSub(c).includes('--raw') ? { code: 0, stdout: '+const x = 1;\n' } : undefined,
+    );
+    const r = await runFix(params({ claudeOAuthToken: OAUTH, extraSecrets: [EV] }), exec);
+    expect(r.status).toBe('pushed');
+    expect(calls.indexOf(patchDiff(calls) as Call)).toBeLessThan(calls.indexOf(find(calls, 'commit') as Call));
+  });
+
+  test('extraSecrets are scrubbed from summaries too', async () => {
+    const { exec } = fakeExec((c) => (c.cmd === 'claude' ? { code: 0, stdout: JSON.stringify({ result: `saw ${EV}` }) } : undefined));
+    const r = await runFix(params({ dryRun: true, extraSecrets: [EV] }), exec);
+    expect(JSON.stringify(r)).not.toContain(EV);
+    expect(r.status !== 'pushed' && r.summary).toContain('***');
   });
 });

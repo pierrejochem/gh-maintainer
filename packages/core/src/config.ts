@@ -11,21 +11,21 @@ export const ConfigSchema = z.object({
       exclude: z.array(z.string()).default([]),
     })
     .strict()
-    .default({}),
+    .prefault({}),
   dependabot: z
     .object({
       autoMergeTypes: z.array(z.enum(['patch', 'minor'])).default(['patch', 'minor']),
       mergeMethod: z.enum(['squash', 'merge', 'rebase']).default('squash'),
     })
     .strict()
-    .default({}),
+    .prefault({}),
   branches: z
     .object({
       staleDays: z.number().int().positive().default(90),
       keep: z.array(z.string()).default(['main', 'master', 'develop', 'release/*']),
     })
     .strict()
-    .default({}),
+    .prefault({}),
   fixer: z
     .object({
       timeoutMinutes: z.number().int().positive().default(15),
@@ -37,13 +37,13 @@ export const ConfigSchema = z.object({
       repos: z.array(z.string()).optional(),
     })
     .strict()
-    .default({}),
+    .prefault({}),
   security: z
     .object({
       localScanIntervalHours: z.number().positive().default(24),
     })
     .strict()
-    .default({}),
+    .prefault({}),
 }).strict();
 
 export type Config = z.infer<typeof ConfigSchema>;

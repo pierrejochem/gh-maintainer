@@ -20,7 +20,7 @@ const envelope = z.object({
   ts: z.string().min(1),
   type: z.string().min(1),
   repo: z.string().optional(),
-  data: z.record(z.unknown()).default({}),
+  data: z.record(z.string(), z.unknown()).default({}),
 });
 const eventsBody = z.union([envelope, z.array(envelope).max(MAX_EVENTS_PER_REQUEST)]);
 

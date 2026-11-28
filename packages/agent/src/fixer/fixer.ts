@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultExec, type ExecFn } from '../exec.js';
 import { buildFixPrompt } from './prompt.js';
@@ -108,6 +108,29 @@ export function porcelainPaths(out: string): string[] {
 
 const touchesGithubDir = (paths: string[]) => paths.some((f) => f === '.github' || f.startsWith('.github/'));
 
+/** Files that redirect git to config/objects elsewhere; none exist in a fresh clone. */
+export const GITDIR_REDIRECTS = ['commondir', 'config.worktree', join('objects', 'info', 'alternates')];
+
+const exists = (path: string) => lstat(path).then(() => true, () => false);
+
+/**
+ * Staged entries from `git diff --cached --raw --no-renames` that would smuggle
+ * a repository into the push: gitlinks (mode 160000) or any `.git` path segment.
+ */
+export function unsafeStagedPaths(raw: string): string[] {
+  const unquote = (s: string) => (s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s);
+  const bad: string[] = [];
+  for (const line of raw.split('\n')) {
+    const tab = line.indexOf('\t');
+    if (!line.startsWith(':') || tab < 0) continue;
+    const [srcMode, dstMode] = line.slice(1, tab).split(' ');
+    const path = unquote(line.slice(tab + 1));
+    const gitSegment = path.split('/').some((seg) => seg.toLowerCase() === '.git');
+    if (srcMode === '160000' || dstMode === '160000' || gitSegment) bad.push(path);
+  }
+  return bad;
+}
+
 /** sha256 of `<gitDir>/config`, or null when it is missing. */
 async function gitConfigHash(gitDir: string): Promise<string | null> {
   try {
@@ -122,16 +145,20 @@ async function gitConfigHash(gitDir: string): Promise<string | null> {
  * then commits and pushes it. The token appears only in the clone and push
  * argv (the remote is reset right after cloning), is withheld from claude's
  * env, and is scrubbed from every string in the result. Before claude runs,
- * `.git` is moved out of the clone to `<clone>.gitdir`, so claude never sees
- * repository metadata. After claude, a changed git config or a recreated
- * `<clone>/.git` aborts, and every later git command runs with explicit
+ * `.git` is moved out of the clone into an unpredictable `mkdtemp` dir
+ * (`<workDir>/.gd-XXXXXX/git`), so claude never sees repository metadata.
+ * After claude, a changed git config, a git-dir redirect file
+ * (`GITDIR_REDIRECTS`) or a recreated `<clone>/.git` aborts; staged gitlinks
+ * or `.git` paths are refused before commit; and every later git command runs with explicit
  * GIT_DIR/GIT_WORK_TREE, hooks/fsmonitor disabled, no global/system config,
  * a token-free env and `--no-verify`. Changes under `.github/` are refused.
  * Both directories are always removed. `dryRun` never commits or pushes.
  */
 export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<FixResult> {
   const dir = join(p.workDir, `${p.repo}-${p.pr}`);
-  const gitDir = `${dir}.gitdir`;
+  /** mkdtemp parent of the moved git dir; set once created. */
+  let gitTmp: string | undefined;
+  let gitDir = '';
   const publicUrl = `https://github.com/${p.owner}/${p.repo}.git`;
   const authUrl = `https://x-access-token:${p.token}@github.com/${p.owner}/${p.repo}.git`;
   const scrub = (s: string) => (p.token ? s.split(p.token).join('***') : s);
@@ -150,14 +177,17 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
   };
   /** git in the checkout after claude ran: hardened argv and env. */
   const gitAfter = (args: string[], label: string) => run([...HARDENED_GIT_ARGS, '-C', dir, ...args], dir, label, hardenedGitEnv(gitDir, dir));
-  const cleanup = () => Promise.allSettled([dir, gitDir].map((d) => rm(d, { recursive: true, force: true })));
+  const cleanup = () =>
+    Promise.allSettled([dir, gitTmp].filter((d): d is string => d !== undefined).map((d) => rm(d, { recursive: true, force: true })));
 
   try {
     await mkdir(p.workDir, { recursive: true });
     await cleanup();
     await run(['clone', '--depth', '20', '--branch', p.headRef, authUrl, dir], p.workDir, 'clone');
     await run(['-C', dir, 'remote', 'set-url', 'origin', publicUrl], p.workDir, 'remote set-url');
-    // Claude must never have a .git in its tree: move it to a sibling directory.
+    // Claude must never have a .git in its tree: move it to an unpredictable sibling dir.
+    gitTmp = await mkdtemp(join(p.workDir, '.gd-'));
+    gitDir = join(gitTmp, 'git');
     await rename(join(dir, '.git'), gitDir);
     const configHash = await gitConfigHash(gitDir);
     if (configHash === null) return scrubResult({ status: 'error', summary: 'clone has no .git/config' });
@@ -182,11 +212,14 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
 
     // From here on the work tree is untrusted. A .git in it (file or dir, e.g. with
     // a commondir pointing elsewhere) would be a planted repository: refuse.
-    if (await lstat(join(dir, '.git')).then(() => true, () => false)) {
+    if (await exists(join(dir, '.git'))) {
       return { status: 'error', summary: 'refusing: .git created in the work tree' };
     }
     // Defence in depth: the moved git dir is outside claude's cwd but check it anyway.
     if ((await gitConfigHash(gitDir)) !== configHash) return { status: 'error', summary: 'refusing: .git/config modified' };
+    for (const f of GITDIR_REDIRECTS) {
+      if (await exists(join(gitDir, f))) return { status: 'error', summary: `refusing: git dir contains ${f}` };
+    }
 
     const paths = porcelainPaths(await gitAfter(['status', '--porcelain'], 'status'));
     if (touchesGithubDir(paths)) return { status: 'error', summary: 'refusing: change touches .github/ — needs a human' };
@@ -195,6 +228,8 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
     if (!changed) return scrubResult({ status: 'no-change', summary });
 
     await gitAfter(['add', '-A'], 'add');
+    const unsafe = unsafeStagedPaths(await gitAfter(['diff', '--cached', '--raw', '--no-renames'], 'diff --cached'));
+    if (unsafe.length > 0) return scrubResult({ status: 'error', summary: `refusing: staged gitlink or .git path: ${unsafe.slice(0, 5).join(', ')}` });
     await gitAfter(['-c', `user.name=${BOT_NAME}`, '-c', `user.email=${BOT_EMAIL}`, 'commit', '--no-verify', '-am', commitMessage(p.title)], 'commit');
     const sha = (await gitAfter(['rev-parse', 'HEAD'], 'rev-parse')).trim();
     await gitAfter(['push', '--no-verify', authUrl, `HEAD:refs/heads/${p.headRef}`], 'push');

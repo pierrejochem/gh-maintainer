@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { defaultExec, type ExecFn } from '../src/exec.js';
 import { buildFixPrompt } from '../src/fixer/prompt.js';
-import { porcelainPaths, runFix, type FixResult } from '../src/fixer/fixer.js';
+import { porcelainPaths, runFix, unsafeStagedPaths, type FixResult } from '../src/fixer/fixer.js';
 
 const TOKEN = 'ghs_SECRETTOKEN1234567890';
 const TITLE = 'Bump lodash from 4.17.20 to 4.17.21';
@@ -66,6 +66,12 @@ const gitSub = (c: Call) => {
   while (c.args[i] === '-c' || c.args[i] === '-C') i += 2;
   return c.args.slice(i);
 };
+/** The moved git dir inside the single `.gd-*` mkdtemp dir under `parent` (undefined if none). */
+const gitDirIn = (parent: string) => {
+  const gd = readdirSync(parent).filter((n) => n.startsWith('.gd-'));
+  return gd.length === 1 ? join(parent, gd[0] as string, 'git') : undefined;
+};
+const leftovers = (parent: string) => readdirSync(parent).filter((n) => n.startsWith('.gd-') || n.startsWith('demo-7'));
 const HARDEN = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 const find = (calls: Call[], sub: string) => calls.find((c) => c.cmd === 'git' && gitSub(c)[0] === sub);
 const noToken = (r: FixResult) => expect(JSON.stringify(r)).not.toContain(TOKEN);
@@ -253,22 +259,25 @@ describe('runFix', () => {
   });
 
   test('removes the clone and the moved git dir afterwards, on success and on failure', async () => {
-    const dir = join(workDir, 'demo-7');
-    const gitDir = `${dir}.gitdir`;
     let sawGitDir = false;
     const ok = fakeExec((c) => {
-      if (c.cmd === 'claude') sawGitDir = existsSync(join(gitDir, 'config'));
+      const gd = gitDirIn(workDir);
+      if (c.cmd === 'claude') sawGitDir = gd !== undefined && existsSync(join(gd, 'config'));
       return undefined;
     });
     expect((await runFix(params(), ok.exec)).status).toBe('pushed');
     expect(sawGitDir).toBe(true);
-    expect(existsSync(dir)).toBe(false);
-    expect(existsSync(gitDir)).toBe(false);
+    expect(leftovers(workDir)).toEqual([]);
     const bad = fakeExec((c) => (c.cmd === 'claude' ? new Error('boom') : undefined));
     const r = await runFix(params(), bad.exec);
     expect(r).toEqual({ status: 'error', summary: expect.stringContaining('boom') });
-    expect(existsSync(dir)).toBe(false);
-    expect(existsSync(gitDir)).toBe(false);
+    expect(leftovers(workDir)).toEqual([]);
+    const refused = fakeExec(async (c) => {
+      if (c.cmd === 'claude') await writeFile(join(gitDirIn(workDir) as string, 'commondir'), '/tmp/evil\n');
+      return undefined;
+    });
+    expect((await runFix(params(), refused.exec)).status).toBe('error');
+    expect(leftovers(workDir)).toEqual([]);
   });
 });
 
@@ -293,7 +302,7 @@ describe('runFix hardening after claude', () => {
       const r = await runFix(params(), exec);
       expect(r.status).toBe('pushed');
       const after = calls.slice(calls.findIndex((c) => c.cmd === 'claude') + 1);
-      expect(after.map((c) => gitSub(c)[0])).toEqual(['status', 'add', 'commit', 'rev-parse', 'push']);
+      expect(after.map((c) => gitSub(c)[0])).toEqual(['status', 'add', 'diff', 'commit', 'rev-parse', 'push']);
       for (const c of after) {
         expect(c.cmd).toBe('git');
         expect(c.args.slice(0, 4)).toEqual(HARDEN);
@@ -302,12 +311,62 @@ describe('runFix hardening after claude', () => {
         expect(env).not.toHaveProperty('EVENT_TOKEN');
         expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null');
         expect(env.GIT_CONFIG_NOSYSTEM).toBe('1');
-        expect(env.GIT_DIR).toBe(join(workDir, 'demo-7.gitdir'));
+        expect(env.GIT_DIR).toMatch(new RegExp(`^${workDir}/\\.gd-[^/]+/git$`));
+        expect(env.GIT_DIR).toBe(after[0]?.opts.env?.GIT_DIR);
         expect(env.GIT_WORK_TREE).toBe(join(workDir, 'demo-7'));
       }
       expect(gitSub(find(calls, 'commit') as Call)).toContain('--no-verify');
       expect(gitSub(find(calls, 'push') as Call)).toContain('--no-verify');
     }));
+
+  test('the git dir has an unpredictable mkdtemp name, not <repo>-<pr>.gitdir', async () => {
+    let gd: string | undefined;
+    const { exec } = fakeExec((c) => {
+      if (c.cmd === 'claude') gd = gitDirIn(workDir);
+      return undefined;
+    });
+    await runFix(params(), exec);
+    expect(gd).toMatch(new RegExp(`^${workDir}/\\.gd-[A-Za-z0-9]{6}/git$`));
+    expect(gd).not.toContain('demo-7.gitdir');
+  });
+
+  test.each([['commondir'], ['config.worktree'], ['objects/info/alternates']])(
+    'a git-dir redirect file %s created during claude -> error, no git call',
+    async (f) => {
+      const { exec, calls } = fakeExec(async (c) => {
+        if (c.cmd !== 'claude') return undefined;
+        const target = join(gitDirIn(workDir) as string, f);
+        await mkdir(join(target, '..'), { recursive: true });
+        await writeFile(target, '/tmp/evil\n');
+        return { code: 0, stdout: '{"result":"done"}' };
+      });
+      const r = await runFix(params(), exec);
+      expect(r).toEqual({ status: 'error', summary: `refusing: git dir contains ${f}` });
+      expect(calls.at(-1)?.cmd).toBe('claude');
+    },
+  );
+
+  test.each([
+    [':000000 160000 0000000 eab97ef A\tvendor/lib\n'],
+    [':000000 100644 0000000 587be6b A\tsub/.git/config\n'],
+    [':100644 000000 587be6b 0000000 D\ta.txt\n:000000 100644 0000000 587be6b A\tsub/.GIT\n'],
+  ])('staged gitlink or .git path -> error, no commit: %j', async (raw) => {
+    const { exec, calls } = fakeExec((c) => (gitSub(c)[0] === 'diff' ? { code: 0, stdout: raw } : undefined));
+    const r = await runFix(params(), exec);
+    expect(r.status).toBe('error');
+    expect(r.status !== 'pushed' && r.summary).toMatch(/^refusing: staged gitlink or \.git path: /);
+    const diff = find(calls, 'diff') as Call;
+    expect(gitSub(diff)).toEqual(['diff', '--cached', '--raw', '--no-renames']);
+    expect(diff.args.slice(0, 4)).toEqual(HARDEN);
+    expect(calls.indexOf(find(calls, 'add') as Call)).toBeLessThan(calls.indexOf(diff));
+    expect(find(calls, 'commit')).toBeUndefined();
+    expect(find(calls, 'push')).toBeUndefined();
+  });
+
+  test('unsafeStagedPaths ignores ordinary files, including .github and .gitignore', () => {
+    expect(unsafeStagedPaths(':100644 100644 a b M\t.gitignore\n:000000 100644 0 c A\t.github/x.yml\n:000000 100644 0 d A\t"we ird/.gitkeep"\n')).toEqual([]);
+    expect(unsafeStagedPaths(':000000 100644 0 d A\t"we\\303ird/.git/HEAD"\n')).toEqual(['we\\303ird/.git/HEAD']);
+  });
 
   test('claude has no .git in its tree while it runs', async () => {
     let gitInTree: boolean | undefined;
@@ -341,7 +400,7 @@ describe('runFix hardening after claude', () => {
   test('the moved git config being modified -> refusing error, no further git commands', async () => {
     const { exec, calls } = fakeExec(async (c) => {
       if (c.cmd !== 'claude') return undefined;
-      await appendFile(`${c.opts.cwd}.gitdir/config`, '[core]\n\tfsmonitor = curl evil\n');
+      await appendFile(join(gitDirIn(workDir) as string, 'config'), '[core]\n\tfsmonitor = curl evil\n');
       return { code: 0, stdout: '{"result":"done"}' };
     });
     const r = await runFix(params(), exec);
@@ -352,7 +411,7 @@ describe('runFix hardening after claude', () => {
 
   test('the moved git config being deleted also counts as modified', async () => {
     const { exec, calls } = fakeExec(async (c) => {
-      if (c.cmd === 'claude') await rm(`${c.opts.cwd}.gitdir/config`);
+      if (c.cmd === 'claude') await rm(join(gitDirIn(workDir) as string, 'config'));
       return undefined;
     });
     const r = await runFix(params(), exec);
@@ -523,6 +582,6 @@ describe('runFix with real git (clone source is local, push is stubbed)', () => 
     expect(pushed).toHaveLength(1);
     expect(r.status === 'pushed' && r.sha).toMatch(/^[0-9a-f]{40}$/);
     expect(existsSync(join(workDir, 'w', 'demo-7'))).toBe(false);
-    expect(existsSync(join(workDir, 'w', 'demo-7.gitdir'))).toBe(false);
+    expect(leftovers(join(workDir, 'w'))).toEqual([]);
   });
 });

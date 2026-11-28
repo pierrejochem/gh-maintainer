@@ -13,4 +13,5 @@ resources:
   - status-server.yaml
   - certificate.yaml
   - ingress.yaml
+  - middleware.yaml
   - networkpolicy.yaml

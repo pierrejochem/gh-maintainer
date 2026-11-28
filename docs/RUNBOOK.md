@@ -101,8 +101,11 @@ shred -u deploy/secret.yaml 2>/dev/null || rm -f deploy/secret.yaml   # the clus
 
 # 2. Ingress basic auth (key `auth`, htpasswd format; -B = bcrypt).
 htpasswd -cB deploy/auth.htpasswd <user>
-kubectl -n gh-maintainer create secret generic gh-maintainer-auth --from-file=auth=deploy/auth.htpasswd
+kubectl -n gh-maintainer create secret generic gh-maintainer-auth --from-file=auth=deploy/auth.htpasswd          # ingress-nginx
+kubectl -n gh-maintainer create secret generic gh-maintainer-traefik-auth --from-file=users=deploy/auth.htpasswd # Traefik
 ```
+
+Current microk8s ships **Traefik** as its `ingress` addon. Traefik ignores the `nginx.ingress.kubernetes.io/*` annotations and uses the `basic-auth` Middleware (`deploy/base/middleware.yaml`), which reads its own single-key secret `gh-maintainer-traefik-auth`. Traefik rejects a secret with more than one key. Create both secrets so either controller works. After deploying, check that auth is enforced: `curl -sk -o /dev/null -w "%{http_code}\n" https://gh-maintainer.lan/state` must print `401`.
 
 Check the keys without printing the values:
 
@@ -213,11 +216,11 @@ With `main` and `IfNotPresent`, a node keeps the image it already has. Pin a ver
    kubectl -n gh-maintainer rollout restart deployment/status-server
    ```
 
-3. **The ingress namespace label matches the NetworkPolicy.** The `status-server-ingress` policy admits traffic from the namespace labelled `kubernetes.io/metadata.name=ingress`, where microk8s runs its nginx controller. If the controller lives elsewhere, the widget gets 502/504.
+3. **The ingress namespace label matches the NetworkPolicy.** The `status-server-ingress` policy admits traffic from the namespace labelled `kubernetes.io/metadata.name=ingress`, where microk8s runs its ingress controller (Traefik on current microk8s, nginx on older releases). If the controller lives elsewhere, the widget gets 502/504.
 
    ```sh
    kubectl get ns ingress --show-labels          # must include kubernetes.io/metadata.name=ingress
-   kubectl -n ingress get pods                   # nginx-ingress-microk8s-controller-* Running
+   kubectl -n ingress get pods                   # traefik-* (or nginx-ingress-microk8s-controller-*) Running
    # Negative test: a random pod in the namespace must NOT reach the server (expect a timeout).
    kubectl -n gh-maintainer run np-test --rm -it --restart=Never --image=busybox:1.36 -- \
      wget -qO- -T 3 http://status-server:8080/healthz

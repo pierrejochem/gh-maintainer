@@ -8,6 +8,9 @@ metadata:
 spec:
   schedule: "0 */2 * * *"
   concurrencyPolicy: Forbid
+  # A run missed by more than an hour (node down, controller restart) is
+  # skipped instead of started late; the next slot picks the work up.
+  startingDeadlineSeconds: 3600
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
   jobTemplate:

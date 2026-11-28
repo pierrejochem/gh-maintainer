@@ -93,7 +93,8 @@ sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-
 `libgtk-3-dev` pulls in the cairo, pango, gdk-pixbuf and atk dev packages.
 `libxdo-dev`, `libssl-dev` and `file` come from Tauri's official Linux
 prerequisites (menu accelerators, tooling and bundling). The app itself uses
-rustls, not OpenSSL.
+rustls, not OpenSSL, with the system trust store (`rustls-tls-native-roots`):
+install the gh-maintainer private CA system-wide first (docs/RUNBOOK.md §8).
 
 Then:
 

@@ -543,7 +543,14 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
     async deleteBranch(repo, name) {
       // Encode each path segment so spaces and other reserved characters survive, but keep `/` separators.
       const ref = name.split('/').map(encodeURIComponent).join('/');
-      await octokit.request(`DELETE /repos/{owner}/{repo}/git/refs/heads/${ref}`, r(repo));
+      try {
+        await octokit.request(`DELETE /repos/{owner}/{repo}/git/refs/heads/${ref}`, r(repo));
+      } catch (e) {
+        // Already gone (e.g. "automatically delete head branches" after a merge): the goal is met.
+        const err = e as { status?: number; message?: string };
+        if (err.status === 422 && /reference does not exist/i.test(err.message ?? '')) return;
+        throw e;
+      }
     },
   };
 }

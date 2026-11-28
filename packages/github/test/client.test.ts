@@ -469,6 +469,19 @@ test('deleteBranch URL-encodes the ref', async () => {
   expect(scope.isDone()).toBe(true);
 });
 
+test('deleteBranch treats an already deleted branch (422 Reference does not exist) as done', async () => {
+  // e.g. GitHub's "automatically delete head branches" removed it after a merge.
+  nock(API)
+    .delete(`${R}/git/refs/heads/dependabot/cargo/bytes-1.12.2`)
+    .reply(422, { message: 'Reference does not exist', documentation_url: 'https://docs.github.com/rest/git/refs#delete-a-reference' });
+  await expect(gh().deleteBranch('r', 'dependabot/cargo/bytes-1.12.2')).resolves.toBeUndefined();
+});
+
+test('deleteBranch still throws other 422s', async () => {
+  nock(API).delete(`${R}/git/refs/heads/x`).reply(422, { message: 'Validation Failed' });
+  await expect(gh().deleteBranch('r', 'x')).rejects.toThrow();
+});
+
 test('recreated branch does not inherit a merged PR on an older sha', async () => {
   nock(API)
     .get(`${R}/branches`)

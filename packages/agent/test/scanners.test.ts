@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { findingId, type Finding } from '@ghm/core';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { defaultExec, type ExecFn } from '../src/exec.js';
 import { parseGitleaks, parseOsv, parseTrivy } from '../src/scanners/parse.js';
 import { runScanners, SCANNER_TIMEOUT_MS } from '../src/scanners/run.js';
@@ -166,8 +168,15 @@ describe('runScanners', () => {
         e.name = 'TimeoutError';
         throw e;
       }
-      if (b === 'garbage') return { code: 0, stdout: 'not json' };
-      return { code: b?.code ?? 0, stdout: outputs[cmd] ?? '' };
+      const out = b === 'garbage' ? 'not json' : (outputs[cmd] ?? '');
+      const code = b === 'garbage' ? 0 : (b?.code ?? 0);
+      // gitleaks writes its report to the file after -r, like the real binary.
+      const ri = cmd === 'gitleaks' ? args.indexOf('-r') : -1;
+      if (ri >= 0) {
+        await writeFile(args[ri + 1] as string, out);
+        return { code, stdout: '' };
+      }
+      return { code, stdout: out };
     };
     return { exec, calls };
   }
@@ -178,11 +187,23 @@ describe('runScanners', () => {
     expect(SCANNER_TIMEOUT_MS).toBe(600_000);
     expect(calls).toEqual([
       { cmd: 'trivy', args: ['fs', '--scanners', 'vuln,misconfig', '-f', 'json', '.'], opts: { cwd: '/work/demo', timeoutMs: 600_000 } },
-      { cmd: 'gitleaks', args: ['detect', '--no-git', '-f', 'json', '-r', '/dev/stdout'], opts: { cwd: '/work/demo', timeoutMs: 600_000 } },
+      { cmd: 'gitleaks', args: ['detect', '--no-git', '-f', 'json', '-r', expect.stringMatching(/ghm-gitleaks-[^/]+\/report\.json$/)], opts: { cwd: '/work/demo', timeoutMs: 600_000 } },
       { cmd: 'osv-scanner', args: ['-r', '--format', 'json', '.'], opts: { cwd: '/work/demo', timeoutMs: 600_000 } },
     ]);
     expect(fs).toHaveLength(5);
     expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
+  });
+
+  test('gitleaks reports through a temp file (not /dev/stdout), ignores its stdout and removes the file', async () => {
+    // Regression: gitleaks cannot open /dev/stdout when stdout is a Node pipe (ENXIO).
+    const { exec, calls } = fakeExec({ gitleaks: { code: 1 } });
+    const fs = await runScanners('/w', REPO, exec);
+    const args = calls.find((c) => c.cmd === 'gitleaks')?.args ?? [];
+    expect(args).not.toContain('/dev/stdout');
+    const report = args[args.indexOf('-r') + 1] as string;
+    expect(report.startsWith('/w')).toBe(false);
+    expect(existsSync(dirname(report))).toBe(false);
+    expect(fs.filter((f) => f.source === 'gitleaks').map((f) => f.rule)).toEqual(['aws-access-token']);
   });
 
   test('exit 1 with parseable JSON counts as "ran" for gitleaks and osv', async () => {
@@ -242,6 +263,20 @@ describe('runScanners', () => {
   });
 });
 
+/**
+ * Adapts a fake that returns gitleaks JSON on stdout to the real contract:
+ * gitleaks writes its report to the file after -r and prints nothing.
+ */
+function viaReport(exec: ExecFn): ExecFn {
+  return async (cmd, args, opts) => {
+    const res = await exec(cmd, args, opts);
+    const ri = cmd === 'gitleaks' ? args.indexOf('-r') : -1;
+    if (ri < 0) return res;
+    await writeFile(args[ri + 1] as string, res.stdout);
+    return { code: res.code, stdout: '' };
+  };
+}
+
 describe('runScanners fix round 1', () => {
   const ok: Record<string, string> = {
     trivy: fixtureText('trivy'),
@@ -251,7 +286,7 @@ describe('runScanners fix round 1', () => {
 
   test('osv-scanner exit 128 (no package sources) = ran with zero findings', async () => {
     const exec: ExecFn = async (cmd) => (cmd === 'osv-scanner' ? { code: 128, stdout: '' } : { code: 0, stdout: ok[cmd] ?? '' });
-    const fs = await runScanners('/w', REPO, exec);
+    const fs = await runScanners('/w', REPO, viaReport(exec));
     expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
     expect(fs.filter((f) => f.source === 'osv')).toEqual([]);
     expect(fs).toHaveLength(4);
@@ -259,7 +294,7 @@ describe('runScanners fix round 1', () => {
 
   test('exit 128 from trivy or gitleaks is still a scanner-error', async () => {
     const exec: ExecFn = async (cmd) => (cmd === 'osv-scanner' ? { code: 0, stdout: ok[cmd] ?? '' } : { code: 128, stdout: '' });
-    const fs = await runScanners('/w', REPO, exec);
+    const fs = await runScanners('/w', REPO, viaReport(exec));
     expect(fs.filter((f) => f.rule === 'scanner-error').map((f) => f.source)).toEqual(['trivy', 'gitleaks']);
   });
 
@@ -269,7 +304,7 @@ describe('runScanners fix round 1', () => {
       if (cmd === 'osv-scanner') return { code: 0, stdout: '  \n\t ' };
       return { code: 0, stdout: ok[cmd] ?? '' };
     };
-    const fs = await runScanners('/w', REPO, exec);
+    const fs = await runScanners('/w', REPO, viaReport(exec));
     expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
     expect(fs.map((f) => f.source)).toEqual(['trivy', 'trivy', 'trivy']);
   });
@@ -280,7 +315,7 @@ describe('runScanners fix round 1', () => {
       if (cmd === 'gitleaks') return { code: 1, stdout: '' };
       return { code: 1, stdout: '  \n\t ' };
     };
-    const fs = await runScanners('/w', REPO, exec);
+    const fs = await runScanners('/w', REPO, viaReport(exec));
     expect(fs.map((f) => [f.source, f.rule])).toEqual([
       ['trivy', 'scanner-error'],
       ['gitleaks', 'scanner-error'],
@@ -296,7 +331,7 @@ describe('runScanners fix round 1', () => {
     ];
     for (const c of cases) {
       const exec: ExecFn = async (cmd) => ({ code: 0, stdout: c[cmd] ?? '' });
-      const fs = await runScanners('/w', REPO, exec);
+      const fs = await runScanners('/w', REPO, viaReport(exec));
       expect(fs.map((f) => [f.source, f.rule])).toEqual([
         ['trivy', 'scanner-error'],
         ['gitleaks', 'scanner-error'],
@@ -309,11 +344,11 @@ describe('runScanners fix round 1', () => {
     for (const osv of ['{}', '{"results":[]}']) {
       const out: Record<string, string> = { trivy: '{"SchemaVersion":2}', gitleaks: '[]', 'osv-scanner': osv };
       const exec: ExecFn = async (cmd) => ({ code: 0, stdout: out[cmd] ?? '' });
-      expect(await runScanners('/w', REPO, exec)).toEqual([]);
+      expect(await runScanners('/w', REPO, viaReport(exec))).toEqual([]);
     }
     // gitleaks exit 1 with an (unusual) empty array is still parseable JSON: ran.
     const exec: ExecFn = async (cmd) => (cmd === 'gitleaks' ? { code: 1, stdout: '[]' } : { code: 0, stdout: ok[cmd] ?? '' });
-    expect((await runScanners('/w', REPO, exec)).some((f) => f.rule === 'scanner-error')).toBe(false);
+    expect((await runScanners('/w', REPO, viaReport(exec))).some((f) => f.rule === 'scanner-error')).toBe(false);
   });
 
   test('all three scanners start before any resolves; order and failure isolation kept', async () => {
@@ -324,9 +359,9 @@ describe('runScanners fix round 1', () => {
         started.push(cmd);
         pending.set(cmd, { resolve, reject });
       });
-    const run = runScanners('/w', REPO, exec);
-    await Promise.resolve();
-    await Promise.resolve();
+    const run = runScanners('/w', REPO, viaReport(exec));
+    // Report dirs are created (real I/O) before the scanners start; none resolves meanwhile.
+    await vi.waitFor(() => expect(started).toHaveLength(3));
     expect(started).toEqual(['trivy', 'gitleaks', 'osv-scanner']);
     // Resolve in reverse order; trivy fails.
     pending.get('osv-scanner')?.resolve({ code: 0, stdout: ok['osv-scanner'] ?? '' });

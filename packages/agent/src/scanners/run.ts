@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { findingId, type Finding, type FindingSource } from '@ghm/core';
 import { defaultExec, type ExecFn } from '../exec.js';
 import { parseGitleaks, parseOsv, parseTrivy } from './parse.js';
@@ -9,6 +12,12 @@ interface Scanner {
   source: FindingSource;
   cmd: string;
   args: string[];
+  /**
+   * Write the JSON report to a temp file passed after this flag, instead of
+   * stdout. gitleaks cannot open /dev/stdout when stdout is a Node pipe (a
+   * socket: ENXIO), so it gets a real file.
+   */
+  reportFlag?: string;
   parse: (repo: string, json: unknown) => Finding[];
   /** Extra exit codes meaning "ran, nothing to scan" (zero findings). */
   emptyCodes?: number[];
@@ -33,7 +42,8 @@ const SCANNERS: Scanner[] = [
   {
     source: 'gitleaks',
     cmd: 'gitleaks',
-    args: ['detect', '--no-git', '-f', 'json', '-r', '/dev/stdout'],
+    args: ['detect', '--no-git', '-f', 'json'],
+    reportFlag: '-r',
     parse: parseGitleaks,
     exit1MeansFindings: true,
     validShape: (j) => Array.isArray(j),
@@ -50,10 +60,16 @@ const SCANNERS: Scanner[] = [
 ];
 
 /** Runs one scanner; returns its findings, or a reason string on failure. */
-async function runOne(s: Scanner, repoDir: string, repo: string, exec: ExecFn): Promise<Finding[] | string> {
+async function runOne(s: Scanner, repoDir: string, repo: string, exec: ExecFn, reportDir?: string): Promise<Finding[] | string> {
   let res: { code: number; stdout: string };
+  const reportPath = reportDir ? join(reportDir, 'report.json') : undefined;
   try {
-    res = await exec(s.cmd, s.args, { cwd: repoDir, timeoutMs: SCANNER_TIMEOUT_MS });
+    const args = reportPath && s.reportFlag ? [...s.args, s.reportFlag, reportPath] : s.args;
+    res = await exec(s.cmd, args, { cwd: repoDir, timeoutMs: SCANNER_TIMEOUT_MS });
+    if (reportPath) {
+      const report = await readFile(reportPath, 'utf8').catch(() => '');
+      res = { code: res.code, stdout: report };
+    }
   } catch (err) {
     if (err instanceof Error && err.name === 'TimeoutError') return `timed out after ${SCANNER_TIMEOUT_MS / 60_000} minutes`;
     // Error messages from spawn (e.g. ENOENT) carry no scanner output.
@@ -88,8 +104,14 @@ async function runOne(s: Scanner, repoDir: string, repo: string, exec: ExecFn): 
  * scan), or exit 1 without output. Empty stdout means no findings only on exit 0.
  */
 export async function runScanners(repoDir: string, repo: string, exec: ExecFn = defaultExec): Promise<Finding[]> {
+  // Report dirs live outside repoDir (the other scanners never see them) and are
+  // created up front, so all three scanners still start together.
+  const reportDirs = await Promise.all(
+    SCANNERS.map((s) => (s.reportFlag ? mkdtemp(join(tmpdir(), `ghm-${s.cmd}-`)) : Promise.resolve(undefined))),
+  );
   // allSettled: even an unexpected rejection only affects its own scanner.
-  const settled = await Promise.allSettled(SCANNERS.map((s) => runOne(s, repoDir, repo, exec)));
+  const settled = await Promise.allSettled(SCANNERS.map((s, i) => runOne(s, repoDir, repo, exec, reportDirs[i])));
+  await Promise.all(reportDirs.map((d) => (d ? rm(d, { recursive: true, force: true }) : undefined)));
   const out: Finding[] = [];
   SCANNERS.forEach((s, i) => {
     const res = settled[i];

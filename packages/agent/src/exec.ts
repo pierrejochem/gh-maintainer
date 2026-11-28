@@ -1,16 +1,23 @@
 import { spawn } from 'node:child_process';
 
-/** Runs a command and resolves with its exit code and stdout. Rejects on spawn failure or timeout. */
-export type ExecFn = (cmd: string, args: string[], opts: { cwd: string; timeoutMs: number }) => Promise<{ code: number; stdout: string }>;
+/**
+ * Runs a command and resolves with its exit code and stdout. Rejects on spawn failure or timeout.
+ * `env`, when given, replaces the child's environment entirely (default: inherit `process.env`).
+ */
+export type ExecFn = (
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv },
+) => Promise<{ code: number; stdout: string }>;
 
 /**
  * Default `ExecFn` built on `spawn` (no shell). stderr is drained and discarded.
  * On timeout the child is SIGKILLed and the promise rejects with an Error named
  * `TimeoutError`. A process killed by a signal resolves with code -1.
  */
-export const defaultExec: ExecFn = (cmd, args, { cwd, timeoutMs }) =>
+export const defaultExec: ExecFn = (cmd, args, { cwd, timeoutMs, env }) =>
   new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks: Buffer[] = [];
     let settled = false;
     const finish = (fn: () => void) => {

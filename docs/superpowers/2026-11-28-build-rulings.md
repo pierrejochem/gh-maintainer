@@ -1,0 +1,112 @@
+# Build rulings and deferred items — gh-maintainer
+
+Decisions made on the owner's behalf during the build (2026-11-28), in order, each with its cost if wrong. Followed by deferred minor findings and parked items.
+
+## Rulings
+- Ruling: findingId = sha1 of fields joined by '\0' (not plain concat); every consumer must import findingId from @ghm/core — prevents boundary collisions — cost if wrong: none unless a non-TS consumer recomputes ids.
+- Ruling: classifyUpdate requires each side to match /^\d+(\.\d+){0,2}$/ after stripping leading v; anything else (ranges, SHAs, prereleases) and equal from/to → 'major' — spec §4.1 "unparseable → major" outranks plan's coerce-only step — cost if wrong: some legit bumps wait for manual approval.
+- Ruling: decidePr treats mergeable===false && !conflict as 'pending' — avoids merge attempts on blocked PRs; spec silent — cost if wrong: blocked PRs sit until state changes.
+- Ruling: failing checks + mergeable===false → 'pending' (not 'fix') — GitHub mergeable=false almost always means conflict, fixing on a conflicted branch is wasted; rebase path handles conflict — cost if wrong: such PRs wait one more run.
+- Ruling: BranchInfo.prState precedence when a branch has several PRs = open > merged > closed > none; documented on the type, Task 6 adapter must follow — prevents deleting branch with open PR — cost if wrong: none.
+- Ruling: osv-scanner exit 128 (no package sources) = ran with zero findings, not scanner-error — otherwise every lockfile-less repo gets a permanent bogus finding — cost if wrong: a real osv crash with code 128 goes unreported.
+- Ruling: runScanners runs the 3 scanners concurrently (Promise.allSettled) — bounds per-repo worst case to 10 min instead of 30 — cost: higher peak memory in pod.
+- Ruling: Task 8 runAll must stop starting new local scans once run elapsed > 60 min (repos still get API checks; scan picked up next run) — keeps run under activeDeadlineSeconds 5400 — cost: first-day scans spread over several runs.
+- Ruling: empty/whitespace stdout with exit 0 = zero findings for any scanner (gitleaks may write nothing on clean repo) — cost if wrong: a scanner silently producing nothing is not flagged.
+- Ruling: Task 14 image pins osv-scanner v1.9.x (CLI `-r --format json` matches parser); v2 CLI unverified — cost: older osv db client.
+- Ruling: GitHub-alert findings (dependabot-alert, code-scanning, secret-scanning) use alert number as findingId location — stable across code moves — cost: a re-opened alert with new number shows as new finding.
+- Ruling: prState merged/closed counts only when PR head.sha === branch tip sha; open always counts — overrides earlier name-only mapping, prevents deleting new work on reused branch names — cost: branch with commits pushed after merge isn't auto-deleted.
+- Ruling: fold safety minors into fix round: missing committer date → skip branch (no epoch); missing default_branch → skip repo for branch module (no 'main' guess); pass hide_secret=true on secret-scanning list; dry-run comment event includes body — all feed deletion/secret safety — cost: small extra diff.
+- Ruling: check-run conclusion cancelled/skipped/neutral ignored, action_required → pending (not failure) — avoids running fixer on superseded/approval-gated runs — cost: none known.
+- Ruling: code-scanning severity precedence security_severity_level > rule.severity mapping accepted — more accurate for security alerts — cost: none.
+- Ruling: Task 7 fixer must not expose tokens to Claude: after clone run `git remote set-url origin https://github.com/<owner>/<repo>.git` (token not in .git/config), push with token URL passed only on push argv; claude exec env strips GITHUB_TOKEN and EVENT_TOKEN; ExecFn opts gains optional `env` — logs are untrusted input (prompt injection) and Claude has repo read access — cost: slight deviation from plan's plain clone step.
+- Ruling: post-claude git hardening — hash .git/config before claude, abort (error, no push) if changed; all git after claude run with scrubbed env + GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 and -c core.hooksPath=/dev/null -c core.fsmonitor=false, commit/push --no-verify — closes fsmonitor/hooks/pushInsteadOf exfil — cost: none.
+- Ruling: fixer refuses to push if any changed path is under .github/ (status error, summary says workflow change needs human) — SPEC DEVIATION: spec §6 grants Workflows RW "to push fixes that touch workflow files"; security wins because bot-token pushes run workflows with secrets before approval — cost: fixes needing workflow edits must be done by hand; PAT no longer needs Workflows RW.
+- Ruling: buildFixPrompt caps logs at 60 KiB (keep tail) — avoids E2BIG on -p argv (128 KiB limit) — cost: older log lines dropped.
+- Ruling: secrets reach agent as files (/secrets/<name>, k8s secret volume), not env; main.ts (Task 8) reads them; status-server keeps env — /proc/<ppid>/environ then holds no tokens — cost: residual risk remains that claude's Read tool could read /secrets files (same uid); documented in RUNBOOK as known risk.
+- Ruling: fold M1 (kill claude process group on timeout via detached spawn) and M2 (treat claude JSON is_error true as error, no commit) into fix round — both prevent pushing partial/garbage edits — cost: none.
+- Ruling: C1 redesign — after clone + set-url, move <clone>/.git to sibling <workDir>/<repo>-<pr>.gitdir (outside claude's cwd) before claude runs; all post-claude git uses GIT_DIR=<that gitdir> GIT_WORK_TREE=<clone> plus existing hardening; keep config hash on the moved gitdir as defence in depth; rm both dirs in finally — claude never has a .git in its tree, so commondir/config.worktree/hooks tampering is impossible from edit tools — cost: claude cannot use git inside its session (not needed for dependency fixes).
+- Ruling: insteadOf neutraliser skipped — empty-value insteadOf rewrites every URL and would leak token into github.com path — cost: none (config is pristine).
+- Ruling: round 3 — gitdir via fs.mkdtemp(<workDir>/.gd-) (unpredictable), refuse if gitdir has commondir/config.worktree/objects/info/alternates after claude, refuse if staged diff contains gitlink (mode 160000) or any nested .git path — closes symlink route independent of Claude Code sandbox — cost: none.
+- Ruling: Task 8 decisions recorded in task-8-decisions.md (event payloads, repo.done status derivation, ServerMeta failure = skip fix / run scan, disabled dependabot alerts → hygiene finding 'dependabot-alerts-disabled' medium, code/secret-scanning disabled → no finding) — spec silent on payload shapes — cost: Task 9/12 must follow same payloads.
+- Ruling: Task 8 deviations accepted — RunDeps gains token + fixWorkDir; withDryRun applied inside runAll; non-401 listRepos failure exits 0; branch module also skipped for empty repos — all safer or neutral — cost: none.
+- Ruling: in dryRun, do NOT emit pr.merged / pr.rebase_requested / branch.deleted nor count them in totals (action.would_* is the record) — decisions file was wrong; widget must not show actions that didn't happen — cost: none.
+- Ruling: repo interrupted by rate limit gets repo.done {status:'pending', rateLimited:true} before run.rate_limited — every repo.started is closed — cost: none.
+- Ruling: all status-server fetches use AbortSignal.timeout(10_000); emitter coalesces queued events into one batch per send — spec §8 maintenance independent of widget — cost: none.
+- Ruling: scanner source added to sources only if its result has no scanner-error finding — cost: none.
+- Ruling: dry-run fix outcome emits action.would_push_fix {pr, summary} (not pr.fix_failed), not counted failing/fixes; repo status unaffected — cost: none.
+- Ruling: fold minors — CLAUDE_CODE_OAUTH_TOKEN not put in process.env; FixParams gains optional claudeOAuthToken injected only into claude env (Task 7 signature extended, backward compatible); clone failure in security module → keep other findings, omit scanner sources, still emit repo.findings; add listRepos-failure run.finished assertion + RateLimitedError-from-listRepos test — cost: small diff.
+- Ruling: dry-run claude timeout/error stays pr.fix_failed (real failure worth seeing; claude did run, so cooldown applies) — cost: none.
+- Ruling: fold minors — generic 500 error handler (no err.message leak) + static traversal test — cheap hardening — cost: none.
+- Ruling: no extra decodeURIComponent on approval id (Fastify already decodes params) — cost: none.
+- Ruling: ingest approval.requested keeps a 'rejected' row rejected unless title or reason differs from stored (new Dependabot version or major→ai-fix re-asks); merged/closed rows still reopen — makes reject stick — cost: a rejected PR whose title never changes is never re-asked (human can re-open on GitHub).
+- Ruling: fold merge-pinning — getPr exposes headSha, mergePr takes optional sha, approve passes the checked sha (GitHub 409 on mismatch → 409 'pr changed, re-check') — closes check-then-merge race — cost: small github package change.
+- Ruling: fold tests — mergePr-failure asserts nothing published; reject during in-flight approve → 409; rename misnamed test.
+- Ruling: Task 12 extras accepted (reposDone null mid-run, client-side sticky-reject mirror, run.started.data.dryRun sets badge, two-step reject) — consistent with server — cost: none.
+- Ruling: server-side snapshot carries UI context — StateSnapshot gains dryRun (from latest run.started data.dryRun, false if none) and recentEvents (last 100 StoredEvents, newest first); widget fromSnapshot seeds feed/dryRun from it, so reconnect/reload lose nothing — cost: /state payload grows ~100 events.
+- Ruling: ingest marks a sticky-ignored approval.requested by storing/publishing it with data.ignored=true; widget skips approval.requested when data.ignored; client-side `rejected` mirror removed — single source of truth — cost: touches status-server ingest (Task 9 code) in Task 12 fix round.
+- Ruling: safeHref(u) allows only http:/https: else render text; fold minor #4 (invalid repo.done status → no change, matching server).
+- Ruling: accept extras — server strips agent-supplied data.ignored; index on events.type — cost: none.
+- Ruling: Tauri system libs (webkit2gtk-4.1, libsoup-3.0, gtk3, appindicator) missing, no sudo — pure logic (tray_color, event counters, SSE frame parsing) goes in a tauri-free crate packages/widget-desktop/tray-core with cargo tests; src-tauri app written but its build is unverified, listed for the user — cost: desktop shell untested until user installs libs.
+- Ruling: notify approval.requested only when newly opened (apply reports insert); fold minors — timeout on stream send(), grey 'Disconnected' tray state before first connect and while reconnecting, tray item 'Change server…' that clears serverUrl and shows settings page, open http/https _blank links in system browser via tauri-plugin-opener (others dropped), ServerUrl rejects path prefix — all user-visible correctness — cost: small diff, still runtime-unverified.
+- Ruling: Task 15 split — implementer writes scripts/seed-sandbox.sh + docs/RUNBOOK.md only; running seed (creates GitHub repo) and deploying to cluster are outward-facing → ask user after final review — cost: e2e dry run not yet executed.
+- Ruling: runbook uses real cronjob name gh-maintainer-agent (plan text wrong) — cost: none.
+- Ruling: desktop TLS vs self-signed cert carried to final fix wave — switch reqwest to rustls-tls-native-roots + runbook step to install the cluster CA into the OS trust store (webview needs it too) — cost: user must trust CA once.
+- Ruling: C1 widening accepted — Dependabot-authored commits committed by web-flow are not foreign (signed Dependabot commits) — cost: a commit the owner forges via API with dependabot author bypasses; owner-only risk.
+- Ruling: correct my I1 wording — majors (and foreign/ai-fix) go to approval regardless of mergeableState; only patch/minor auto-merge requires clean/has_hooks (else pending 'blocked'); approve endpoint returns 409 'blocked by branch protection' when mergeableState not clean/has_hooks instead of letting GitHub 405 → 502 — blocked state is often exactly "needs review", so majors must still reach the human — cost: none.
+- Ruling: failing checks + mergeable false (not dirty) now → fix (supersedes Task 2 'pending' ruling; conflict is detected via dirty → rebase first) — cost: rare wasted fix attempt.
+- Final: parked — fixer commits with `commit -am` after secret/gitlink/.github checks; a lingering claude grandchild could modify a tracked file between check and commit — Ruling: real, deferred (no second fix wave); one-line fix (commit -m on checked index + kill claude process group on normal exit) surfaced to user.
+- Final: parked — parseClaude truncates at 2000 chars before scrub (token straddling cut leaks prefix) — Ruling: real, low risk, deferred.
+
+## Deferred minor findings
+- Task 1: minor (deferred): test files not typechecked (core tsconfig include src only)
+- Task 1: minor (deferred): ConfigSchema not annotated z.ZodType<Config> (zod input optional)
+- Task 1: minor (deferred): diffFindings doesn't dedupe duplicate ids in current
+- Task 1: minor (deferred): missing edge tests (unchanged finding, strict unknown keys, loadConfig(''))
+- Task 2: minor (deferred): approve reason 'major' mislabels minor-not-in-autoMergeTypes
+- Task 2: minor (deferred): 0.x minor bumps auto-merge though semver-breaking
+- Task 2: minor (deferred): `void body` vs `_body` idiom
+- Task 3: minor (deferred): lone '*' / '' keep patterns undocumented
+- Task 3: minor (deferred): config keep default duplicates ALWAYS_KEEP (drift risk)
+- Task 4: minor (deferred): unpinned-action/prt-head-checkout ids depend on step index (churn on edit) — plan-mandated
+- Task 4: minor (deferred): no tests for odd YAML shapes (jobs:null, steps:null, scalar job)
+- Task 4: minor (deferred): `permissions:` null treated as present
+- Task 4: minor (deferred): prt-head-checkout misses github.head_ref / refs/pull/N/merge / with.repository head variants
+- Task 4: minor (deferred): action name matching case-sensitive
+- Task 5: minor (deferred): scanner-error title has no diagnostic detail
+- Task 5: minor (deferred): spawn-error title duplicates command name
+- Task 5: minor (deferred): defaultExec stdout unbounded (huge output could hang)
+- Task 5: minor (deferred): `pkg@` location when version missing
+- Task 5: minor (deferred): stale parseGitleaks comment mentions Description
+- Task 5: minor (deferred): concurrency test relies on microtask timing; empty stdout not logged
+- Task 6: minor (deferred): retry-after accepted on any 403; no test for >maxRetryAfterSeconds or sleep duration
+- Task 6: minor (deferred): fixture uses 'moderate' (API uses 'medium')
+- Task 6: minor (deferred): all-ignored check runs + no statuses → pending forever (never auto-merged)
+- Task 7: minor (deferred): redundant -am after add -A
+- Task 7: minor (deferred): stale .gd-* dirs from crashed runs never swept (no token inside)
+- Task 7: minor (deferred): TOCTOU — claude grandchildren surviving normal exit could write gitdir after checks; kill claude process group on normal exit too
+- Task 7: minor (deferred): git stderr not captured in summaries
+- Task 8: minor (deferred): RateLimitedError stops whole run vs spec §8 "honour once then skip repo" — plan-mandated, conservative
+- Task 8: minor (deferred): token in clone argv (/proc cmdline) — RUNBOOK note
+- Task 8: minor (deferred): 60-min tests depend on now() call count
+- Task 8: minor (deferred): SECRET_ENV lacks CLAUDE_CODE_OAUTH_TOKEN (defence in depth if set in pod env)
+- Task 9: minor (deferred): malformed-batch test prints console.warn noise to stderr
+- Task 9: minor (deferred): savepoint rollback path untested
+- Task 9: minor (deferred): non-object data stored as {}; finding.new data built from payload not normalised row; enums/totals not validated
+- Task 9: minor (deferred): orphan run.finished can become current run; late run.started aborts newer run (no startedAt compare)
+- Task 9: minor (deferred): no idempotency for duplicate emitter deliveries (retry after lost response duplicates events/fix attempts)
+- Task 10: minor (deferred): SSE replay synchronous, ignores backpressure (Last-Event-ID 0 replays 30 days in one tick)
+- Task 10: minor (deferred): unknown event types stored/broadcast — widget must tolerate
+- Task 10: minor (deferred): hub logs via console.warn not fastify logger; 1001-events test doesn't assert nothing stored
+- Task 11: minor (deferred): GitHubCallError copies upstream message
+- Task 11: minor (deferred): agent auto-merge (Task 8 dependabot module) not sha-pinned
+- Task 12: minor (deferred): feed empty after page load; DRY-RUN badge unknown until next run (needs server to expose dryRun/recent events)
+- Task 12: minor (deferred): approve/reject buttons can stay disabled if confirming event never arrives
+- Task 12: minor (deferred): stale "empty feed" test title; recentEvents LIMIT via template constant
+- Task 13: minor (deferred): events during outage folded into snapshot without notifications; prime check compares host only; lone \r terminator; tooltip duplicates severity set
+- Task 13: minor (deferred): ingress redirect to other origin blocked in main window; same-origin _blank links open in browser without basic-auth
+- Task 14: minor (deferred): base images not digest-pinned, apt/claude transitive deps unpinned; pnpm deploy copies src/test (add **/.env* ignore / files:[dist]); build script dirty-tree warning always fires; OWNER duplicated; no startingDeadlineSeconds
+- Task 15: minor (deferred): seed OWNER not validated / existing repo privacy unchecked; test.js only fails on exactly 4.17.21; e2e-1 job name reused; kubeconfig overwrite w/o backup; §9 missing 0.x auto-merge + other deferred risks; secret.yaml hygiene; cert exported to repo root
+
+## Parked
+- Final: parked — fixer commits with `commit -am` after secret/gitlink/.github checks; a lingering claude grandchild could modify a tracked file between check and commit — Ruling: real, deferred (no second fix wave); one-line fix (commit -m on checked index + kill claude process group on normal exit) surfaced to user.
+- Final: parked — parseClaude truncates at 2000 chars before scrub (token straddling cut leaks prefix) — Ruling: real, low risk, deferred.

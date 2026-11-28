@@ -10,12 +10,16 @@ fires native notifications.
 | Amber | Approvals are waiting |
 | Blue | A run is in progress |
 | Green | Idle |
+| Grey | Disconnected: before the first successful `/state`, and after a failed connection until the next success (tooltip "gh-maintainer: disconnected") |
 
 Notifications fire on `approval.requested` (except sticky-rejected ones with
-`data.ignored`) and on `finding.new` with severity `critical`/`high`.
+`data.ignored`) and on `finding.new` with severity `critical`/`high`. An
+approval notifies only when it is newly opened: the agent re-requests pending
+PRs on every run, and those re-requests stay silent. An approval that was
+rejected or closed and is then requested again notifies again.
 
-The tray menu has three items: **Show**, **Always on top** (checkable) and
-**Quit**. Closing the window hides it to the tray. On Linux, clicking the tray
+The tray menu has **Show**, **Always on top** (checkable), **Change server…**
+and **Quit**. Closing the window hides it to the tray. On Linux, clicking the tray
 icon only opens the menu (AppIndicator limitation), so use **Show** there.
 
 ## Layout
@@ -31,7 +35,9 @@ icon only opens the menu (AppIndicator limitation), so use **Show** there.
 ## Server URL and basic auth
 
 On first launch the window shows the settings page. Enter the status-server
-base URL; the app stores it as `serverUrl` in `settings.json` (tauri-plugin-store,
+base URL. It must point at the root (`https://ghm.example.com`, not
+`https://host/ghm`), because the widget uses root-absolute paths such as
+`/state`. The app stores it as `serverUrl` in `settings.json` (tauri-plugin-store,
 in the app data directory, e.g. `~/.local/share/dev.pierrejochem.gh-maintainer/`
 on Linux).
 
@@ -60,8 +66,18 @@ How the credentials are used:
 - `settings.json` holds the password in plain text, readable by your user
   account. Use a dedicated basic-auth user for the widget.
 
-To change the URL, quit the app, delete `settings.json` (or its `serverUrl`
-key) and start the app again.
+To change the URL, pick **Change server…** in the tray menu. This removes
+`serverUrl` from the store, stops the background stream (the icon turns grey)
+and shows the settings page again.
+
+## Links and navigation
+
+The main window only ever shows the bundled settings page or the configured
+server origin. PR and finding links in the widget (`target=_blank`) and any
+navigation to another `http:`/`https:` origin open in the system browser
+(tauri-plugin-opener, called from Rust). Every other scheme (`javascript:`,
+`file:`, `data:`, …) is dropped. The opener plugin grants no JavaScript
+permission, and the remote widget page still has no IPC access.
 
 ## Build
 
@@ -129,6 +145,6 @@ to `~/.config/autostart/`.
 
 ## Icons
 
-`src-tauri/icons/tray-{green,blue,amber,red}.png` are 32×32 RGBA circles
+`src-tauri/icons/tray-{grey,green,blue,amber,red}.png` are 32×32 RGBA circles
 embedded in the binary. `icon.png` (128×128) and `icon.ico` are the app
 icon.

@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::color::{tray_color, TrayColor};
+use crate::notify::notification_for;
 
 /// A stored event as served by `/state` (`recentEvents`) and `/stream`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -19,6 +20,23 @@ pub struct StoredEvent {
     pub repo: Option<String>,
     #[serde(default)]
     pub data: Value,
+}
+
+/// Result of [`TrayState::apply`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// `id <= last_event_id`: ignored.
+    Duplicate,
+    Applied {
+        /// An `approval.requested` opened an approval that was not open before.
+        newly_opened_approval: bool,
+    },
+}
+
+impl ApplyOutcome {
+    pub fn is_applied(self) -> bool {
+        matches!(self, ApplyOutcome::Applied { .. })
+    }
 }
 
 /// The slice of the widget state the tray needs: open approvals, open
@@ -65,14 +83,14 @@ impl TrayState {
         }
     }
 
-    /// Applies one stream event. Returns false when the event was a duplicate
-    /// (`id <= last_event_id`) and therefore ignored. Mirrors the widget-web
-    /// reducer for approvals, findings and run status; unknown types and
-    /// malformed data only advance `last_event_id`.
-    pub fn apply(&mut self, e: &StoredEvent) -> bool {
+    /// Applies one stream event. Returns `Duplicate` when `id <= last_event_id`
+    /// (ignored). Mirrors the widget-web reducer for approvals, findings and
+    /// run status; unknown types and malformed data only advance `last_event_id`.
+    pub fn apply(&mut self, e: &StoredEvent) -> ApplyOutcome {
         if e.id <= self.last_event_id {
-            return false;
+            return ApplyOutcome::Duplicate;
         }
+        let mut newly_opened_approval = false;
         self.last_event_id = e.id;
         let d = &e.data;
         match e.kind.as_str() {
@@ -84,7 +102,7 @@ impl TrayState {
                     && s(d, "url").is_some()
                     && matches!(s(d, "reason"), Some("major" | "ai-fix"));
                 if let (true, Some(id)) = (valid, approval_id(e)) {
-                    self.approvals.insert(id);
+                    newly_opened_approval = self.approvals.insert(id);
                 }
             }
             "pr.merged" | "approval.rejected" | "approval.closed" => {
@@ -110,7 +128,26 @@ impl TrayState {
             }
             _ => {}
         }
-        true
+        ApplyOutcome::Applied {
+            newly_opened_approval,
+        }
+    }
+
+    /// Applies the event and returns the notification it deserves, if any.
+    /// An `approval.requested` for an approval that is already open (the agent
+    /// re-requests pending PRs every run) does not notify again.
+    pub fn process(&mut self, e: &StoredEvent) -> Option<(String, String)> {
+        match self.apply(e) {
+            ApplyOutcome::Duplicate => None,
+            ApplyOutcome::Applied {
+                newly_opened_approval,
+            } => {
+                if e.kind == "approval.requested" && !newly_opened_approval {
+                    return None;
+                }
+                notification_for(e)
+            }
+        }
     }
 
     pub fn open_approvals(&self) -> usize {
@@ -221,10 +258,16 @@ mod tests {
             last_event_id: 10,
             ..Default::default()
         };
-        assert!(!s.apply(&ev(10, "approval.requested", Some("o/a"), approval_data(1))));
-        assert!(!s.apply(&ev(3, "approval.requested", Some("o/a"), approval_data(1))));
+        assert!(!s
+            .apply(&ev(10, "approval.requested", Some("o/a"), approval_data(1)))
+            .is_applied());
+        assert!(!s
+            .apply(&ev(3, "approval.requested", Some("o/a"), approval_data(1)))
+            .is_applied());
         assert_eq!(s.open_approvals(), 0);
-        assert!(s.apply(&ev(11, "approval.requested", Some("o/a"), approval_data(1))));
+        assert!(s
+            .apply(&ev(11, "approval.requested", Some("o/a"), approval_data(1)))
+            .is_applied());
         assert_eq!(s.open_approvals(), 1);
         assert_eq!(s.last_event_id, 11);
     }
@@ -232,13 +275,17 @@ mod tests {
     #[test]
     fn unknown_events_only_advance_the_id() {
         let mut s = TrayState::default();
-        assert!(s.apply(&ev(1, "something.new", Some("o/a"), json!({}))));
-        assert!(s.apply(&ev(
-            2,
-            "action.would_merge",
-            Some("o/a"),
-            json!({ "pr": 1 })
-        )));
+        assert!(s
+            .apply(&ev(1, "something.new", Some("o/a"), json!({})))
+            .is_applied());
+        assert!(s
+            .apply(&ev(
+                2,
+                "action.would_merge",
+                Some("o/a"),
+                json!({ "pr": 1 })
+            ))
+            .is_applied());
         assert_eq!(s.last_event_id, 2);
         assert_eq!(
             s,
@@ -401,5 +448,126 @@ mod tests {
         assert_eq!(e.kind, "pr.merged");
         assert_eq!(e.repo.as_deref(), Some("o/a"));
         assert_eq!(e.data["pr"], 3);
+    }
+
+    fn titles(s: &mut TrayState, events: &[StoredEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| s.process(e))
+            .map(|(t, _)| t)
+            .collect()
+    }
+
+    #[test]
+    fn apply_reports_newly_opened_approvals() {
+        let mut s = TrayState::default();
+        let e1 = ev(1, "approval.requested", Some("o/a"), approval_data(1));
+        let e2 = ev(2, "approval.requested", Some("o/a"), approval_data(1));
+        assert_eq!(
+            s.apply(&e1),
+            ApplyOutcome::Applied {
+                newly_opened_approval: true
+            }
+        );
+        assert_eq!(
+            s.apply(&e2),
+            ApplyOutcome::Applied {
+                newly_opened_approval: false
+            }
+        );
+        assert_eq!(s.apply(&e2), ApplyOutcome::Duplicate);
+    }
+
+    #[test]
+    fn re_requested_open_approval_notifies_once() {
+        let mut s = TrayState::default();
+        let out = titles(
+            &mut s,
+            &[
+                ev(1, "approval.requested", Some("o/a"), approval_data(1)),
+                ev(2, "approval.requested", Some("o/a"), approval_data(1)),
+                ev(3, "approval.requested", Some("o/a"), approval_data(1)),
+            ],
+        );
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn approval_from_snapshot_does_not_notify_when_re_requested() {
+        let mut s = TrayState::from_snapshot_json(SNAPSHOT).unwrap();
+        let e = ev(43, "approval.requested", Some("o/a"), approval_data(1));
+        assert_eq!(s.process(&e), None);
+    }
+
+    #[test]
+    fn rejected_or_closed_then_re_requested_notifies_again() {
+        let mut s = TrayState::default();
+        let mut newer = approval_data(1);
+        newer["title"] = json!("Bump x to 3");
+        newer["reason"] = json!("ai-fix");
+        let out = titles(
+            &mut s,
+            &[
+                ev(1, "approval.requested", Some("o/a"), approval_data(1)),
+                ev(
+                    2,
+                    "approval.rejected",
+                    Some("o/a"),
+                    json!({ "pr": 1, "reason": "no" }),
+                ),
+                ev(3, "approval.requested", Some("o/a"), newer.clone()),
+                ev(
+                    4,
+                    "approval.closed",
+                    Some("o/a"),
+                    json!({ "pr": 1, "reason": "gone" }),
+                ),
+                ev(5, "approval.requested", Some("o/a"), newer),
+            ],
+        );
+        assert_eq!(
+            out,
+            vec![
+                "Approval needed (major)",
+                "Approval needed (ai-fix)",
+                "Approval needed (ai-fix)"
+            ]
+        );
+    }
+
+    #[test]
+    fn process_skips_duplicates_and_ignored_and_passes_findings() {
+        let mut s = TrayState {
+            last_event_id: 5,
+            ..Default::default()
+        };
+        assert_eq!(
+            s.process(&ev(
+                5,
+                "finding.new",
+                Some("o/a"),
+                finding_data("f", "critical")
+            )),
+            None
+        );
+        let mut d = approval_data(1);
+        d["ignored"] = json!(true);
+        assert_eq!(
+            s.process(&ev(6, "approval.requested", Some("o/a"), d)),
+            None
+        );
+        assert_eq!(
+            s.process(&ev(
+                7,
+                "finding.new",
+                Some("o/a"),
+                finding_data("f", "critical")
+            )),
+            Some(("Critical finding".into(), "o/a: bad thing".into()))
+        );
+        assert_eq!(
+            s.process(&ev(8, "pr.merged", Some("o/a"), json!({ "pr": 1 }))),
+            None
+        );
     }
 }

@@ -40,9 +40,12 @@ impl ServerUrl {
         let _ = url.set_password(None);
         url.set_query(None);
         url.set_fragment(None);
-        if !url.path().ends_with('/') {
-            let path = format!("{}/", url.path());
-            url.set_path(&path);
+        if url.path() != "/" {
+            return Err(
+                "the server URL must point at the root (e.g. https://ghm.example.com): \
+                 the widget uses root-absolute paths like /state"
+                    .into(),
+            );
         }
         Ok(ServerUrl {
             base: url,
@@ -171,10 +174,18 @@ mod tests {
     }
 
     #[test]
-    fn path_prefix_is_kept() {
-        let u = ServerUrl::parse("https://h.example.com/ghm").unwrap();
-        assert_eq!(u.base().as_str(), "https://h.example.com/ghm/");
-        assert_eq!(u.state_url().as_str(), "https://h.example.com/ghm/state");
+    fn non_root_path_is_rejected() {
+        // widget-web uses root-absolute paths (/state, /stream, /approve).
+        for bad in [
+            "https://h.example.com/ghm",
+            "https://h.example.com/ghm/",
+            "https://jo:pw@h.example.com/a/b",
+        ] {
+            let err = ServerUrl::parse(bad).unwrap_err();
+            assert!(err.contains("root"), "{err}");
+            assert!(!err.contains("pw"), "{err}");
+        }
+        assert!(ServerUrl::parse("https://h.example.com/").is_ok());
     }
 
     #[test]

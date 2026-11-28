@@ -1,6 +1,7 @@
 //! Background task: GET /state, then stream /stream?lastEventId=<n> through
-//! `SseParser`, updating the tray and firing notifications. On any error it
-//! waits 2s and redoes the whole cycle (fresh /state, then resume the stream).
+//! `SseParser`, updating the tray and firing notifications. On any error
+//! (including timeouts) it shows the grey "disconnected" icon, waits 2s and
+//! redoes the whole cycle (fresh /state, then resume the stream).
 //! Credentials are sent as a Basic auth header; logged URLs are redacted.
 
 use std::time::Duration;
@@ -9,12 +10,13 @@ use futures_util::StreamExt;
 use reqwest::{header::ACCEPT, Client, RequestBuilder};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
-use tray_core::{notification_for, ServerUrl, SseParser, StoredEvent, TrayState};
+use tray_core::{ServerUrl, SseParser, StoredEvent, TrayState};
 
 use crate::tray;
 
 const RETRY: Duration = Duration::from_secs(2);
 /// The server pings every 15s; three missed pings means the stream is dead.
+/// Also bounds opening the stream.
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub async fn run<R: Runtime>(app: AppHandle<R>, mut url_rx: watch::Receiver<Option<ServerUrl>>) {
@@ -28,10 +30,12 @@ pub async fn run<R: Runtime>(app: AppHandle<R>, mut url_rx: watch::Receiver<Opti
             return;
         }
     };
+    let disconnected = || tray::update(&app, false, &TrayState::default());
     loop {
         let current = url_rx.borrow_and_update().clone();
         let Some(server) = current else {
-            // No URL configured yet: wait for the settings page to store one.
+            // No URL configured (first launch or "Change server…"): wait for one.
+            disconnected();
             if url_rx.changed().await.is_err() {
                 return;
             }
@@ -42,14 +46,17 @@ pub async fn run<R: Runtime>(app: AppHandle<R>, mut url_rx: watch::Receiver<Opti
                 if let Err(e) = res {
                     eprintln!("gh-maintainer: connection to {} lost: {e}; retrying in 2s", server.redacted());
                 }
-                tray::set_disconnected(&app);
+                disconnected();
                 tokio::select! {
                     _ = tokio::time::sleep(RETRY) => {}
                     changed = url_rx.changed() => if changed.is_err() { return; },
                 }
             }
-            // URL changed in settings: drop this connection and start over.
-            changed = url_rx.changed() => if changed.is_err() { return; },
+            // URL changed or removed: drop this connection and start over.
+            changed = url_rx.changed() => {
+                disconnected();
+                if changed.is_err() { return; }
+            }
         }
     }
 }
@@ -82,12 +89,14 @@ async fn cycle<R: Runtime>(
         .map_err(err)?;
     let mut state =
         TrayState::from_snapshot_json(&body).map_err(|e| format!("invalid /state JSON: {e}"))?;
-    tray::update(app, &state);
+    tray::update(app, true, &state);
 
-    let resp = authed(client.get(server.stream_url(state.last_event_id)), server)
+    let open = authed(client.get(server.stream_url(state.last_event_id)), server)
         .header(ACCEPT, "text/event-stream")
-        .send()
+        .send();
+    let resp = tokio::time::timeout(READ_TIMEOUT, open)
         .await
+        .map_err(|_| "timed out opening /stream".to_string())?
         .and_then(|r| r.error_for_status())
         .map_err(err)?;
     let mut bytes = resp.bytes_stream();
@@ -98,21 +107,19 @@ async fn cycle<R: Runtime>(
             Ok(None) => return Err("stream closed by server".into()),
             Ok(Some(chunk)) => chunk.map_err(err)?,
         };
-        let mut changed = false;
+        let before = state.last_event_id;
         for (_id, data) in parser.feed_bytes(&chunk) {
             let Ok(event) = serde_json::from_str::<StoredEvent>(&data) else {
                 continue;
             };
-            if !state.apply(&event) {
-                continue; // duplicate
-            }
-            changed = true;
-            if let Some((title, body)) = notification_for(&event) {
+            // Applies the event; notifies only for newly opened approvals and
+            // critical/high findings (never for duplicates or re-requests).
+            if let Some((title, body)) = state.process(&event) {
                 tray::notify(app, &title, &body);
             }
         }
-        if changed {
-            tray::update(app, &state);
+        if state.last_event_id != before {
+            tray::update(app, true, &state);
         }
     }
 }

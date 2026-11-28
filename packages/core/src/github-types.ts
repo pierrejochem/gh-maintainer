@@ -10,3 +10,15 @@ export interface PrSnapshot {
   mergeable: boolean | null;
   conflict: boolean;
 }
+
+export type BranchPrState = 'open' | 'merged' | 'closed' | 'none';
+
+/** Minimal view of a branch used by the stale branch policy. */
+export interface BranchInfo {
+  name: string;
+  sha: string;
+  protected: boolean;
+  /** ISO-8601 timestamp of the branch head commit. */
+  lastCommitAt: string;
+  prState: BranchPrState;
+}

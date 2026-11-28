@@ -20,6 +20,8 @@ export interface EmitterOptions {
 /** Waits before retry 1, 2 and 3. */
 export const RETRY_BACKOFF_MS = [1000, 2000, 4000] as const;
 const DEFAULT_INTERVAL_MS = 500;
+/** Largest number of events in one POST (the server accepts up to 1000). */
+export const MAX_BATCH_EVENTS = 500;
 /** Timeout for every request to the status server. */
 export const STATUS_TIMEOUT_MS = 10_000;
 
@@ -53,9 +55,11 @@ const defaultStdout = (line: string) => void process.stdout.write(`${line}\n`);
 
 /**
  * Event emitter that batches events and POSTs them as a JSON array to
- * `<url>/events` every `intervalMs`. A failed POST (network error or non-2xx)
- * or a timeout (10s per request) is retried 3 times with 1s/2s/4s backoff; after that each event is written
- * to stdout as one JSON line and dropped. One send is in flight at a time;
+ * `<url>/events` every `intervalMs`, at most 500 events per POST. A failed
+ * POST (network error, 5xx, 408, 429) or a timeout (10s per request) is
+ * retried 3 times with 1s/2s/4s backoff; any other 4xx is not retried. After
+ * that each event of the chunk is written to stdout as one JSON line and
+ * dropped. One send is in flight at a time;
  * everything queued meanwhile goes out as one batch, in order. Maintenance never depends on the status server.
  */
 export function createEmitter(
@@ -76,7 +80,8 @@ export function createEmitter(
   /** The single in-flight send loop, if any. */
   let sending: Promise<void> | undefined;
 
-  async function post(batch: AgentEvent[]): Promise<boolean> {
+  /** 'ok', 'retry' (network error, timeout, 5xx, 408, 429) or 'rejected' (any other 4xx: resending cannot help). */
+  async function post(batch: AgentEvent[]): Promise<'ok' | 'retry' | 'rejected'> {
     try {
       const { res } = await fetchWithTimeout(
         fetchFn,
@@ -88,18 +93,22 @@ export function createEmitter(
         },
         timeoutMs,
       );
-      return res.ok;
+      if (res.ok) return 'ok';
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) return 'rejected';
+      return 'retry';
     } catch {
-      return false;
+      return 'retry';
     }
   }
 
-  async function send(batch: AgentEvent[]): Promise<void> {
-    if (await post(batch)) return;
+  async function sendChunk(batch: AgentEvent[]): Promise<void> {
+    let r = await post(batch);
     for (const wait of RETRY_BACKOFF_MS) {
+      if (r !== 'retry') break;
       await sleep(wait);
-      if (await post(batch)) return;
+      r = await post(batch);
     }
+    if (r === 'ok') return;
     for (const e of batch) {
       try {
         stdout(JSON.stringify(e));
@@ -107,6 +116,10 @@ export function createEmitter(
         // Nowhere left to report to.
       }
     }
+  }
+
+  async function send(batch: AgentEvent[]): Promise<void> {
+    for (let i = 0; i < batch.length; i += MAX_BATCH_EVENTS) await sendChunk(batch.slice(i, i + MAX_BATCH_EVENTS));
   }
 
   /** Sends until the queue is empty; each pass takes everything queued as ONE batch. */

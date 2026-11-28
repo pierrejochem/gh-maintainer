@@ -113,6 +113,50 @@ describe('createEmitter', () => {
     expect(fetchFn).toHaveBeenCalledTimes(4);
   });
 
+  test('a large queue is sent in chunks of at most 500 events, in order (M4)', async () => {
+    const calls: FetchCall[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, okFetch(calls), { sleep: async () => {} });
+    for (let i = 0; i < 1201; i++) em.emit('pr.pending', 'r', { pr: i });
+    await em.flush();
+    const bodies = calls.map((c) => JSON.parse(String(c.init.body)) as { data: { pr: number } }[]);
+    expect(bodies.map((b) => b.length)).toEqual([500, 500, 201]);
+    expect(bodies.flat().map((e) => e.data.pr)).toEqual(Array.from({ length: 1201 }, (_, i) => i));
+  });
+
+  test.each([400, 401, 413, 422])('a %i response is not retried: the batch goes straight to stdout (M4)', async (status) => {
+    const fetchFn = vi.fn(async () => new Response('no', { status })) as unknown as typeof fetch;
+    const sleeps: number[] = [];
+    const lines: string[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, { sleep: async (ms) => void sleeps.push(ms), stdout: (l) => lines.push(l) });
+    em.emit('run.started', undefined, {});
+    em.emit('repo.started', 'a', {});
+    await em.flush();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+    expect(lines.map((l) => (JSON.parse(l) as { type: string }).type)).toEqual(['run.started', 'repo.started']);
+  });
+
+  test.each([408, 429])('a %i response is retried like a server error (M4)', async (status) => {
+    const fetchFn = vi.fn(async () => new Response('later', { status })) as unknown as typeof fetch;
+    const lines: string[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, { sleep: async () => {}, stdout: (l) => lines.push(l) });
+    em.emit('run.started', undefined, {});
+    await em.flush();
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(lines).toHaveLength(1);
+  });
+
+  test('a rejected chunk does not stop the next chunk from being sent (M4)', async () => {
+    let n = 0;
+    const fetchFn = vi.fn(async () => new Response('', { status: ++n === 1 ? 400 : 200 })) as unknown as typeof fetch;
+    const lines: string[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, { sleep: async () => {}, stdout: (l) => lines.push(l) });
+    for (let i = 0; i < 501; i++) em.emit('pr.pending', 'r', { pr: i });
+    await em.flush();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(lines).toHaveLength(500);
+  });
+
   test('flush never rejects even when fetch throws synchronously', async () => {
     const fetchFn = vi.fn(() => {
       throw new TypeError('bad url');

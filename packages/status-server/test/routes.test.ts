@@ -1,7 +1,8 @@
 import type { AgentEvent, StoredEvent } from '@ghm/core';
 import type { GitHub } from '@ghm/github';
 import type { FastifyInstance } from 'fastify';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -56,6 +57,52 @@ describe('POST /events', () => {
       expect(Array.isArray(json.issues)).toBe(true);
       expect(res.body).not.toContain('stack');
     }
+  });
+
+  test('auth runs before body parsing: no token is 401 for invalid JSON, oversize and valid bodies', async () => {
+    const json = { 'content-type': 'application/json' };
+    const invalid = await app.inject({ method: 'POST', url: '/events', headers: json, payload: '{not json' });
+    expect(invalid.statusCode).toBe(401);
+    const huge = await app.inject({ method: 'POST', url: '/events', headers: json, payload: JSON.stringify([ev('pr.pending', { blob: 'x'.repeat(6 * 1024 * 1024) })]) });
+    expect(huge.statusCode).toBe(401);
+    const valid = await app.inject({ method: 'POST', url: '/events', headers: json, payload: JSON.stringify([ev('run.started')]) });
+    expect(valid.statusCode).toBe(401);
+    // Wrong token behaves the same.
+    const wrong = await app.inject({ method: 'POST', url: '/events', headers: { ...json, authorization: 'Bearer nope' }, payload: '{not json' });
+    expect(wrong.statusCode).toBe(401);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM events').get()).toEqual({ n: 0 });
+  });
+
+  test('a 5xx returns a generic body and logs the error', async () => {
+    let logged = '';
+    const stream = new Writable({
+      write(chunk, _enc, cb) {
+        logged += String(chunk);
+        cb();
+      },
+    });
+    const failing = openDb(':memory:');
+    const s = buildServer({ db: failing, eventToken: TOKEN, gh, logStream: stream });
+    failing.close(); // every query now throws "The database connection is not open"
+    try {
+      const res = await s.inject({ method: 'POST', url: '/events', headers: AUTH, payload: [ev('run.started')] });
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toEqual({ error: 'internal error' });
+      expect(res.body).not.toContain('not open');
+      const state = await s.inject({ method: 'GET', url: '/state' });
+      expect(state.statusCode).toBe(500);
+      expect(state.json()).toEqual({ error: 'internal error' });
+    } finally {
+      await s.close();
+    }
+    expect(logged).toContain('not open');
+  });
+
+  test('4xx framework errors keep their message (invalid JSON with a valid token)', async () => {
+    const res = await app.inject({ method: 'POST', url: '/events', headers: { ...AUTH, 'content-type': 'application/json' }, payload: '{not json' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ statusCode: 400 });
+    expect(res.body).not.toContain('internal error');
   });
 
   test('more than 1000 events in one request is 400', async () => {
@@ -131,6 +178,42 @@ describe('static files', () => {
       expect((await s.inject({ method: 'GET', url: '/healthz' })).json()).toEqual({ ok: true });
     } finally {
       await s.close();
+    }
+  });
+
+  test('path traversal never serves files outside staticDir', async () => {
+    const outer = mkdtempSync(join(tmpdir(), 'ghm-outer-'));
+    const root = join(outer, 'pub');
+    mkdirSync(root);
+    writeFileSync(join(root, 'index.html'), 'ok');
+    writeFileSync(join(outer, 'package.json'), 'TOP-SECRET');
+    const s = buildServer({ db, eventToken: TOKEN, gh, staticDir: root });
+    try {
+      const paths = ['/../package.json', '/%2e%2e/package.json', '/%2E%2E%2Fpackage.json', '/..%2fpackage.json'];
+      for (const url of paths) {
+        const res = await s.inject({ method: 'GET', url });
+        expect([403, 404], url).toContain(res.statusCode);
+        expect(res.body).not.toContain('TOP-SECRET');
+      }
+      // Over a real socket too (no client-side path normalisation).
+      const addr = await s.listen({ port: 0, host: '127.0.0.1' });
+      const port = Number(new URL(addr).port);
+      for (const path of paths) {
+        const { status, body } = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const r = httpRequest({ host: '127.0.0.1', port, path, method: 'GET' }, (res) => {
+            let b = '';
+            res.on('data', (c) => (b += String(c)));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: b }));
+          });
+          r.on('error', reject);
+          r.end();
+        });
+        expect([400, 403, 404], path).toContain(status);
+        expect(body).not.toContain('TOP-SECRET');
+      }
+    } finally {
+      await s.close();
+      rmSync(outer, { recursive: true, force: true });
     }
   });
 

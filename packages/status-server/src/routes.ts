@@ -1,5 +1,5 @@
 import type { AgentEvent } from '@ghm/core';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from './db.js';
@@ -53,17 +53,27 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   /** Cleanup functions of the open SSE responses (ended on server close). */
   const streams = new Set<() => void>();
 
+  // onRequest: runs before content-type parsing and the body limit, so an
+  // unauthenticated client never gets its body parsed (or a 400/413 instead of 401).
   const requireBearer = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     if (!bearerMatches(req.headers.authorization, ctx.eventToken)) {
       await reply.code(401).send({ error: 'unauthorized' });
     }
   };
 
+  // 5xx: generic body, details only in the log. 4xx (validation, parse, body limit) keep the default response.
+  app.setErrorHandler((err: FastifyError, req, reply) => {
+    const status = err.statusCode ?? 500;
+    if (status < 500) return reply.send(err);
+    req.log.error({ err }, 'request failed');
+    return reply.code(status).send({ error: 'internal error' });
+  });
+
   app.get('/healthz', async () => ({ ok: true }));
 
   app.get('/state', async () => getState(db));
 
-  app.post('/events', { preHandler: requireBearer, bodyLimit: EVENTS_BODY_LIMIT }, async (req, reply) => {
+  app.post('/events', { onRequest: requireBearer, bodyLimit: EVENTS_BODY_LIMIT }, async (req, reply) => {
     const parsed = eventsBody.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid body', issues: parsed.error.issues });
     const events = (Array.isArray(parsed.data) ? parsed.data : [parsed.data]) as AgentEvent[];
@@ -71,12 +81,12 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     return reply.code(202).send({ accepted: events.length });
   });
 
-  app.get<{ Params: { repo: string; pr: string } }>('/fix-attempts/:repo/:pr', { preHandler: requireBearer }, async (req, reply) => {
+  app.get<{ Params: { repo: string; pr: string } }>('/fix-attempts/:repo/:pr', { onRequest: requireBearer }, async (req, reply) => {
     if (!/^\d+$/.test(req.params.pr)) return reply.code(400).send({ error: 'invalid pr' });
     return { lastAttemptAt: lastFixAttempt(db, req.params.repo, Number(req.params.pr)) };
   });
 
-  app.get<{ Params: { repo: string } }>('/scan-meta/:repo', { preHandler: requireBearer }, async (req) => ({
+  app.get<{ Params: { repo: string } }>('/scan-meta/:repo', { onRequest: requireBearer }, async (req) => ({
     lastLocalScanAt: lastLocalScan(db, req.params.repo),
   }));
 

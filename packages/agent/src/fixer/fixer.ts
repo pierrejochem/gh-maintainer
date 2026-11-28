@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultExec, type ExecFn } from '../exec.js';
 import { buildFixPrompt } from './prompt.js';
@@ -54,14 +54,30 @@ function claudeEnv(): NodeJS.ProcessEnv {
 }
 
 /**
- * Env for git commands that run after claude touched the checkout: scrubbed,
- * and ignoring global and system config so only the (hash-checked) repo config applies.
+ * Env for git commands that run after claude touched the work tree: scrubbed,
+ * inherited GIT_* vars dropped, global and system config ignored, and the git
+ * dir pinned to `gitDir` (outside claude's tree) so nothing in the work tree is
+ * ever read as repository metadata.
  */
-function hardenedGitEnv(): NodeJS.ProcessEnv {
-  return { ...scrubbedEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+function hardenedGitEnv(gitDir: string, workTree: string): NodeJS.ProcessEnv {
+  const env = scrubbedEnv();
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+  return {
+    ...env,
+    GIT_DIR: gitDir,
+    GIT_WORK_TREE: workTree,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+  };
 }
 
-/** `-c` overrides that disable hooks and fsmonitor for post-claude git commands. */
+/**
+ * `-c` overrides that disable hooks and fsmonitor for post-claude git commands.
+ * (`-c url.https://github.com/.insteadOf=` is deliberately absent: an empty
+ * insteadOf matches every URL and rewrites the push URL to
+ * `https://github.com/https://x-access-token:...`, verified with git 2.53.)
+ */
 export const HARDENED_GIT_ARGS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 
 /** Parsed claude JSON output: `result` as summary (raw stdout, truncated, if unparseable). */
@@ -92,10 +108,10 @@ export function porcelainPaths(out: string): string[] {
 
 const touchesGithubDir = (paths: string[]) => paths.some((f) => f === '.github' || f.startsWith('.github/'));
 
-/** sha256 of `<dir>/.git/config`, or null when it is missing. */
-async function gitConfigHash(dir: string): Promise<string | null> {
+/** sha256 of `<gitDir>/config`, or null when it is missing. */
+async function gitConfigHash(gitDir: string): Promise<string | null> {
   try {
-    return createHash('sha256').update(await readFile(join(dir, '.git', 'config'))).digest('hex');
+    return createHash('sha256').update(await readFile(join(gitDir, 'config'))).digest('hex');
   } catch {
     return null;
   }
@@ -105,14 +121,17 @@ async function gitConfigHash(dir: string): Promise<string | null> {
  * Clones the PR branch, runs Claude Code headless to make a minimal CI fix,
  * then commits and pushes it. The token appears only in the clone and push
  * argv (the remote is reset right after cloning), is withheld from claude's
- * env, and is scrubbed from every string in the result. After claude runs,
- * the checkout is untrusted: a changed `.git/config` aborts, and every later
- * git command runs with hooks/fsmonitor disabled, no global/system config,
+ * env, and is scrubbed from every string in the result. Before claude runs,
+ * `.git` is moved out of the clone to `<clone>.gitdir`, so claude never sees
+ * repository metadata. After claude, a changed git config or a recreated
+ * `<clone>/.git` aborts, and every later git command runs with explicit
+ * GIT_DIR/GIT_WORK_TREE, hooks/fsmonitor disabled, no global/system config,
  * a token-free env and `--no-verify`. Changes under `.github/` are refused.
- * The clone directory is always removed. `dryRun` never commits or pushes.
+ * Both directories are always removed. `dryRun` never commits or pushes.
  */
 export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<FixResult> {
   const dir = join(p.workDir, `${p.repo}-${p.pr}`);
+  const gitDir = `${dir}.gitdir`;
   const publicUrl = `https://github.com/${p.owner}/${p.repo}.git`;
   const authUrl = `https://x-access-token:${p.token}@github.com/${p.owner}/${p.repo}.git`;
   const scrub = (s: string) => (p.token ? s.split(p.token).join('***') : s);
@@ -130,14 +149,17 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
     return res.stdout;
   };
   /** git in the checkout after claude ran: hardened argv and env. */
-  const gitAfter = (args: string[], label: string) => run([...HARDENED_GIT_ARGS, '-C', dir, ...args], dir, label, hardenedGitEnv());
+  const gitAfter = (args: string[], label: string) => run([...HARDENED_GIT_ARGS, '-C', dir, ...args], dir, label, hardenedGitEnv(gitDir, dir));
+  const cleanup = () => Promise.allSettled([dir, gitDir].map((d) => rm(d, { recursive: true, force: true })));
 
   try {
     await mkdir(p.workDir, { recursive: true });
-    await rm(dir, { recursive: true, force: true });
+    await cleanup();
     await run(['clone', '--depth', '20', '--branch', p.headRef, authUrl, dir], p.workDir, 'clone');
     await run(['-C', dir, 'remote', 'set-url', 'origin', publicUrl], p.workDir, 'remote set-url');
-    const configHash = await gitConfigHash(dir);
+    // Claude must never have a .git in its tree: move it to a sibling directory.
+    await rename(join(dir, '.git'), gitDir);
+    const configHash = await gitConfigHash(gitDir);
     if (configHash === null) return scrubResult({ status: 'error', summary: 'clone has no .git/config' });
 
     const prompt = buildFixPrompt({ repo: `${p.owner}/${p.repo}`, pr: p.pr, title: p.title, logs: p.logs });
@@ -158,8 +180,13 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
     if (out.code !== 0) return scrubResult({ status: 'error', summary: `claude exited with code ${out.code}: ${summary}` });
     if (isError) return scrubResult({ status: 'error', summary: `claude reported an error: ${summary}` });
 
-    // From here on the checkout is untrusted: claude could have planted hooks or config.
-    if ((await gitConfigHash(dir)) !== configHash) return { status: 'error', summary: 'refusing: .git/config modified' };
+    // From here on the work tree is untrusted. A .git in it (file or dir, e.g. with
+    // a commondir pointing elsewhere) would be a planted repository: refuse.
+    if (await lstat(join(dir, '.git')).then(() => true, () => false)) {
+      return { status: 'error', summary: 'refusing: .git created in the work tree' };
+    }
+    // Defence in depth: the moved git dir is outside claude's cwd but check it anyway.
+    if ((await gitConfigHash(gitDir)) !== configHash) return { status: 'error', summary: 'refusing: .git/config modified' };
 
     const paths = porcelainPaths(await gitAfter(['status', '--porcelain'], 'status'));
     if (touchesGithubDir(paths)) return { status: 'error', summary: 'refusing: change touches .github/ — needs a human' };
@@ -177,6 +204,6 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
     return scrubResult({ status: 'error', summary: msg });
   } finally {
     // Never let cleanup replace the result.
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    await cleanup().catch(() => undefined);
   }
 }

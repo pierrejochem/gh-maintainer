@@ -4,3 +4,6 @@ dist/
 target/
 *.tsbuildinfo
 packages/widget-desktop/src-tauri/gen/
+# Real secrets for deploy/ (see deploy/secret.example.yaml); never commit.
+deploy/secret.yaml
+deploy/auth.htpasswd

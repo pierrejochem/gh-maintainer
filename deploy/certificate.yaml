@@ -1,0 +1,28 @@
+# TLS for gh-maintainer.lan via cert-manager (microk8s addon `cert-manager`).
+# Self-signed: browsers will warn until the cert is trusted locally.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: gh-maintainer-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: gh-maintainer-tls
+  namespace: gh-maintainer
+spec:
+  secretName: gh-maintainer-tls
+  commonName: gh-maintainer.lan
+  dnsNames:
+    - gh-maintainer.lan
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: gh-maintainer-selfsigned
+    kind: ClusterIssuer
+    group: cert-manager.io

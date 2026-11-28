@@ -1,0 +1,100 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gh-maintainer-agent
+  namespace: gh-maintainer
+  labels:
+    app: gh-maintainer-agent
+spec:
+  schedule: "0 */2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 5400
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app: gh-maintainer-agent
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            # Group-owns the secret files (mode 0400 + group read) and the emptyDirs.
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            # The rootfs is read-only; claude needs HOME=/work/home, the fixer
+            # clones under /work/fix, scans under /work/scan, trivy caches in /work.
+            - name: init-work
+              image: gh-maintainer/agent
+              imagePullPolicy: Never
+              command: ["sh", "-c", "mkdir -p /work/home /work/fix /work/scan /work/trivy-cache"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 10001
+                capabilities:
+                  drop: [ALL]
+                seccompProfile:
+                  type: RuntimeDefault
+              resources:
+                requests: { cpu: 10m, memory: 16Mi }
+                limits: { cpu: 100m, memory: 64Mi }
+              volumeMounts:
+                - { name: work, mountPath: /work }
+          containers:
+            - name: agent
+              image: gh-maintainer/agent
+              imagePullPolicy: Never
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 10001
+                capabilities:
+                  drop: [ALL]
+                seccompProfile:
+                  type: RuntimeDefault
+              # No secret env vars: main.ts reads tokens from files under /secrets.
+              env:
+                - { name: STATUS_URL, value: "http://status-server:8080" }
+                - { name: GHM_CONFIG, value: /config/config.yaml }
+                - { name: GHM_SECRETS_DIR, value: /secrets }
+                - { name: GHM_WORK_DIR, value: /work }
+                - { name: HOME, value: /work/home }
+                - { name: TRIVY_CACHE_DIR, value: /work/trivy-cache }
+                - { name: DISABLE_AUTOUPDATER, value: "1" }
+              resources:
+                requests: { cpu: 250m, memory: 512Mi }
+                limits: { cpu: "2", memory: 3Gi }
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                - { name: tmp, mountPath: /tmp }
+                - { name: config, mountPath: /config, readOnly: true }
+                - { name: secrets, mountPath: /secrets, readOnly: true }
+          volumes:
+            - name: work
+              emptyDir:
+                sizeLimit: 5Gi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 512Mi
+            - name: config
+              configMap:
+                name: gh-maintainer-config
+            - name: secrets
+              secret:
+                secretName: gh-maintainer
+                defaultMode: 0400
+                items:
+                  - { key: GITHUB_TOKEN, path: GITHUB_TOKEN }
+                  - { key: EVENT_TOKEN, path: EVENT_TOKEN }
+                  - { key: CLAUDE_CODE_OAUTH_TOKEN, path: CLAUDE_CODE_OAUTH_TOKEN }

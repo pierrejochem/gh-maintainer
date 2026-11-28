@@ -1,0 +1,25 @@
+# Render: kubectl kustomize deploy
+# Apply:  kubectl apply -k deploy   (after creating the secrets, see secret.example.yaml)
+#
+# Not listed here on purpose (create them out of band, never commit them):
+#   - Secret gh-maintainer       (copy secret.example.yaml to secret.yaml, fill in, kubectl apply -f)
+#   - Secret gh-maintainer-auth  (kubectl -n gh-maintainer create secret generic gh-maintainer-auth --from-file=auth=deploy/auth.htpasswd)
+#
+# No top-level `namespace:` field: it would also stamp a namespace onto the
+# cluster-scoped ClusterIssuer CRD. Each namespaced manifest sets it itself.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - cronjob.yaml
+  - status-server.yaml
+  - certificate.yaml
+  - ingress.yaml
+  - networkpolicy.yaml
+# Tags are rewritten by scripts/build-images.sh (git short sha).
+images:
+  - name: gh-maintainer/agent
+    newTag: dev
+  - name: gh-maintainer/status-server
+    newTag: dev

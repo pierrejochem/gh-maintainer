@@ -1,0 +1,33 @@
+# Default: nothing in the namespace accepts ingress traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: gh-maintainer
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# status-server: reachable only from the ingress controller (microk8s `ingress`
+# namespace) and from agent pods. Egress stays open everywhere (the agent needs
+# GitHub, Anthropic and the status server; the server needs GitHub for /approve).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: status-server-ingress
+  namespace: gh-maintainer
+spec:
+  podSelector:
+    matchLabels:
+      app: status-server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress
+        - podSelector:
+            matchLabels:
+              app: gh-maintainer-agent
+      ports:
+        - { protocol: TCP, port: 8080 }

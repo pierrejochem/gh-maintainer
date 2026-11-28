@@ -1,0 +1,16 @@
+# Agent config (spec §5), mounted at /config/config.yaml. Flip dryRun to false
+# only after a few dry runs look right in the widget.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gh-maintainer-config
+  namespace: gh-maintainer
+data:
+  config.yaml: |
+    owner: pierrejochem
+    dryRun: true
+    repos: { include: [], exclude: [] }
+    dependabot: { autoMergeTypes: [patch, minor], mergeMethod: squash }
+    branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
+    fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24 }
+    security: { localScanIntervalHours: 24 }

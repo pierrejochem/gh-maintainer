@@ -1,0 +1,12 @@
+# Build context for docker/*.Dockerfile: sources and lockfile only.
+**/node_modules
+**/dist
+**/target
+**/*.tsbuildinfo
+.git
+.superpowers
+.openidea
+graphify-out
+packages/widget-desktop
+deploy
+docs

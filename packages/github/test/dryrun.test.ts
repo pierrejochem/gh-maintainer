@@ -1,0 +1,80 @@
+import { expect, test, vi } from 'vitest';
+import type { GitHub } from '../src/index.js';
+import { withDryRun } from '../src/index.js';
+
+function fake(): GitHub {
+  return {
+    listRepos: vi.fn(async () => [{ name: 'r', defaultBranch: 'main', archived: false, fork: false, empty: false }]),
+    listDependabotPrs: vi.fn(async () => []),
+    getPr: vi.fn(async () => ({
+      number: 1,
+      title: 't',
+      body: '',
+      checks: 'success' as const,
+      mergeable: true,
+      conflict: false,
+      state: 'open' as const,
+      merged: false,
+      headRef: 'h',
+    })),
+    failedJobLogs: vi.fn(async () => 'logs'),
+    listBranches: vi.fn(async () => []),
+    listAlerts: vi.fn(async () => ({ findings: [], disabled: { dependabot: false, codeScanning: false, secretScanning: false } })),
+    hygiene: vi.fn(async () => ({
+      hasBranchProtection: true,
+      hasDependabotConfig: true,
+      secretScanningEnabled: null,
+      hasSecurityMd: true,
+      isEmpty: false,
+    })),
+    listWorkflowFiles: vi.fn(async () => []),
+    rateRemaining: vi.fn(() => 42),
+    mergePr: vi.fn(async () => {}),
+    comment: vi.fn(async () => {}),
+    closeApprovalComment: vi.fn(async () => {}),
+    deleteBranch: vi.fn(async () => {}),
+  };
+}
+
+test('write methods emit action.would_* and never call the inner client', async () => {
+  const inner = fake();
+  const emit = vi.fn();
+  const g = withDryRun(inner, emit);
+  await g.mergePr('r', 1, 'squash');
+  await g.comment('r', 2, 'hi');
+  await g.closeApprovalComment('r', 3, 'nope');
+  await g.deleteBranch('r', 'feature/x');
+  expect(emit.mock.calls).toEqual([
+    ['action.would_merge', 'r', { pr: 1, method: 'squash' }],
+    ['action.would_comment', 'r', { pr: 2, body: 'hi' }],
+    ['action.would_comment', 'r', { pr: 3, reason: 'nope', closeApproval: true }],
+    ['action.would_delete_branch', 'r', { branch: 'feature/x' }],
+  ]);
+  expect(inner.mergePr).not.toHaveBeenCalled();
+  expect(inner.comment).not.toHaveBeenCalled();
+  expect(inner.closeApprovalComment).not.toHaveBeenCalled();
+  expect(inner.deleteBranch).not.toHaveBeenCalled();
+});
+
+test('read methods pass through to the inner client', async () => {
+  const inner = fake();
+  const emit = vi.fn();
+  const g = withDryRun(inner, emit);
+  expect(await g.listRepos('o')).toHaveLength(1);
+  expect(inner.listRepos).toHaveBeenCalledWith('o');
+  await g.listDependabotPrs('r');
+  expect(inner.listDependabotPrs).toHaveBeenCalledWith('r');
+  expect((await g.getPr('r', 1)).headRef).toBe('h');
+  expect(await g.failedJobLogs('r', 1, 300)).toBe('logs');
+  expect(inner.failedJobLogs).toHaveBeenCalledWith('r', 1, 300);
+  await g.listBranches('r');
+  await g.listAlerts('r');
+  await g.hygiene('r', 'main');
+  expect(inner.hygiene).toHaveBeenCalledWith('r', 'main');
+  await g.listWorkflowFiles('r');
+  expect(g.rateRemaining()).toBe(42);
+  for (const k of ['listBranches', 'listAlerts', 'listWorkflowFiles'] as const) {
+    expect(inner[k]).toHaveBeenCalledWith('r');
+  }
+  expect(emit).not.toHaveBeenCalled();
+});

@@ -1,0 +1,419 @@
+import { findingId } from '@ghm/core';
+import nock from 'nock';
+import { afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
+import { createGitHub, RateLimitedError } from '../src/index.js';
+
+const API = 'https://api.github.com';
+const OWNER = 'pierrejochem';
+const R = `/repos/${OWNER}/r`;
+
+beforeAll(() => {
+  nock.disableNetConnect();
+});
+
+beforeEach(() => {
+  nock.cleanAll();
+});
+
+afterEach(() => {
+  const pending = nock.pendingMocks();
+  nock.cleanAll();
+  expect(pending).toEqual([]);
+});
+
+const noSleep = async () => {};
+
+function gh() {
+  return createGitHub('t0ken', OWNER, { sleep: noSleep });
+}
+
+function pull(n: number, login: string, over: Record<string, unknown> = {}) {
+  return {
+    number: n,
+    title: `PR ${n}`,
+    body: `body ${n}`,
+    user: { login },
+    state: 'open',
+    merged: false,
+    head: { ref: `branch-${n}`, sha: `sha${n}`, repo: { full_name: `${OWNER}/r` } },
+    ...over,
+  };
+}
+
+function mockChecks(sha: string, runs: { status: string; conclusion: string | null }[], status = { state: 'success', statuses: [] as unknown[] }) {
+  nock(API)
+    .get(`${R}/commits/${sha}/check-runs`)
+    .query(true)
+    .reply(200, { total_count: runs.length, check_runs: runs.map((x, i) => ({ id: i, name: `c${i}`, ...x })) });
+  nock(API).get(`${R}/commits/${sha}/status`).query(true).reply(200, status);
+}
+
+test('listRepos maps size 0 to empty and filters nothing', async () => {
+  nock(API).get(`/users/${OWNER}`).reply(200, { login: OWNER, type: 'User' });
+  nock(API)
+    .get('/user/repos')
+    .query(true)
+    .reply(200, [
+      { name: 'a', default_branch: 'main', archived: false, fork: false, size: 10, owner: { login: OWNER } },
+      { name: 'b', default_branch: 'master', archived: true, fork: true, size: 0, owner: { login: OWNER } },
+      { name: 'other', default_branch: 'main', archived: false, fork: false, size: 5, owner: { login: 'someone-else' } },
+    ]);
+  const repos = await gh().listRepos(OWNER);
+  expect(repos).toEqual([
+    { name: 'a', defaultBranch: 'main', archived: false, fork: false, empty: false },
+    { name: 'b', defaultBranch: 'master', archived: true, fork: true, empty: true },
+  ]);
+});
+
+test('listRepos uses the org endpoint for organizations', async () => {
+  nock(API).get('/users/acme').reply(200, { login: 'acme', type: 'Organization' });
+  nock(API)
+    .get('/orgs/acme/repos')
+    .query(true)
+    .reply(200, [{ name: 'x', default_branch: 'main', archived: false, fork: false, size: 1, owner: { login: 'acme' } }]);
+  const repos = await createGitHub('t', 'acme', { sleep: noSleep }).listRepos('acme');
+  expect(repos.map((x) => x.name)).toEqual(['x']);
+});
+
+test('listDependabotPrs keeps only dependabot PRs and derives checks/conflict', async () => {
+  nock(API)
+    .get(`${R}/pulls`)
+    .query(true)
+    .reply(200, [pull(1, 'dependabot[bot]'), pull(2, 'human'), pull(3, 'dependabot[bot]'), pull(4, 'dependabot[bot]'), pull(5, 'dependabot[bot]')]);
+  nock(API).get(`${R}/pulls/1`).reply(200, pull(1, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean' }));
+  nock(API).get(`${R}/pulls/3`).reply(200, pull(3, 'dependabot[bot]', { mergeable: false, mergeable_state: 'dirty' }));
+  nock(API).get(`${R}/pulls/4`).reply(200, pull(4, 'dependabot[bot]', { mergeable: null, mergeable_state: 'unknown' }));
+  nock(API).get(`${R}/pulls/5`).reply(200, pull(5, 'dependabot[bot]', { mergeable: true, mergeable_state: 'unstable' }));
+  mockChecks('sha1', [
+    { status: 'completed', conclusion: 'success' },
+    { status: 'completed', conclusion: 'skipped' },
+  ]);
+  mockChecks('sha3', [
+    { status: 'completed', conclusion: 'success' },
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'in_progress', conclusion: null },
+  ]);
+  mockChecks('sha4', []);
+  mockChecks('sha5', [{ status: 'queued', conclusion: null }]);
+  const prs = await gh().listDependabotPrs('r');
+  expect(prs).toEqual([
+    { number: 1, title: 'PR 1', body: 'body 1', checks: 'success', mergeable: true, conflict: false },
+    { number: 3, title: 'PR 3', body: 'body 3', checks: 'failure', mergeable: false, conflict: true },
+    { number: 4, title: 'PR 4', body: 'body 4', checks: 'pending', mergeable: null, conflict: false },
+    { number: 5, title: 'PR 5', body: 'body 5', checks: 'pending', mergeable: true, conflict: false },
+  ]);
+});
+
+test('a failing commit status makes checks failure even when check-runs pass', async () => {
+  nock(API).get(`${R}/pulls`).query(true).reply(200, [pull(1, 'dependabot[bot]')]);
+  nock(API).get(`${R}/pulls/1`).reply(200, pull(1, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean', body: null }));
+  mockChecks('sha1', [{ status: 'completed', conclusion: 'success' }], { state: 'error', statuses: [{ state: 'error' }] });
+  const [p] = await gh().listDependabotPrs('r');
+  expect(p?.checks).toBe('failure');
+  expect(p?.body).toBe('');
+});
+
+test('getPr returns the snapshot plus state, merged and headRef', async () => {
+  nock(API)
+    .get(`${R}/pulls/7`)
+    .reply(200, pull(7, 'dependabot[bot]', { state: 'closed', merged: true, mergeable: null, mergeable_state: 'unknown' }));
+  mockChecks('sha7', [{ status: 'completed', conclusion: 'success' }]);
+  const p = await gh().getPr('r', 7);
+  expect(p).toEqual({
+    number: 7,
+    title: 'PR 7',
+    body: 'body 7',
+    checks: 'success',
+    mergeable: null,
+    conflict: false,
+    state: 'closed',
+    merged: true,
+    headRef: 'branch-7',
+  });
+});
+
+test('listBranches pages branches, reads commit dates and maps prState with precedence', async () => {
+  nock(API)
+    .get(`${R}/branches`)
+    .query((q) => q.page === undefined || q.page === '1')
+    .reply(
+      200,
+      [
+        { name: 'main', protected: true, commit: { sha: 's-main' } },
+        { name: 'feat/a', protected: false, commit: { sha: 's-a' } },
+      ],
+      { link: `<${API}${R}/branches?per_page=100&page=2>; rel="next"` },
+    );
+  nock(API)
+    .get(`${R}/branches`)
+    .query((q) => q.page === '2')
+    .reply(200, [
+      { name: 'feat/b', protected: false, commit: { sha: 's-b' } },
+      { name: 'feat/c', protected: false, commit: { sha: 's-c' } },
+    ]);
+  for (const [sha, date] of [
+    ['s-main', '2026-11-01T00:00:00Z'],
+    ['s-a', '2026-01-01T00:00:00Z'],
+    ['s-b', '2026-02-01T00:00:00Z'],
+    ['s-c', '2026-03-01T00:00:00Z'],
+  ] as const) {
+    nock(API).get(`${R}/commits/${sha}`).reply(200, { sha, commit: { committer: { date } } });
+  }
+  const mine = { full_name: `${OWNER}/r` };
+  nock(API)
+    .get(`${R}/pulls`)
+    .query((q) => q.state === 'all')
+    .reply(200, [
+      { number: 1, state: 'closed', merged_at: null, head: { ref: 'feat/a', repo: mine } },
+      { number: 2, state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feat/a', repo: mine } },
+      { number: 3, state: 'open', merged_at: null, head: { ref: 'feat/b', repo: mine } },
+      { number: 4, state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feat/b', repo: mine } },
+      { number: 5, state: 'open', merged_at: null, head: { ref: 'feat/c', repo: { full_name: 'fork/r' } } },
+      { number: 6, state: 'open', merged_at: null, head: { ref: 'gone', repo: null } },
+    ]);
+  const branches = await gh().listBranches('r');
+  expect(branches).toEqual([
+    { name: 'main', sha: 's-main', protected: true, lastCommitAt: '2026-11-01T00:00:00Z', prState: 'none' },
+    { name: 'feat/a', sha: 's-a', protected: false, lastCommitAt: '2026-01-01T00:00:00Z', prState: 'merged' },
+    { name: 'feat/b', sha: 's-b', protected: false, lastCommitAt: '2026-02-01T00:00:00Z', prState: 'open' },
+    { name: 'feat/c', sha: 's-c', protected: false, lastCommitAt: '2026-03-01T00:00:00Z', prState: 'none' },
+  ]);
+});
+
+test('listAlerts maps all three sources to findings without the secret value', async () => {
+  nock(API)
+    .get(`${R}/dependabot/alerts`)
+    .query((q) => q.state === 'open')
+    .reply(200, [
+      {
+        number: 1,
+        state: 'open',
+        html_url: 'https://github.com/x/1',
+        dependency: { package: { name: 'lodash', ecosystem: 'npm' }, manifest_path: 'package-lock.json' },
+        security_advisory: { ghsa_id: 'GHSA-1', summary: 'Prototype pollution', severity: 'moderate' },
+      },
+    ]);
+  nock(API)
+    .get(`${R}/code-scanning/alerts`)
+    .query((q) => q.state === 'open')
+    .reply(200, [
+      {
+        number: 2,
+        state: 'open',
+        html_url: 'https://github.com/x/2',
+        rule: { id: 'js/xss', description: 'XSS', severity: 'error', security_severity_level: null },
+        most_recent_instance: { location: { path: 'src/a.ts', start_line: 12 } },
+      },
+      {
+        number: 3,
+        state: 'open',
+        html_url: 'https://github.com/x/3',
+        rule: { id: 'js/sqli', description: 'SQLi', severity: 'warning', security_severity_level: 'critical' },
+        most_recent_instance: { location: { path: 'src/b.ts', start_line: 3 } },
+      },
+      {
+        number: 4,
+        state: 'open',
+        html_url: 'https://github.com/x/4',
+        rule: { id: 'js/note', description: 'Note', severity: 'note' },
+        most_recent_instance: { location: { path: 'src/c.ts', start_line: 1 } },
+      },
+    ]);
+  nock(API)
+    .get(`${R}/secret-scanning/alerts`)
+    .query((q) => q.state === 'open')
+    .reply(200, [
+      {
+        number: 5,
+        state: 'open',
+        html_url: 'https://github.com/x/5',
+        secret_type: 'github_personal_access_token',
+        secret_type_display_name: 'GitHub Personal Access Token',
+        secret: 'ghp_SUPERSECRETVALUE',
+      },
+    ]);
+  const { findings, disabled } = await gh().listAlerts('r');
+  expect(disabled).toEqual({ dependabot: false, codeScanning: false, secretScanning: false });
+  expect(JSON.stringify(findings)).not.toContain('SUPERSECRET');
+  const by = Object.fromEntries(findings.map((f) => [f.rule, f]));
+  expect(by['GHSA-1']).toMatchObject({ repo: 'r', source: 'dependabot-alert', severity: 'medium', url: 'https://github.com/x/1' });
+  expect(by['GHSA-1']?.id).toBe(findingId('r', 'dependabot-alert', 'GHSA-1', by['GHSA-1']?.location));
+  expect(by['js/xss']).toMatchObject({ source: 'code-scanning', severity: 'high', location: 'src/a.ts:12' });
+  expect(by['js/xss']?.id).toBe(findingId('r', 'code-scanning', 'js/xss', 'src/a.ts:12'));
+  expect(by['js/sqli']?.severity).toBe('critical');
+  expect(by['js/note']?.severity).toBe('low');
+  const s = by['github_personal_access_token'];
+  expect(s).toMatchObject({ source: 'secret-scanning', severity: 'high', url: 'https://github.com/x/5' });
+  expect(s?.title).toContain('GitHub Personal Access Token');
+  expect(s?.id).toBe(findingId('r', 'secret-scanning', 'github_personal_access_token', s?.location));
+});
+
+test('listAlerts 403/404 on an endpoint marks it disabled and does not throw', async () => {
+  nock(API).get(`${R}/dependabot/alerts`).query(true).reply(403, { message: 'Dependabot alerts are disabled' });
+  nock(API).get(`${R}/code-scanning/alerts`).query(true).reply(404, { message: 'no analysis found' });
+  nock(API).get(`${R}/secret-scanning/alerts`).query(true).reply(404, { message: 'Not Found' });
+  const res = await gh().listAlerts('r');
+  expect(res).toEqual({ findings: [], disabled: { dependabot: true, codeScanning: true, secretScanning: true } });
+});
+
+test('a 403 with retry-after is retried once', async () => {
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(403, { message: 'secondary rate limit' }, { 'retry-after': '1' });
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(200, []);
+  await expect(gh().listWorkflowFiles('r')).resolves.toEqual([]);
+});
+
+test('a second retry-after 403 throws RateLimitedError', async () => {
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).times(2).reply(403, { message: 'secondary rate limit' }, { 'retry-after': '1' });
+  await expect(gh().listWorkflowFiles('r')).rejects.toBeInstanceOf(RateLimitedError);
+});
+
+test('a 403 with x-ratelimit-remaining 0 throws RateLimitedError', async () => {
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(403, { message: 'API rate limit exceeded' }, { 'x-ratelimit-remaining': '0' });
+  await expect(gh().listWorkflowFiles('r')).rejects.toBeInstanceOf(RateLimitedError);
+});
+
+test('a 429 with retry-after is retried once', async () => {
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(429, { message: 'slow down' }, { 'retry-after': '1' });
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(200, []);
+  await expect(gh().listWorkflowFiles('r')).resolves.toEqual([]);
+});
+
+test('rateRemaining starts at Infinity and reflects the last x-ratelimit-remaining', async () => {
+  const g = gh();
+  expect(g.rateRemaining()).toBe(Infinity);
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(200, [], { 'x-ratelimit-remaining': '4321' });
+  await g.listWorkflowFiles('r');
+  expect(g.rateRemaining()).toBe(4321);
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(404, { message: 'Not Found' }, { 'x-ratelimit-remaining': '4320' });
+  await g.listWorkflowFiles('r');
+  expect(g.rateRemaining()).toBe(4320);
+});
+
+test('listWorkflowFiles returns decoded yaml files; 404 => []', async () => {
+  nock(API)
+    .get(`${R}/contents/.github%2Fworkflows`)
+    .reply(200, [
+      { type: 'file', name: 'ci.yml', path: '.github/workflows/ci.yml' },
+      { type: 'file', name: 'README.md', path: '.github/workflows/README.md' },
+      { type: 'file', name: 'rel.yaml', path: '.github/workflows/rel.yaml' },
+    ]);
+  nock(API)
+    .get(`${R}/contents/.github%2Fworkflows%2Fci.yml`)
+    .reply(200, { type: 'file', encoding: 'base64', content: Buffer.from('name: ci\n').toString('base64') });
+  nock(API)
+    .get(`${R}/contents/.github%2Fworkflows%2Frel.yaml`)
+    .reply(200, { type: 'file', encoding: 'base64', content: Buffer.from('name: rel\n').toString('base64') });
+  expect(await gh().listWorkflowFiles('r')).toEqual([
+    { path: '.github/workflows/ci.yml', content: 'name: ci\n' },
+    { path: '.github/workflows/rel.yaml', content: 'name: rel\n' },
+  ]);
+});
+
+test('hygiene: everything present', async () => {
+  nock(API)
+    .get(R)
+    .reply(200, { size: 10, security_and_analysis: { secret_scanning: { status: 'enabled' } } });
+  nock(API).get(`${R}/branches/main/protection`).reply(200, {});
+  nock(API).get(`${R}/contents/.github%2Fdependabot.yml`).reply(200, { type: 'file' });
+  nock(API).get(`${R}/contents/SECURITY.md`).reply(200, { type: 'file' });
+  expect(await gh().hygiene('r', 'main')).toEqual({
+    hasBranchProtection: true,
+    hasDependabotConfig: true,
+    secretScanningEnabled: true,
+    hasSecurityMd: true,
+    isEmpty: false,
+  });
+});
+
+test('hygiene: empty repo with nothing configured', async () => {
+  nock(API)
+    .get(R)
+    .reply(200, { size: 0, security_and_analysis: { secret_scanning: { status: 'disabled' } } });
+  nock(API).get(`${R}/branches/main/protection`).reply(404, { message: 'Branch not found' });
+  nock(API).get(`${R}/contents/.github%2Fdependabot.yml`).reply(404, { message: 'This repository is empty.' });
+  nock(API).get(`${R}/contents/.github%2Fdependabot.yaml`).reply(404, { message: 'This repository is empty.' });
+  nock(API).get(`${R}/contents/SECURITY.md`).reply(404, { message: 'Not Found' });
+  nock(API).get(`${R}/contents/.github%2FSECURITY.md`).reply(404, { message: 'Not Found' });
+  nock(API).get(`${R}/contents/docs%2FSECURITY.md`).reply(404, { message: 'Not Found' });
+  expect(await gh().hygiene('r', 'main')).toEqual({
+    hasBranchProtection: false,
+    hasDependabotConfig: false,
+    secretScanningEnabled: false,
+    hasSecurityMd: false,
+    isEmpty: true,
+  });
+});
+
+test('hygiene: 403 protection => false, .yaml and docs/SECURITY.md found, secret scanning unknown', async () => {
+  nock(API).get(R).reply(200, { size: 3 });
+  nock(API).get(`${R}/branches/dev%2Fx/protection`).reply(403, { message: 'Upgrade to GitHub Pro' });
+  nock(API).get(`${R}/contents/.github%2Fdependabot.yml`).reply(404, { message: 'Not Found' });
+  nock(API).get(`${R}/contents/.github%2Fdependabot.yaml`).reply(200, { type: 'file' });
+  nock(API).get(`${R}/contents/SECURITY.md`).reply(404, { message: 'Not Found' });
+  nock(API).get(`${R}/contents/.github%2FSECURITY.md`).reply(404, { message: 'Not Found' });
+  nock(API).get(`${R}/contents/docs%2FSECURITY.md`).reply(200, { type: 'file' });
+  expect(await gh().hygiene('r', 'dev/x')).toEqual({
+    hasBranchProtection: false,
+    hasDependabotConfig: true,
+    secretScanningEnabled: null,
+    hasSecurityMd: true,
+    isEmpty: false,
+  });
+});
+
+test('failedJobLogs follows the log redirect and keeps the last maxLines per failed job', async () => {
+  nock(API).get(`${R}/pulls/9`).reply(200, pull(9, 'dependabot[bot]'));
+  nock(API)
+    .get(`${R}/actions/runs`)
+    .query((q) => q.head_sha === 'sha9')
+    .reply(200, {
+      total_count: 2,
+      workflow_runs: [
+        { id: 100, conclusion: 'failure' },
+        { id: 101, conclusion: 'success' },
+      ],
+    });
+  nock(API)
+    .get(`${R}/actions/runs/100/jobs`)
+    .query(true)
+    .reply(200, {
+      total_count: 3,
+      jobs: [
+        { id: 1, name: 'build', conclusion: 'failure' },
+        { id: 2, name: 'lint', conclusion: 'success' },
+        { id: 3, name: 'test', conclusion: 'failure' },
+      ],
+    });
+  nock(API).get(`${R}/actions/jobs/1/logs`).reply(302, '', { location: 'https://logs.example.test/1.txt' });
+  nock(API).get(`${R}/actions/jobs/3/logs`).reply(302, '', { location: 'https://logs.example.test/3.txt' });
+  nock('https://logs.example.test').get('/1.txt').reply(200, 'a1\na2\na3\na4\n', { 'content-type': 'text/plain' });
+  nock('https://logs.example.test').get('/3.txt').reply(200, 'b1\nb2', { 'content-type': 'text/plain' });
+  const logs = await gh().failedJobLogs('r', 9, 2);
+  expect(logs).toBe('### build\na3\na4\n\n### test\nb1\nb2');
+});
+
+test('mergePr squash-merges', async () => {
+  const scope = nock(API)
+    .put(`${R}/pulls/3/merge`, (b) => b.merge_method === 'squash')
+    .reply(200, { merged: true });
+  await gh().mergePr('r', 3, 'squash');
+  expect(scope.isDone()).toBe(true);
+});
+
+test('comment and closeApprovalComment post issue comments', async () => {
+  nock(API)
+    .post(`${R}/issues/3/comments`, (b) => b.body === 'hello')
+    .reply(201, {});
+  nock(API)
+    .post(`${R}/issues/3/comments`, (b) => typeof b.body === 'string' && b.body.includes('not now'))
+    .reply(201, {});
+  const g = gh();
+  await g.comment('r', 3, 'hello');
+  await g.closeApprovalComment('r', 3, 'not now');
+});
+
+test('deleteBranch URL-encodes the ref', async () => {
+  const scope = nock(API).delete(`${R}/git/refs/heads/feature/a%20b`).reply(204);
+  await gh().deleteBranch('r', 'feature/a b');
+  expect(scope.isDone()).toBe(true);
+});

@@ -1,0 +1,442 @@
+import type { BranchInfo, BranchPrState, ChecksState, Finding, HygieneInput, PrSnapshot, Severity } from '@ghm/core';
+import { findingId } from '@ghm/core';
+import { Octokit } from '@octokit/rest';
+
+export interface RepoSummary {
+  name: string;
+  defaultBranch: string;
+  archived: boolean;
+  fork: boolean;
+  empty: boolean;
+}
+
+export type PrDetails = PrSnapshot & { state: 'open' | 'closed'; merged: boolean; headRef: string };
+
+export interface AlertsResult {
+  findings: Finding[];
+  disabled: { dependabot: boolean; codeScanning: boolean; secretScanning: boolean };
+}
+
+export interface GitHub {
+  // reads
+  listRepos(owner: string): Promise<RepoSummary[]>;
+  listDependabotPrs(repo: string): Promise<PrSnapshot[]>;
+  getPr(repo: string, pr: number): Promise<PrDetails>;
+  failedJobLogs(repo: string, pr: number, maxLines: number): Promise<string>;
+  listBranches(repo: string): Promise<BranchInfo[]>;
+  listAlerts(repo: string): Promise<AlertsResult>;
+  hygiene(repo: string, defaultBranch: string): Promise<HygieneInput>;
+  /** Files in `.github/workflows` ending in .yml/.yaml. A missing directory yields []. */
+  listWorkflowFiles(repo: string): Promise<{ path: string; content: string }[]>;
+  /** Last seen `x-ratelimit-remaining`; Infinity until a response has been seen. */
+  rateRemaining(): number;
+  // writes
+  mergePr(repo: string, pr: number, method: 'squash'): Promise<void>;
+  comment(repo: string, pr: number, body: string): Promise<void>;
+  closeApprovalComment(repo: string, pr: number, reason: string): Promise<void>;
+  deleteBranch(repo: string, name: string): Promise<void>;
+}
+
+/** Thrown when GitHub refuses a request because of a primary or secondary rate limit. */
+export class RateLimitedError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+    this.name = 'RateLimitedError';
+  }
+}
+
+export interface CreateGitHubOptions {
+  /** API base URL (default https://api.github.com). */
+  baseUrl?: string;
+  /** Sleep used before the single retry-after retry (injectable for tests). */
+  sleep?: (ms: number) => Promise<void>;
+  /** A retry-after longer than this (seconds) is not waited for; RateLimitedError is thrown instead. Default 60. */
+  maxRetryAfterSeconds?: number;
+}
+
+const DEPENDABOT = 'dependabot[bot]';
+const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure']);
+
+type Headers = Record<string, string | number | undefined>;
+
+function statusOf(e: unknown): number | undefined {
+  if (typeof e === 'object' && e !== null && 'status' in e && typeof e.status === 'number') return e.status;
+  return undefined;
+}
+
+function headersOf(e: unknown): Headers | undefined {
+  if (typeof e === 'object' && e !== null && 'response' in e) {
+    const r = (e as { response?: { headers?: Headers } }).response;
+    return r?.headers;
+  }
+  return undefined;
+}
+
+/** Runs `fn`; resolves `fallback` when it fails with one of `statuses`, rethrows otherwise. */
+async function orOn<T>(statuses: number[], fallback: T, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof RateLimitedError) throw e;
+    const s = statusOf(e);
+    if (s !== undefined && statuses.includes(s)) return fallback;
+    throw e;
+  }
+}
+
+function lastLines(text: string, maxLines: number): string {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+  return lines.slice(Math.max(0, lines.length - maxLines)).join('\n');
+}
+
+function dependabotSeverity(s: string | undefined | null): Severity {
+  switch (s) {
+    case 'critical':
+      return 'critical';
+    case 'high':
+      return 'high';
+    case 'moderate':
+    case 'medium':
+      return 'medium';
+    default:
+      return 'low';
+  }
+}
+
+function codeScanningSeverity(securityLevel: string | undefined | null, ruleSeverity: string | undefined | null): Severity {
+  switch (securityLevel) {
+    case 'critical':
+    case 'high':
+    case 'medium':
+    case 'low':
+      return securityLevel;
+  }
+  switch (ruleSeverity) {
+    case 'error':
+      return 'high';
+    case 'warning':
+      return 'medium';
+    default:
+      return 'low';
+  }
+}
+
+const PR_STATE_RANK: Record<BranchPrState, number> = { none: 0, closed: 1, merged: 2, open: 3 };
+
+export function createGitHub(token: string, owner: string, opts: CreateGitHubOptions = {}): GitHub {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const maxRetryAfter = opts.maxRetryAfterSeconds ?? 60;
+  const octokit = new Octokit({
+    auth: token,
+    baseUrl: opts.baseUrl,
+    userAgent: 'gh-maintainer',
+    // Expected 403/404s (disabled alerts, missing files) are handled by the caller; failures surface as thrown errors.
+    log: { debug: () => {}, info: () => {}, warn: console.warn, error: () => {} },
+  });
+  let remaining = Infinity;
+
+  const track = (headers: Headers | undefined): void => {
+    const v = headers?.['x-ratelimit-remaining'];
+    if (v === undefined) return;
+    const n = Number(v);
+    if (Number.isFinite(n)) remaining = n;
+  };
+
+  // Rate tracking plus a single retry on retry-after for 403/429.
+  octokit.hook.wrap('request', async (request, options) => {
+    let retried = false;
+    for (;;) {
+      try {
+        const res = await request(options);
+        track(res.headers as Headers);
+        return res;
+      } catch (e) {
+        const status = statusOf(e);
+        const headers = headersOf(e);
+        track(headers);
+        if (status === 403 || status === 429) {
+          const ra = headers?.['retry-after'];
+          const retryAfter = ra === undefined ? undefined : Number(ra);
+          const rl = headers?.['x-ratelimit-remaining'];
+          if (retryAfter !== undefined && Number.isFinite(retryAfter)) {
+            if (!retried && retryAfter <= maxRetryAfter) {
+              retried = true;
+              await sleep(retryAfter * 1000);
+              continue;
+            }
+            throw new RateLimitedError(`GitHub rate limit (retry-after ${retryAfter}s) on ${options.method} ${options.url}`, retryAfter);
+          }
+          if (rl !== undefined && Number(rl) === 0) {
+            throw new RateLimitedError(`GitHub rate limit exhausted on ${options.method} ${options.url}`);
+          }
+          if (status === 429) throw new RateLimitedError(`GitHub returned 429 on ${options.method} ${options.url}`);
+        }
+        throw e;
+      }
+    }
+  });
+
+  const r = (repo: string) => ({ owner, repo });
+
+  async function checksFor(repo: string, sha: string): Promise<ChecksState> {
+    const runs = await octokit.paginate(octokit.rest.checks.listForRef, { ...r(repo), ref: sha, per_page: 100 });
+    const { data: combined } = await octokit.rest.repos.getCombinedStatusForRef({ ...r(repo), ref: sha, per_page: 100 });
+    const statusFailed = combined.state === 'failure' || combined.state === 'error';
+    const hasStatuses = combined.statuses.length > 0;
+    if (statusFailed || runs.some((x) => x.status === 'completed' && FAILED_CONCLUSIONS.has(x.conclusion ?? ''))) {
+      return 'failure';
+    }
+    if (runs.some((x) => x.status !== 'completed')) return 'pending';
+    if (hasStatuses && combined.state === 'pending') return 'pending';
+    if (runs.length === 0 && !hasStatuses) return 'pending';
+    return 'success';
+  }
+
+  async function prDetails(repo: string, pr: number): Promise<PrDetails> {
+    const { data: p } = await octokit.rest.pulls.get({ ...r(repo), pull_number: pr });
+    return {
+      number: p.number,
+      title: p.title,
+      body: p.body ?? '',
+      checks: await checksFor(repo, p.head.sha),
+      mergeable: p.mergeable ?? null,
+      conflict: p.mergeable_state === 'dirty',
+      state: p.state === 'closed' ? 'closed' : 'open',
+      merged: p.merged === true,
+      headRef: p.head.ref,
+    };
+  }
+
+  async function exists(repo: string, path: string): Promise<boolean> {
+    return orOn([404], false, async () => {
+      await octokit.rest.repos.getContent({ ...r(repo), path });
+      return true;
+    });
+  }
+
+  async function anyExists(repo: string, paths: string[]): Promise<boolean> {
+    for (const p of paths) if (await exists(repo, p)) return true;
+    return false;
+  }
+
+  return {
+    async listRepos(o) {
+      const { data: user } = await octokit.rest.users.getByUsername({ username: o });
+      type Raw = { name: string; default_branch?: string; archived?: boolean; fork: boolean; size?: number; owner: { login: string } };
+      let raw: Raw[];
+      if (user.type === 'Organization') {
+        raw = await octokit.paginate(octokit.rest.repos.listForOrg, { org: o, type: 'all', per_page: 100 });
+      } else {
+        // /user/repos includes private repos; keep only those owned by `o`.
+        const all: Raw[] = await octokit.paginate(octokit.rest.repos.listForAuthenticatedUser, {
+          affiliation: 'owner',
+          visibility: 'all',
+          per_page: 100,
+        });
+        raw = all.filter((x) => x.owner.login.toLowerCase() === o.toLowerCase());
+      }
+      return raw.map((x) => ({
+        name: x.name,
+        defaultBranch: x.default_branch ?? 'main',
+        archived: x.archived === true,
+        fork: x.fork,
+        empty: x.size === 0,
+      }));
+    },
+
+    async listDependabotPrs(repo) {
+      const open = await octokit.paginate(octokit.rest.pulls.list, { ...r(repo), state: 'open', per_page: 100 });
+      const out: PrSnapshot[] = [];
+      for (const p of open) {
+        if (p.user?.login !== DEPENDABOT) continue;
+        const d = await prDetails(repo, p.number);
+        out.push({ number: d.number, title: d.title, body: d.body, checks: d.checks, mergeable: d.mergeable, conflict: d.conflict });
+      }
+      return out;
+    },
+
+    async getPr(repo, pr) {
+      return prDetails(repo, pr);
+    },
+
+    async failedJobLogs(repo, pr, maxLines) {
+      const { data: p } = await octokit.rest.pulls.get({ ...r(repo), pull_number: pr });
+      const runs = await octokit.paginate(octokit.rest.actions.listWorkflowRunsForRepo, {
+        ...r(repo),
+        head_sha: p.head.sha,
+        per_page: 100,
+      });
+      const parts: string[] = [];
+      for (const run of runs) {
+        if (!FAILED_CONCLUSIONS.has(run.conclusion ?? '')) continue;
+        const jobs = await octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
+          ...r(repo),
+          run_id: run.id,
+          filter: 'latest',
+          per_page: 100,
+        });
+        for (const job of jobs) {
+          if (!FAILED_CONCLUSIONS.has(job.conclusion ?? '')) continue;
+          // The endpoint answers 302 to a short-lived log URL; fetch follows it and the body is plain text.
+          const res = await octokit.rest.actions.downloadJobLogsForWorkflowRun({ ...r(repo), job_id: job.id });
+          const raw: unknown = res.data;
+          const text = typeof raw === 'string' ? raw : raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : String(raw ?? '');
+          parts.push(`### ${job.name}\n${lastLines(text, maxLines)}`);
+        }
+      }
+      return parts.join('\n\n');
+    },
+
+    async listBranches(repo) {
+      const branches = await octokit.paginate(octokit.rest.repos.listBranches, { ...r(repo), per_page: 100 });
+      const pulls = await octokit.paginate(octokit.rest.pulls.list, { ...r(repo), state: 'all', per_page: 100 });
+      const fullName = `${owner}/${repo}`.toLowerCase();
+      const prState = new Map<string, BranchPrState>();
+      for (const p of pulls) {
+        if (p.head.repo?.full_name?.toLowerCase() !== fullName) continue;
+        const s: BranchPrState = p.state === 'open' ? 'open' : p.merged_at ? 'merged' : 'closed';
+        const cur = prState.get(p.head.ref) ?? 'none';
+        if (PR_STATE_RANK[s] > PR_STATE_RANK[cur]) prState.set(p.head.ref, s);
+      }
+      const out: BranchInfo[] = [];
+      for (const b of branches) {
+        const { data: c } = await octokit.rest.repos.getCommit({ ...r(repo), ref: b.commit.sha });
+        out.push({
+          name: b.name,
+          sha: b.commit.sha,
+          protected: b.protected === true,
+          lastCommitAt: c.commit.committer?.date ?? c.commit.author?.date ?? new Date(0).toISOString(),
+          prState: prState.get(b.name) ?? 'none',
+        });
+      }
+      return out;
+    },
+
+    async listAlerts(repo) {
+      const disabled = { dependabot: false, codeScanning: false, secretScanning: false };
+      const findings: Finding[] = [];
+
+      const dep = await orOn([403, 404], null, () =>
+        octokit.paginate(octokit.rest.dependabot.listAlertsForRepo, { ...r(repo), state: 'open', per_page: 100 }),
+      );
+      if (dep === null) disabled.dependabot = true;
+      for (const a of dep ?? []) {
+        const pkg = a.dependency?.package?.name ?? 'unknown';
+        const rule = a.security_advisory?.ghsa_id ?? `alert-${a.number}`;
+        const location = `${a.dependency?.manifest_path ?? ''}#${pkg}`;
+        findings.push({
+          id: findingId(repo, 'dependabot-alert', rule, location),
+          repo,
+          source: 'dependabot-alert',
+          rule,
+          severity: dependabotSeverity(a.security_advisory?.severity ?? a.security_vulnerability?.severity),
+          title: `${pkg}: ${a.security_advisory?.summary ?? rule}`,
+          location,
+          url: a.html_url,
+        });
+      }
+
+      const cs = await orOn([403, 404], null, () =>
+        octokit.paginate(octokit.rest.codeScanning.listAlertsForRepo, { ...r(repo), state: 'open', per_page: 100 }),
+      );
+      if (cs === null) disabled.codeScanning = true;
+      for (const a of cs ?? []) {
+        const rule = a.rule.id ?? a.rule.name ?? `alert-${a.number}`;
+        const loc = a.most_recent_instance?.location;
+        const location = loc?.path ? `${loc.path}${loc.start_line ? `:${loc.start_line}` : ''}` : `#${a.number}`;
+        findings.push({
+          id: findingId(repo, 'code-scanning', rule, location),
+          repo,
+          source: 'code-scanning',
+          rule,
+          severity: codeScanningSeverity(a.rule.security_severity_level, a.rule.severity),
+          title: a.rule.description ?? rule,
+          location,
+          url: a.html_url,
+        });
+      }
+
+      const ss = await orOn([403, 404], null, () =>
+        octokit.paginate(octokit.rest.secretScanning.listAlertsForRepo, { ...r(repo), state: 'open', per_page: 100 }),
+      );
+      if (ss === null) disabled.secretScanning = true;
+      for (const a of ss ?? []) {
+        // Never copy `a.secret` (the secret value) into a finding.
+        const rule = a.secret_type ?? 'secret';
+        const location = `#${a.number}`;
+        findings.push({
+          id: findingId(repo, 'secret-scanning', rule, location),
+          repo,
+          source: 'secret-scanning',
+          rule,
+          severity: 'high',
+          title: `Secret detected: ${a.secret_type_display_name ?? rule} (alert #${a.number})`,
+          location,
+          url: a.html_url,
+        });
+      }
+
+      return { findings, disabled };
+    },
+
+    async hygiene(repo, defaultBranch) {
+      const { data: info } = await octokit.rest.repos.get(r(repo));
+      const hasBranchProtection = await orOn([403, 404], false, async () => {
+        await octokit.rest.repos.getBranchProtection({ ...r(repo), branch: defaultBranch });
+        return true;
+      });
+      const hasDependabotConfig = await anyExists(repo, ['.github/dependabot.yml', '.github/dependabot.yaml']);
+      const hasSecurityMd = await anyExists(repo, ['SECURITY.md', '.github/SECURITY.md', 'docs/SECURITY.md']);
+      const ssStatus = info.security_and_analysis?.secret_scanning?.status;
+      return {
+        hasBranchProtection,
+        hasDependabotConfig,
+        secretScanningEnabled: ssStatus === 'enabled' ? true : ssStatus === 'disabled' ? false : null,
+        hasSecurityMd,
+        isEmpty: info.size === 0,
+      };
+    },
+
+    async listWorkflowFiles(repo) {
+      const dir = await orOn([404], null, async () => (await octokit.rest.repos.getContent({ ...r(repo), path: '.github/workflows' })).data);
+      if (!Array.isArray(dir)) return [];
+      const out: { path: string; content: string }[] = [];
+      for (const f of dir) {
+        if (f.type !== 'file' || !/\.ya?ml$/.test(f.name)) continue;
+        const { data } = await octokit.rest.repos.getContent({ ...r(repo), path: f.path });
+        if (Array.isArray(data) || data.type !== 'file' || !('content' in data)) continue;
+        out.push({ path: f.path, content: Buffer.from(data.content, 'base64').toString('utf8') });
+      }
+      return out;
+    },
+
+    rateRemaining() {
+      return remaining;
+    },
+
+    async mergePr(repo, pr, method) {
+      await octokit.rest.pulls.merge({ ...r(repo), pull_number: pr, merge_method: method });
+    },
+
+    async comment(repo, pr, body) {
+      await octokit.rest.issues.createComment({ ...r(repo), issue_number: pr, body });
+    },
+
+    async closeApprovalComment(repo, pr, reason) {
+      await octokit.rest.issues.createComment({
+        ...r(repo),
+        issue_number: pr,
+        body: `gh-maintainer: approval closed without merging. Reason: ${reason}`,
+      });
+    },
+
+    async deleteBranch(repo, name) {
+      // Encode each path segment so spaces and other reserved characters survive, but keep `/` separators.
+      const ref = name.split('/').map(encodeURIComponent).join('/');
+      await octokit.request(`DELETE /repos/{owner}/{repo}/git/refs/heads/${ref}`, r(repo));
+    },
+  };
+}

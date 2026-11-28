@@ -32,7 +32,7 @@ Contents: [1 Prerequisites](#1-prerequisites) · [2 Secrets](#2-secrets) ·
    kubectl -n cert-manager get pods
    ```
 
-3. **NetworkPolicy enforcement.** `deploy/networkpolicy.yaml` only works if the CNI enforces it. Calico, the microk8s default, does. Flannel silently ignores NetworkPolicy.
+3. **NetworkPolicy enforcement.** `deploy/base/networkpolicy.yaml` only works if the CNI enforces it. Calico, the microk8s default, does. Flannel silently ignores NetworkPolicy.
 
    ```sh
    kubectl -n kube-system get pods -l k8s-app=calico-node   # must list Running pods
@@ -90,7 +90,7 @@ openssl rand -hex 32
 The namespace must exist first:
 
 ```sh
-kubectl apply -f deploy/namespace.yaml
+kubectl apply -f deploy/base/namespace.yaml
 
 # 1. App secret: copy the template, fill in the three values, apply.
 cp deploy/secret.example.yaml deploy/secret.yaml
@@ -152,6 +152,47 @@ Open the widget at **https://gh-maintainer.lan/** and log in with the htpasswd u
 
 Only these UI paths are routed by the ingress: `/`, `/state`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` and `/healthz` are not reachable from outside.
 
+### Deploy from GHCR
+
+Instead of building locally, you can use the images that `.github/workflows/release.yml` pushes to `ghcr.io/pierrejochem/gh-maintainer-agent` and `ghcr.io/pierrejochem/gh-maintainer-status-server` (linux/amd64; tags `main`, `sha-<short>`, `<version>`, `<major>.<minor>`). The overlay `deploy/overlays/ghcr` reuses `deploy/base` with those images and `imagePullPolicy: IfNotPresent`. The local `deploy/` root above is unaffected.
+
+```sh
+# Follow main (tag `main`):
+kubectl apply -k deploy/overlays/ghcr
+
+# Or a release: every vX.Y.Z GitHub release carries the rendered manifests.
+gh release download v1.2.3 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.2.3.yaml'
+kubectl apply -f gh-maintainer-1.2.3.yaml
+```
+
+To pin another tag in the overlay, use `kustomize edit set image` if kustomize is installed, otherwise sed the tag:
+
+```sh
+(cd deploy/overlays/ghcr && kustomize edit set image \
+  gh-maintainer/agent=ghcr.io/pierrejochem/gh-maintainer-agent:1.2.3 \
+  gh-maintainer/status-server=ghcr.io/pierrejochem/gh-maintainer-status-server:1.2.3)
+# or
+sed -i 's/^    newTag: .*/    newTag: "1.2.3"/' deploy/overlays/ghcr/kustomization.yaml
+kubectl kustomize deploy/overlays/ghcr | grep image:   # check, then apply -k
+```
+
+With `main` and `IfNotPresent`, a node keeps the image it already has. Pin a version or `sha-<short>` tag to roll forward.
+
+**Registry access.** GHCR packages start private, and the kubelet pulls anonymously. Either:
+
+- **Make both packages public (simplest):** GitHub → your profile → Packages → `gh-maintainer-agent` → Package settings → Danger Zone → Change visibility → Public. Repeat for `gh-maintainer-status-server`.
+- **Or give the cluster a pull secret:** create a classic PAT with only `read:packages`, then:
+
+  ```sh
+  read -rs GHCR_PAT    # paste the token; it stays out of shell history
+  kubectl -n gh-maintainer create secret docker-registry ghcr-pull \
+    --docker-server=ghcr.io --docker-username=pierrejochem --docker-password="$GHCR_PAT"
+  unset GHCR_PAT
+  # Both workloads run as the namespace's default ServiceAccount:
+  kubectl -n gh-maintainer patch serviceaccount default \
+    -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
+  ```
+
 ## 4. First-run checks
 
 1. **The agent can read `/secrets`.** If any secret file is missing, empty or unreadable, the job log shows `gh-maintainer: startup failed: <reason>` and the pod exits 1 (`Error`). Check the job log. Then check the secret keys (§2) and that the pod runs as uid 10001 with `fsGroup: 10001`. A `401` from GitHub also exits 1, so check the PAT.
@@ -204,7 +245,7 @@ Findings, approvals (`approval.requested`) and `pr.fix_failed` are real in dry r
 
 Run it for a week. Each day, review the feed:
 
-- Would any `would_delete_branch` hit a branch you want to keep? Add it to `branches.keep` in `deploy/configmap.yaml`. `main`, `master`, `develop` and `release/*` are always kept, and so are the default branch and protected branches.
+- Would any `would_delete_branch` hit a branch you want to keep? Add it to `branches.keep` in `deploy/base/configmap.yaml`. `main`, `master`, `develop` and `release/*` are always kept, and so are the default branch and protected branches.
 - Are the `would_merge` targets really safe patch/minor bumps?
 - Are the fix summaries sensible?
 
@@ -215,7 +256,7 @@ Use `repos.include` / `repos.exclude` (repo names, not `owner/name`) to narrow t
 **Flip to live:**
 
 ```sh
-$EDITOR deploy/configmap.yaml        # dryRun: true  ->  dryRun: false
+$EDITOR deploy/base/configmap.yaml        # dryRun: true  ->  dryRun: false
 kubectl apply -k deploy
 kubectl -n gh-maintainer get configmap gh-maintainer-config -o jsonpath='{.data.config\.yaml}' | grep dryRun
 ```
@@ -283,7 +324,7 @@ It seeds:
 - `merged-feature`: a merged PR; the branch is kept.
 - `dependabot/npm_and_yarn/lodash-4.17.21`: PR **Bump lodash from 4.17.20 to 4.17.21**, with failing CI.
 
-Point the agent at the sandbox only, with dry run on. In `deploy/configmap.yaml`:
+Point the agent at the sandbox only, with dry run on. In `deploy/base/configmap.yaml`:
 
 ```yaml
 dryRun: true

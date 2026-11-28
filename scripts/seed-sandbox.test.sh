@@ -4,7 +4,7 @@
 # Usage: bash scripts/seed-sandbox.test.sh
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib/seed-checks.sh
+# shellcheck source=scripts/lib/seed-checks.sh
 source "$here/lib/seed-checks.sh"
 
 fails=0

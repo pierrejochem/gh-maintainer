@@ -35,7 +35,7 @@
 #   OWNER   env, defaults to pierrejochem
 set -euo pipefail
 
-# shellcheck source=lib/seed-checks.sh
+# shellcheck source=scripts/lib/seed-checks.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/seed-checks.sh"
 
 usage() { echo "usage: $0 [--yes]" >&2; exit 2; }

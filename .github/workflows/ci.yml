@@ -1,0 +1,232 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # release.yml calls this workflow first, so nothing is published unless CI passes.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # When called from release.yml, github.workflow is the caller's name, so the
+  # "ci-" prefix keeps this group distinct from the caller's own group.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+jobs:
+  node:
+    name: Node (lint, typecheck, test, widget build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # setup-node's pnpm cache needs `pnpm` on PATH, so install Node first,
+      # enable corepack (pnpm version from package.json#packageManager), then
+      # run setup-node again (tool-cache hit) to restore and save the store.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: corepack enable && pnpm --version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # Builds better-sqlite3's native addon (prebuilt binary or node-gyp with
+      # the runner's python3/make/g++).
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm -F @ghm/widget-web build
+
+  rust:
+    name: Rust (tray-core test, clippy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      MANIFEST: packages/widget-desktop/tray-core/Cargo.toml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/widget-desktop/tray-core -> target
+      - run: cargo test --locked --manifest-path "$MANIFEST"
+      - run: cargo clippy --locked --manifest-path "$MANIFEST" --all-targets -- -D warnings
+
+  tauri-check:
+    name: Tauri desktop app (check, clippy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: false
+    env:
+      CARGO_TERM_COLOR: always
+      MANIFEST: packages/widget-desktop/src-tauri/Cargo.toml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GTK/WebKit system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - name: Install stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/widget-desktop/src-tauri -> target
+      - run: cargo check --locked --manifest-path "$MANIFEST" --all-targets
+      - run: cargo clippy --locked --manifest-path "$MANIFEST" --all-targets -- -D warnings
+
+  docker:
+    name: Docker images (build, status-server smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build agent
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/agent.Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: false
+          cache-from: type=gha,scope=agent
+          cache-to: type=gha,scope=agent,mode=max
+
+      - name: Build status-server
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/status-server.Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: false
+          cache-from: type=gha,scope=status-server
+          cache-to: type=gha,scope=status-server,mode=max
+
+      - name: Load status-server for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/status-server.Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ghm-status-server:ci
+          cache-from: type=gha,scope=status-server
+
+      - name: Smoke test status-server
+        run: |
+          set -euo pipefail
+          docker volume create ghm-data
+          # Same shape as the pod: read-only rootfs, tmpfs /tmp, writable /data.
+          # The tokens are throwaway values; nothing here talks to GitHub.
+          docker run -d --name ghm-status --read-only \
+            --tmpfs /tmp \
+            -v ghm-data:/data \
+            -e EVENT_TOKEN=ci-dummy-event-token \
+            -e GITHUB_TOKEN=ci-dummy-github-token \
+            -p 127.0.0.1:8080:8080 \
+            ghm-status-server:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz >/tmp/healthz 2>/dev/null; then break; fi
+            sleep 1
+          done
+          body="$(cat /tmp/healthz 2>/dev/null || true)"
+          echo "GET /healthz -> $body"
+          test "$body" = '{"ok":true}'
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+            -H 'content-type: application/json' --data '{}' \
+            http://127.0.0.1:8080/events)"
+          echo "unauthenticated POST /events -> $code"
+          test "$code" = 401
+
+      - name: Container logs
+        if: always()
+        run: docker logs ghm-status 2>&1 || true
+
+  manifests:
+    name: Kubernetes manifests (kustomize, kubeconform)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      KUBECTL_VERSION: v1.37.3
+      KUBECTL_SHA256: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ensure kubectl
+        run: |
+          set -euo pipefail
+          if ! command -v kubectl >/dev/null; then
+            echo "kubectl not preinstalled; installing pinned $KUBECTL_VERSION"
+            mkdir -p "$RUNNER_TEMP/bin"
+            curl -fsSLo "$RUNNER_TEMP/bin/kubectl" "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+            echo "$KUBECTL_SHA256  $RUNNER_TEMP/bin/kubectl" | sha256sum -c -
+            chmod 0755 "$RUNNER_TEMP/bin/kubectl"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kubeconform"
+          cd "$RUNNER_TEMP/kubeconform"
+          curl -fsSLo kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  kubeconform.tgz" | sha256sum -c -
+          tar -xzf kubeconform.tgz kubeconform
+          echo "$RUNNER_TEMP/kubeconform" >> "$GITHUB_PATH"
+      - name: Render and validate
+        run: |
+          set -euo pipefail
+          kubectl version --client
+          mkdir -p "$RUNNER_TEMP/render"
+          kubectl kustomize deploy > "$RUNNER_TEMP/render/local.yaml"
+          kubectl kustomize deploy/overlays/ghcr > "$RUNNER_TEMP/render/ghcr.yaml"
+          # cert-manager CRDs (ClusterIssuer, Certificate) have no built-in schema.
+          kubeconform -strict -ignore-missing-schemas -summary \
+            "$RUNNER_TEMP/render/local.yaml" "$RUNNER_TEMP/render/ghcr.yaml"
+
+  shell:
+    name: Shell scripts (shellcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck --version
+      - run: shellcheck -x scripts/*.sh scripts/lib/*.sh
+      - run: bash scripts/seed-sandbox.test.sh

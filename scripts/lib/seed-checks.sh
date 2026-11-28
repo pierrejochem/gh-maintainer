@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Helpers for scripts/seed-sandbox.sh, kept separate so scripts/seed-sandbox.test.sh
 # can test them without running the seed script (and without contacting GitHub).
 # Sourced, not executed.

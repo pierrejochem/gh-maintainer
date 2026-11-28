@@ -1,0 +1,181 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { createEmitter, createServerMeta } from '../src/emitter.js';
+
+const URL_ = 'http://status:8080';
+const TOKEN = 'evt-secret';
+const RUN_ID = '2026-11-28T12:00:00.000Z';
+
+type FetchCall = { url: string; init: RequestInit };
+
+function okFetch(calls: FetchCall[]) {
+  return vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init: init ?? {} });
+    return new Response('{}', { status: 200 });
+  }) as unknown as typeof fetch;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('createEmitter', () => {
+  test('batches events into one POST with bearer auth', async () => {
+    const calls: FetchCall[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, okFetch(calls), { sleep: async () => {} });
+    em.emit('run.started', undefined, { dryRun: true });
+    em.emit('repo.started', 'demo', {});
+    em.emit('repo.done', 'demo', { status: 'ok' });
+    await em.flush();
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.url).toBe(`${URL_}/events`);
+    expect(call.init.method).toBe('POST');
+    const headers = new Headers(call.init.headers);
+    expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(headers.get('content-type')).toBe('application/json');
+    const body = JSON.parse(String(call.init.body)) as Record<string, unknown>[];
+    expect(body.map((e) => e.type)).toEqual(['run.started', 'repo.started', 'repo.done']);
+    expect(body[0]).toMatchObject({ runId: RUN_ID, type: 'run.started', data: { dryRun: true } });
+    expect(body[0]).not.toHaveProperty('repo');
+    expect(body[1]).toMatchObject({ runId: RUN_ID, repo: 'demo', data: {} });
+    for (const e of body) expect(Number.isNaN(Date.parse(String(e.ts)))).toBe(false);
+  });
+
+  test('flush with nothing queued sends nothing', async () => {
+    const calls: FetchCall[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, okFetch(calls), { sleep: async () => {} });
+    await em.flush();
+    expect(calls).toHaveLength(0);
+  });
+
+  test('sends queued events on its own after 500ms', async () => {
+    vi.useFakeTimers();
+    const calls: FetchCall[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, okFetch(calls), { sleep: async () => {} });
+    em.emit('run.started', undefined, {});
+    em.emit('repo.started', 'a', {});
+    await vi.advanceTimersByTimeAsync(499);
+    expect(calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(1);
+    expect((JSON.parse(String(calls[0]!.init.body)) as unknown[]).length).toBe(2);
+    await em.flush();
+    expect(calls).toHaveLength(1);
+  });
+
+  test('retries with 1s/2s/4s backoff and succeeds without writing to stdout', async () => {
+    let n = 0;
+    const fetchFn = vi.fn(async () => {
+      n++;
+      if (n <= 2) throw new Error('ECONNREFUSED');
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const sleeps: number[] = [];
+    const lines: string[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, {
+      sleep: async (ms) => void sleeps.push(ms),
+      stdout: (l) => lines.push(l),
+    });
+    em.emit('run.started', undefined, {});
+    await em.flush();
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleeps).toEqual([1000, 2000]);
+    expect(lines).toEqual([]);
+  });
+
+  test('server down 4 times: events go to stdout as JSON lines and flush resolves', async () => {
+    const fetchFn = vi.fn(async () => new Response('down', { status: 503 })) as unknown as typeof fetch;
+    const sleeps: number[] = [];
+    const lines: string[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, {
+      sleep: async (ms) => void sleeps.push(ms),
+      stdout: (l) => lines.push(l),
+    });
+    em.emit('run.started', undefined, { dryRun: false });
+    em.emit('repo.error', 'demo', { message: 'boom' });
+    await expect(em.flush()).resolves.toBeUndefined();
+
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(sleeps).toEqual([1000, 2000, 4000]);
+    expect(lines).toHaveLength(2);
+    const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(parsed[0]).toMatchObject({ runId: RUN_ID, type: 'run.started', data: { dryRun: false } });
+    expect(parsed[1]).toMatchObject({ type: 'repo.error', repo: 'demo', data: { message: 'boom' } });
+    for (const l of lines) expect(l).not.toContain('\n');
+
+    // Dropped after stdout: a later flush does not resend them.
+    await em.flush();
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  test('flush never rejects even when fetch throws synchronously', async () => {
+    const fetchFn = vi.fn(() => {
+      throw new TypeError('bad url');
+    }) as unknown as typeof fetch;
+    const lines: string[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, fetchFn, { sleep: async () => {}, stdout: (l) => lines.push(l) });
+    em.emit('run.finished', undefined, {});
+    await expect(em.flush()).resolves.toBeUndefined();
+    expect(lines).toHaveLength(1);
+  });
+
+  test('keeps event order across batches', async () => {
+    const calls: FetchCall[] = [];
+    const em = createEmitter(URL_, TOKEN, RUN_ID, okFetch(calls), { sleep: async () => {} });
+    em.emit('run.started', undefined, {});
+    const first = em.flush();
+    em.emit('repo.started', 'a', {});
+    await Promise.all([first, em.flush()]);
+    const types = calls.flatMap((c) => (JSON.parse(String(c.init.body)) as { type: string }[]).map((e) => e.type));
+    expect(types).toEqual(['run.started', 'repo.started']);
+  });
+});
+
+describe('createServerMeta', () => {
+  test('lastFixAttempt GETs /fix-attempts/:repo/:pr with bearer and URL-encoded repo', async () => {
+    const calls: FetchCall[] = [];
+    const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return Response.json({ lastAttemptAt: '2026-11-28T10:00:00.000Z' });
+    }) as unknown as typeof fetch;
+    const meta = createServerMeta(URL_, TOKEN, fetchFn);
+    await expect(meta.lastFixAttempt('my repo', 7)).resolves.toBe('2026-11-28T10:00:00.000Z');
+    expect(calls[0]!.url).toBe(`${URL_}/fix-attempts/my%20repo/7`);
+    expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test('lastFixAttempt passes null through', async () => {
+    const fetchFn = vi.fn(async () => Response.json({ lastAttemptAt: null })) as unknown as typeof fetch;
+    await expect(createServerMeta(URL_, TOKEN, fetchFn).lastFixAttempt('demo', 1)).resolves.toBeNull();
+  });
+
+  test('lastLocalScan GETs /scan-meta/:repo', async () => {
+    const calls: FetchCall[] = [];
+    const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return Response.json({ lastLocalScanAt: '2026-11-27T12:00:00.000Z' });
+    }) as unknown as typeof fetch;
+    const meta = createServerMeta(URL_, TOKEN, fetchFn);
+    await expect(meta.lastLocalScan('a/b')).resolves.toBe('2026-11-27T12:00:00.000Z');
+    expect(calls[0]!.url).toBe(`${URL_}/scan-meta/a%2Fb`);
+    expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test.each([
+    ['network error', () => Promise.reject(new Error('ECONNREFUSED'))],
+    ['HTTP 500', () => Promise.resolve(new Response('err', { status: 500 }))],
+    ['invalid JSON', () => Promise.resolve(new Response('not json', { status: 200 }))],
+    ['wrong shape', () => Promise.resolve(Response.json({ lastAttemptAt: 42, lastLocalScanAt: 42 }))],
+  ])('on %s: lastFixAttempt returns now (skip fix), lastLocalScan returns null (scan)', async (_name, impl) => {
+    const fetchFn = vi.fn(impl) as unknown as typeof fetch;
+    const meta = createServerMeta(URL_, TOKEN, fetchFn);
+    const before = Date.now();
+    const fix = await meta.lastFixAttempt('demo', 3);
+    expect(fix).not.toBeNull();
+    const t = Date.parse(fix!);
+    expect(t).toBeGreaterThanOrEqual(before - 1);
+    expect(t).toBeLessThanOrEqual(Date.now() + 1);
+    await expect(meta.lastLocalScan('demo')).resolves.toBeNull();
+  });
+});

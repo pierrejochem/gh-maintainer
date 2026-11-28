@@ -1,0 +1,671 @@
+import { existsSync } from 'node:fs';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, test, vi } from 'vitest';
+import {
+  findingId,
+  loadConfig,
+  type BranchInfo,
+  type Config,
+  type EventType,
+  type Finding,
+  type HygieneInput,
+  type PrSnapshot,
+} from '@ghm/core';
+import { RateLimitedError, type AlertsResult, type GitHub, type PrDetails, type RepoSummary } from '@ghm/github';
+import { runAll, type RunDeps } from '../src/run.js';
+import type { Emitter, ServerMeta } from '../src/emitter.js';
+import type { FixResult } from '../src/fixer/fixer.js';
+
+const NOW = new Date('2026-11-28T12:00:00.000Z');
+const HOUR = 3_600_000;
+const TOKEN = 'ghp_TOPSECRETTOKEN123';
+const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+
+// ---------- fake GitHub ----------
+
+interface RepoFixture {
+  summary: Partial<RepoSummary> & { name: string };
+  prs?: PrSnapshot[];
+  details?: Record<number, Partial<PrDetails>>;
+  logs?: string;
+  branches?: BranchInfo[];
+  alerts?: AlertsResult;
+  hygiene?: Partial<HygieneInput>;
+  workflows?: { path: string; content: string }[];
+  /** Method name → error thrown when called for this repo. */
+  fail?: Partial<Record<keyof GitHub, Error>>;
+}
+
+interface Call {
+  op: string;
+  args: unknown[];
+}
+
+function fakeGitHub(fixtures: RepoFixture[], rate: () => number = () => 5000) {
+  const reads: Call[] = [];
+  const writes: Call[] = [];
+  const byName = new Map(fixtures.map((f) => [f.summary.name, f]));
+  const get = (op: keyof GitHub, repo: string, args: unknown[]): RepoFixture => {
+    reads.push({ op, args });
+    const f = byName.get(repo);
+    if (!f) throw new Error(`unknown repo ${repo}`);
+    const err = f.fail?.[op];
+    if (err) throw err;
+    return f;
+  };
+  const write = (op: string, repo: string, args: unknown[]) => {
+    const f = byName.get(repo);
+    const err = f?.fail?.[op as keyof GitHub];
+    if (err) throw err;
+    writes.push({ op, args });
+  };
+  const gh: GitHub = {
+    async listRepos(owner) {
+      reads.push({ op: 'listRepos', args: [owner] });
+      return fixtures.map((f) => ({ defaultBranch: 'main', archived: false, fork: false, empty: false, ...f.summary }));
+    },
+    async listDependabotPrs(repo) {
+      return get('listDependabotPrs', repo, [repo]).prs ?? [];
+    },
+    async getPr(repo, pr) {
+      const f = get('getPr', repo, [repo, pr]);
+      const snap = f.prs?.find((p) => p.number === pr);
+      if (!snap) throw new Error(`no pr ${pr}`);
+      return { ...snap, state: 'open', merged: false, headRef: `dependabot/npm/pr-${pr}`, ...f.details?.[pr] };
+    },
+    async failedJobLogs(repo, pr, maxLines) {
+      return get('failedJobLogs', repo, [repo, pr, maxLines]).logs ?? 'error: failed';
+    },
+    async listBranches(repo) {
+      return get('listBranches', repo, [repo]).branches ?? [];
+    },
+    async listAlerts(repo) {
+      return (
+        get('listAlerts', repo, [repo]).alerts ?? {
+          findings: [],
+          disabled: { dependabot: false, codeScanning: false, secretScanning: false },
+        }
+      );
+    },
+    async hygiene(repo, defaultBranch) {
+      const f = get('hygiene', repo, [repo, defaultBranch]);
+      return {
+        hasBranchProtection: true,
+        hasDependabotConfig: true,
+        secretScanningEnabled: true,
+        hasSecurityMd: true,
+        isEmpty: false,
+        ...f.hygiene,
+      };
+    },
+    async listWorkflowFiles(repo) {
+      return get('listWorkflowFiles', repo, [repo]).workflows ?? [];
+    },
+    rateRemaining: () => rate(),
+    async mergePr(repo, pr, method) {
+      write('mergePr', repo, [repo, pr, method]);
+    },
+    async comment(repo, pr, body) {
+      write('comment', repo, [repo, pr, body]);
+    },
+    async closeApprovalComment(repo, pr, reason) {
+      write('closeApprovalComment', repo, [repo, pr, reason]);
+    },
+    async deleteBranch(repo, name) {
+      write('deleteBranch', repo, [repo, name]);
+    },
+  };
+  return { gh, reads, writes };
+}
+
+// ---------- fakes for the other deps ----------
+
+interface Ev {
+  type: EventType;
+  repo: string | undefined;
+  data: Record<string, unknown>;
+}
+
+function fakeEmitter() {
+  const events: Ev[] = [];
+  const emit: Emitter = {
+    emit: (type, repo, data) => void events.push({ type, repo, data: data as Record<string, unknown> }),
+    flush: async () => {},
+  };
+  return { emit, events };
+}
+
+const pr = (number: number, over: Partial<PrSnapshot> = {}): PrSnapshot => ({
+  number,
+  title: `Bump lodash from 4.17.20 to 4.17.21`,
+  body: '',
+  checks: 'success',
+  mergeable: true,
+  conflict: false,
+  ...over,
+});
+
+const branch = (name: string, over: Partial<BranchInfo> = {}): BranchInfo => ({
+  name,
+  sha: `sha-${name}`,
+  protected: false,
+  lastCommitAt: ago(HOUR),
+  prState: 'none',
+  ...over,
+});
+
+interface Setup {
+  cfg?: Partial<Config> | string;
+  meta?: Partial<ServerMeta>;
+  fix?: FixResult;
+  scanFindings?: Finding[];
+  now?: () => Date;
+  rate?: () => number;
+}
+
+function setup(fixtures: RepoFixture[], s: Setup = {}) {
+  const { gh, reads, writes } = fakeGitHub(fixtures, s.rate);
+  const { emit, events } = fakeEmitter();
+  const cfg = typeof s.cfg === 'string' ? loadConfig(s.cfg) : { ...loadConfig('dryRun: false'), ...s.cfg };
+  const meta: ServerMeta = {
+    lastFixAttempt: vi.fn(async () => null),
+    lastLocalScan: vi.fn(async () => ago(1 * HOUR)),
+    ...s.meta,
+  };
+  const fix = vi.fn(async () => s.fix ?? ({ status: 'pushed', sha: 'fixsha' } as FixResult));
+  const scan = vi.fn(async () => s.scanFindings ?? []);
+  const clonedDirs: string[] = [];
+  const clone = vi.fn(async (repo: string) => {
+    const dir = await mkdtemp(join(tmpdir(), `ghm-run-${repo}-`));
+    clonedDirs.push(dir);
+    return dir;
+  });
+  const deps: RunDeps = {
+    gh,
+    cfg,
+    emit,
+    meta,
+    fix: fix as unknown as RunDeps['fix'],
+    scan: scan as unknown as RunDeps['scan'],
+    clone,
+    now: s.now ?? (() => NOW),
+    token: TOKEN,
+  };
+  return { deps, events, reads, writes, fix, scan, clone, clonedDirs, meta };
+}
+
+const ofType = (events: Ev[], type: EventType, repo?: string) =>
+  events.filter((e) => e.type === type && (repo === undefined || e.repo === repo));
+const startedRepos = (events: Ev[]) => ofType(events, 'repo.started').map((e) => e.repo);
+
+// ---------- tests ----------
+
+describe('runAll: repo selection', () => {
+  test('skips archived and fork repos and honours exclude', async () => {
+    const t = setup(
+      [
+        { summary: { name: 'a' } },
+        { summary: { name: 'b', archived: true } },
+        { summary: { name: 'c', fork: true } },
+        { summary: { name: 'd' } },
+      ],
+      { cfg: 'dryRun: false\nrepos:\n  exclude: [d]' },
+    );
+    await runAll(t.deps);
+    expect(startedRepos(t.events)).toEqual(['a']);
+    expect(t.reads.find((r) => r.op === 'listRepos')?.args).toEqual(['pierrejochem']);
+  });
+
+  test('include limits to the listed repos, exclude still applies', async () => {
+    const t = setup([{ summary: { name: 'a' } }, { summary: { name: 'b' } }, { summary: { name: 'c' } }], {
+      cfg: 'dryRun: false\nrepos:\n  include: [a, c]\n  exclude: [c]',
+    });
+    await runAll(t.deps);
+    expect(startedRepos(t.events)).toEqual(['a']);
+  });
+
+  test('include never resurrects archived or fork repos', async () => {
+    const t = setup([{ summary: { name: 'a', archived: true } }, { summary: { name: 'b', fork: true } }], {
+      cfg: 'dryRun: false\nrepos:\n  include: [a, b]',
+    });
+    await runAll(t.deps);
+    expect(startedRepos(t.events)).toEqual([]);
+  });
+});
+
+describe('runAll: errors and rate limits', () => {
+  test('a repo whose listDependabotPrs throws gets repo.error; the next repo is still processed', async () => {
+    const t = setup([
+      { summary: { name: 'a' }, fail: { listDependabotPrs: new Error('boom') } },
+      { summary: { name: 'b' } },
+    ]);
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'repo.error', 'a')).toEqual([{ type: 'repo.error', repo: 'a', data: { message: 'boom' } }]);
+    expect(ofType(t.events, 'repo.done', 'a')).toHaveLength(0);
+    // The rest of repo a is aborted.
+    expect(t.reads.some((r) => r.op === 'listBranches' && r.args[0] === 'a')).toBe(false);
+    expect(ofType(t.events, 'repo.done', 'b')).toHaveLength(1);
+    expect(res.errors).toBe(1);
+    expect(ofType(t.events, 'run.finished')[0]?.data).toMatchObject({ errors: 1, rateLimited: false });
+  });
+
+  test('repo.error messages have the token scrubbed', async () => {
+    const t = setup([
+      { summary: { name: 'a' }, fail: { listBranches: new Error(`clone https://x-access-token:${TOKEN}@github.com failed`) } },
+    ]);
+    await runAll(t.deps);
+    const msg = String(ofType(t.events, 'repo.error')[0]?.data.message);
+    expect(msg).not.toContain(TOKEN);
+    expect(msg).toContain('***');
+  });
+
+  test('rateRemaining() < 100 before a repo emits run.rate_limited and stops the loop', async () => {
+    let remaining = 5000;
+    const t = setup([{ summary: { name: 'a' } }, { summary: { name: 'b' } }], { rate: () => remaining });
+    // Rate drops while repo a is processed.
+    t.deps.gh.listWorkflowFiles = async () => {
+      remaining = 99;
+      return [];
+    };
+    const res = await runAll(t.deps);
+    expect(startedRepos(t.events)).toEqual(['a']);
+    expect(ofType(t.events, 'repo.done', 'a')).toHaveLength(1);
+    expect(ofType(t.events, 'run.rate_limited')).toEqual([{ type: 'run.rate_limited', repo: undefined, data: { remaining: 99 } }]);
+    expect(res.rateLimited).toBe(true);
+    const types = t.events.map((e) => e.type);
+    expect(types.at(-1)).toBe('run.finished');
+    expect(ofType(t.events, 'run.finished')[0]?.data).toMatchObject({ rateLimited: true });
+  });
+
+  test('rateRemaining() exactly 100 still processes the repo', async () => {
+    const t = setup([{ summary: { name: 'a' } }], { rate: () => 100 });
+    const res = await runAll(t.deps);
+    expect(startedRepos(t.events)).toEqual(['a']);
+    expect(res.rateLimited).toBe(false);
+  });
+
+  test('a RateLimitedError inside a repo gives run.rate_limited, not repo.error, and stops the loop', async () => {
+    const t = setup([
+      { summary: { name: 'a' }, fail: { listBranches: new RateLimitedError('GitHub rate limit exhausted', 120) } },
+      { summary: { name: 'b' } },
+    ]);
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'repo.error')).toHaveLength(0);
+    expect(ofType(t.events, 'run.rate_limited')).toHaveLength(1);
+    expect(startedRepos(t.events)).toEqual(['a']);
+    expect(res).toMatchObject({ rateLimited: true, errors: 0 });
+  });
+
+  test('a RateLimitedError thrown by a write (mergePr) also stops the loop', async () => {
+    const t = setup([
+      { summary: { name: 'a' }, prs: [pr(1)], fail: { mergePr: new RateLimitedError('secondary rate limit') } },
+      { summary: { name: 'b' } },
+    ]);
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'repo.error')).toHaveLength(0);
+    expect(res.rateLimited).toBe(true);
+    expect(startedRepos(t.events)).toEqual(['a']);
+  });
+});
+
+describe('runAll: dependabot module', () => {
+  test('green patch PR is squash-merged and pr.merged emitted', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1)] }]);
+    const res = await runAll(t.deps);
+    expect(t.writes).toEqual([{ op: 'mergePr', args: ['a', 1, 'squash'] }]);
+    expect(ofType(t.events, 'pr.merged')[0]?.data).toEqual({ pr: 1, title: pr(1).title });
+    expect(res.merged).toBe(1);
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 1, approvals: 0, fixes: 0, branchesDeleted: 0 });
+  });
+
+  test('major PR requests approval and is never merged', async () => {
+    const title = 'Bump react from 17.0.2 to 18.0.0';
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(2, { title })] }]);
+    const res = await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'approval.requested')[0]?.data).toEqual({
+      pr: 2,
+      title,
+      url: 'https://github.com/pierrejochem/a/pull/2',
+      reason: 'major',
+    });
+    expect(res.approvals).toBe(1);
+    expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('pending');
+  });
+
+  test('pending checks emit pr.pending with reason checks', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(3, { checks: 'pending' })] }]);
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 3, title: pr(3).title, reason: 'checks' });
+    expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('pending');
+  });
+
+  test('conflict comments @dependabot rebase', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(4, { conflict: true })] }]);
+    await runAll(t.deps);
+    expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
+    expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4 });
+  });
+
+  test('fix cooldown: lastFixAttempt 2h ago → no fix call, pr.pending reason cooldown', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(5, { checks: 'failure' })] }], {
+      meta: { lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
+    });
+    await runAll(t.deps);
+    expect(t.fix).not.toHaveBeenCalled();
+    expect(t.meta.lastFixAttempt).toHaveBeenCalledWith('a', 5);
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 5, title: pr(5).title, reason: 'cooldown' });
+  });
+
+  test('fix attempt older than the cooldown runs the fixer', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(5, { checks: 'failure' })] }], {
+      meta: { lastFixAttempt: vi.fn(async () => ago(25 * HOUR)) },
+    });
+    await runAll(t.deps);
+    expect(t.fix).toHaveBeenCalledTimes(1);
+  });
+
+  test('fixed PR → pr.fix_pushed + approval.requested ai-fix, never mergePr', async () => {
+    const title = 'Bump lodash from 4.17.20 to 4.17.21';
+    const t = setup([
+      {
+        summary: { name: 'a' },
+        prs: [pr(6, { checks: 'failure', title })],
+        details: { 6: { headRef: 'dependabot/npm_and_yarn/lodash-4.17.21' } },
+        logs: 'TS2345',
+      },
+    ]);
+    const res = await runAll(t.deps);
+    expect(t.reads.find((r) => r.op === 'failedJobLogs')?.args).toEqual(['a', 6, 300]);
+    expect(t.fix).toHaveBeenCalledWith({
+      repo: 'a',
+      owner: 'pierrejochem',
+      pr: 6,
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      title,
+      logs: 'TS2345',
+      workDir: '/work/fix',
+      token: TOKEN,
+      timeoutMs: 15 * 60_000,
+      maxTurns: 40,
+      dryRun: false,
+    });
+    expect(ofType(t.events, 'pr.fix_pushed')[0]?.data).toEqual({ pr: 6, sha: 'fixsha' });
+    expect(ofType(t.events, 'approval.requested')[0]?.data).toEqual({
+      pr: 6,
+      title,
+      url: 'https://github.com/pierrejochem/a/pull/6',
+      reason: 'ai-fix',
+    });
+    expect(t.writes.filter((w) => w.op === 'mergePr')).toEqual([]);
+    expect(res).toMatchObject({ fixes: 1, approvals: 1, merged: 0 });
+    expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('pending');
+  });
+
+  test('failed fix → pr.fix_failed and repo status failing', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(7, { checks: 'failure' })] }], {
+      fix: { status: 'no-change', summary: 'could not fix' },
+    });
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'pr.fix_failed')[0]?.data).toEqual({ pr: 7, status: 'no-change', summary: 'could not fix' });
+    expect(ofType(t.events, 'approval.requested')).toHaveLength(0);
+    expect(res.fixes).toBe(0);
+    expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('failing');
+  });
+
+  test('fixWorkDir dep overrides the fixer work dir', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(8, { checks: 'failure' })] }]);
+    await runAll({ ...t.deps, fixWorkDir: '/tmp/x/fix' });
+    expect(t.fix.mock.calls[0]).toBeDefined();
+    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ workDir: '/tmp/x/fix' });
+  });
+});
+
+describe('runAll: dry run', () => {
+  test('with cfg.dryRun no write reaches GitHub and action.would_* is emitted', async () => {
+    const t = setup(
+      [
+        {
+          summary: { name: 'a' },
+          prs: [pr(1), pr(2, { conflict: true })],
+          branches: [branch('old', { prState: 'merged' })],
+        },
+      ],
+      { cfg: 'dryRun: true' },
+    );
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'action.would_merge')).toEqual([
+      { type: 'action.would_merge', repo: 'a', data: { pr: 1, method: 'squash' } },
+    ]);
+    expect(ofType(t.events, 'action.would_comment')[0]?.data).toMatchObject({ pr: 2, body: '@dependabot rebase' });
+    expect(ofType(t.events, 'action.would_delete_branch')[0]?.data).toEqual({ branch: 'old' });
+    expect(ofType(t.events, 'run.started')[0]?.data).toEqual({ dryRun: true });
+  });
+
+  test('dryRun is passed to the fixer', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(3, { checks: 'failure' })] }], { cfg: 'dryRun: true' });
+    await runAll(t.deps);
+    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ dryRun: true });
+  });
+});
+
+describe('runAll: branch module', () => {
+  test('deletes merged and stale branches, keeps default, protected, kept and open-PR branches', async () => {
+    const t = setup([
+      {
+        summary: { name: 'a' },
+        branches: [
+          branch('main', { prState: 'merged' }),
+          branch('feat/done', { prState: 'merged' }),
+          branch('feat/old', { lastCommitAt: ago(100 * 24 * HOUR) }),
+          branch('feat/old-open', { lastCommitAt: ago(100 * 24 * HOUR), prState: 'open' }),
+          branch('prot', { protected: true, prState: 'merged' }),
+          branch('release/1.0', { prState: 'merged' }),
+          branch('feat/fresh'),
+        ],
+      },
+    ]);
+    const res = await runAll(t.deps);
+    expect(t.writes).toEqual([
+      { op: 'deleteBranch', args: ['a', 'feat/done'] },
+      { op: 'deleteBranch', args: ['a', 'feat/old'] },
+    ]);
+    expect(ofType(t.events, 'branch.deleted').map((e) => e.data)).toEqual([
+      { name: 'feat/done', sha: 'sha-feat/done', reason: 'merged' },
+      { name: 'feat/old', sha: 'sha-feat/old', reason: 'stale' },
+    ]);
+    expect(res.branchesDeleted).toBe(2);
+  });
+
+  test('defaultBranch "" skips the branch module and the branch protection check', async () => {
+    const t = setup([
+      { summary: { name: 'a', defaultBranch: '' }, branches: [branch('feat/done', { prState: 'merged' })] },
+    ], { meta: { lastLocalScan: vi.fn(async () => null) } });
+    await runAll(t.deps);
+    expect(t.reads.some((r) => r.op === 'listBranches')).toBe(false);
+    expect(t.reads.some((r) => r.op === 'hygiene')).toBe(false);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'repo.error')).toHaveLength(0);
+    const findings = ofType(t.events, 'repo.findings')[0]?.data.findings as Finding[];
+    expect(findings.map((f) => f.rule).sort()).toEqual(['no-dependabot-config', 'no-security-md']);
+    // No default branch to clone: no local scan.
+    expect(t.clone).not.toHaveBeenCalled();
+  });
+});
+
+describe('runAll: security module', () => {
+  test('emits one repo.findings with workflow, hygiene and alert findings; sources list checked sources', async () => {
+    const alert: Finding = {
+      id: findingId('a', 'code-scanning', 'js/xss', '1'),
+      repo: 'a',
+      source: 'code-scanning',
+      rule: 'js/xss',
+      severity: 'high',
+      title: 'XSS',
+      location: '1',
+    };
+    const t = setup([
+      {
+        summary: { name: 'a' },
+        alerts: { findings: [alert], disabled: { dependabot: false, codeScanning: false, secretScanning: true } },
+        hygiene: { hasSecurityMd: false },
+        workflows: [{ path: '.github/workflows/ci.yml', content: 'on: push\npermissions: write-all\njobs: {}\n' }],
+      },
+    ]);
+    await runAll(t.deps);
+    const rf = ofType(t.events, 'repo.findings');
+    expect(rf).toHaveLength(1);
+    const data = rf[0]!.data as { sources: string[]; findings: Finding[] };
+    expect([...data.sources].sort()).toEqual(['code-scanning', 'dependabot-alert', 'hygiene', 'workflow']);
+    expect(data.findings.map((f) => `${f.source}:${f.rule}`).sort()).toEqual([
+      'code-scanning:js/xss',
+      'hygiene:no-security-md',
+      'workflow:permissions-broad',
+    ]);
+    expect(t.reads.find((r) => r.op === 'hygiene')?.args).toEqual(['a', 'main']);
+  });
+
+  test('dependabot alerts disabled → hygiene finding dependabot-alerts-disabled, source omitted', async () => {
+    const t = setup([
+      {
+        summary: { name: 'a' },
+        alerts: { findings: [], disabled: { dependabot: true, codeScanning: true, secretScanning: true } },
+      },
+    ]);
+    await runAll(t.deps);
+    const data = ofType(t.events, 'repo.findings')[0]!.data as { sources: string[]; findings: Finding[] };
+    expect([...data.sources].sort()).toEqual(['hygiene', 'workflow']);
+    expect(data.findings).toEqual([
+      {
+        id: findingId('a', 'hygiene', 'dependabot-alerts-disabled', 'dependabot-alerts-disabled'),
+        repo: 'a',
+        source: 'hygiene',
+        rule: 'dependabot-alerts-disabled',
+        severity: 'medium',
+        title: 'Dependabot alerts are disabled',
+        location: 'dependabot-alerts-disabled',
+      },
+    ]);
+  });
+
+  test('lastLocalScan 1h ago → scan not called and sources exclude trivy/gitleaks/osv', async () => {
+    const t = setup([{ summary: { name: 'a' } }], { meta: { lastLocalScan: vi.fn(async () => ago(HOUR)) } });
+    await runAll(t.deps);
+    expect(t.scan).not.toHaveBeenCalled();
+    expect(t.clone).not.toHaveBeenCalled();
+    const sources = ofType(t.events, 'repo.findings')[0]!.data.sources as string[];
+    for (const s of ['trivy', 'gitleaks', 'osv']) expect(sources).not.toContain(s);
+  });
+
+  test('due local scan clones the default branch, scans, adds sources and removes the clone', async () => {
+    const scanFinding: Finding = {
+      id: findingId('a', 'gitleaks', 'aws-key', 'x.env:1'),
+      repo: 'a',
+      source: 'gitleaks',
+      rule: 'aws-key',
+      severity: 'high',
+      title: 'AWS key',
+      location: 'x.env:1',
+    };
+    const t = setup([{ summary: { name: 'a', defaultBranch: 'trunk' } }], {
+      meta: { lastLocalScan: vi.fn(async () => ago(25 * HOUR)) },
+      scanFindings: [scanFinding],
+    });
+    await runAll(t.deps);
+    expect(t.clone).toHaveBeenCalledWith('a', 'trunk');
+    expect(t.scan).toHaveBeenCalledWith(t.clonedDirs[0], 'a');
+    expect(existsSync(t.clonedDirs[0]!)).toBe(false);
+    const data = ofType(t.events, 'repo.findings')[0]!.data as { sources: string[]; findings: Finding[] };
+    expect(data.sources).toEqual(expect.arrayContaining(['trivy', 'gitleaks', 'osv']));
+    expect(data.findings).toContainEqual(scanFinding);
+  });
+
+  test('the clone is removed even when the scan throws', async () => {
+    const t = setup([{ summary: { name: 'a' } }], { meta: { lastLocalScan: vi.fn(async () => null) } });
+    t.scan.mockRejectedValueOnce(new Error('scan exploded'));
+    await runAll(t.deps);
+    expect(existsSync(t.clonedDirs[0]!)).toBe(false);
+    expect(ofType(t.events, 'repo.error', 'a')).toHaveLength(1);
+  });
+
+  test('no new local scans after the run has been going for more than 60 minutes', async () => {
+    let calls = 0;
+    // First call fixes the run start; every later call is 61 minutes on.
+    const now = () => (calls++ === 0 ? NOW : new Date(NOW.getTime() + 61 * 60_000));
+    const t = setup([{ summary: { name: 'a' } }], { meta: { lastLocalScan: vi.fn(async () => null) }, now });
+    await runAll(t.deps);
+    expect(t.scan).not.toHaveBeenCalled();
+    expect(t.clone).not.toHaveBeenCalled();
+    const sources = ofType(t.events, 'repo.findings')[0]!.data.sources as string[];
+    expect(sources).not.toContain('trivy');
+  });
+
+  test('scans still start at 59 minutes into the run', async () => {
+    let calls = 0;
+    const now = () => (calls++ === 0 ? NOW : new Date(NOW.getTime() + 59 * 60_000));
+    const t = setup([{ summary: { name: 'a' } }], { meta: { lastLocalScan: vi.fn(async () => null) }, now });
+    await runAll(t.deps);
+    expect(t.scan).toHaveBeenCalledTimes(1);
+  });
+
+  test('empty repo: no repo.error, hygiene findings only, no scan', async () => {
+    const t = setup(
+      [{ summary: { name: 'e', empty: true }, hygiene: { isEmpty: true, hasDependabotConfig: false, hasSecurityMd: false, hasBranchProtection: false } }],
+      { meta: { lastLocalScan: vi.fn(async () => null) } },
+    );
+    await runAll(t.deps);
+    expect(ofType(t.events, 'repo.error')).toHaveLength(0);
+    expect(ofType(t.events, 'repo.done', 'e')[0]?.data.status).toBe('ok');
+    const findings = ofType(t.events, 'repo.findings')[0]!.data.findings as Finding[];
+    expect(findings.every((f) => f.source === 'hygiene')).toBe(true);
+    expect(findings.map((f) => f.rule).sort()).toEqual(['no-dependabot-config', 'no-security-md']);
+    expect(t.scan).not.toHaveBeenCalled();
+    expect(t.reads.some((r) => r.op === 'listBranches')).toBe(false);
+  });
+});
+
+describe('runAll: event order', () => {
+  test('run.started/run.finished bracket everything; each repo is repo.started … repo.done', async () => {
+    const t = setup([
+      { summary: { name: 'a' }, prs: [pr(1)], branches: [branch('x', { prState: 'merged' })] },
+      { summary: { name: 'b' }, fail: { listAlerts: new Error('nope') } },
+      { summary: { name: 'c' } },
+    ]);
+    const res = await runAll(t.deps);
+    const ev = t.events;
+    expect(ev[0]).toEqual({ type: 'run.started', repo: undefined, data: { dryRun: false } });
+    expect(ev.at(-1)).toEqual({
+      type: 'run.finished',
+      repo: undefined,
+      data: { merged: 1, approvals: 0, fixes: 0, branchesDeleted: 1, errors: 1, rateLimited: false },
+    });
+    expect(res).toEqual({ merged: 1, approvals: 0, fixes: 0, branchesDeleted: 1, errors: 1, rateLimited: false });
+
+    for (const repo of ['a', 'b', 'c']) {
+      const idx = ev.map((e, i) => (e.repo === repo ? i : -1)).filter((i) => i >= 0);
+      const types = idx.map((i) => ev[i]!.type);
+      expect(types[0]).toBe('repo.started');
+      expect(types.at(-1)).toBe(repo === 'b' ? 'repo.error' : 'repo.done');
+      // Contiguous: repos never interleave.
+      expect(idx.at(-1)! - idx[0]! + 1).toBe(idx.length);
+    }
+    expect(ev.filter((e) => e.repo === 'a').map((e) => e.type)).toEqual([
+      'repo.started',
+      'pr.merged',
+      'branch.deleted',
+      'repo.findings',
+      'repo.done',
+    ]);
+  });
+
+  test('listRepos failure propagates (main treats it as fatal)', async () => {
+    const t = setup([]);
+    t.deps.gh.listRepos = async () => {
+      throw new Error('Bad credentials');
+    };
+    await expect(runAll(t.deps)).rejects.toThrow('Bad credentials');
+  });
+});

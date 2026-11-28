@@ -6,7 +6,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Db, SseHub } from '../src/index.js';
 import { buildServer, createSseHub, getEventsAfter, ingest, openDb, openEventStream } from '../src/index.js';
 
@@ -33,6 +33,22 @@ afterEach(async () => {
 });
 
 describe('POST /events', () => {
+  test('run.finished closes approvals whose PR was merged elsewhere; other events do not check', async () => {
+    const getPr = vi.fn(async () => ({ merged: true, state: 'closed' }));
+    const s = buildServer({ db, eventToken: TOKEN, gh: { getPr } as unknown as GitHub, hub });
+    try {
+      const approval = ev('approval.requested', { pr: 7, title: 'Bump x', url: 'https://github.com/o/r/pull/7', reason: 'major' }, 'r');
+      await s.inject({ method: 'POST', url: '/events', headers: AUTH, payload: [approval] });
+      expect(getPr).not.toHaveBeenCalled();
+      const res = await s.inject({ method: 'POST', url: '/events', headers: AUTH, payload: [ev('run.finished', { merged: 0 })] });
+      expect(res.statusCode).toBe(202);
+      await vi.waitFor(async () => expect((await s.inject({ method: 'GET', url: '/state' })).json().approvals).toEqual([]));
+      expect(getPr).toHaveBeenCalledWith('r', 7);
+    } finally {
+      await s.close();
+    }
+  });
+
   test('missing, malformed or wrong bearer token is 401', async () => {
     const body = [ev('run.started')];
     for (const headers of [{}, { authorization: TOKEN }, { authorization: 'Basic abc' }, { authorization: 'Bearer wrong' }, { authorization: 'Bearer ' }]) {

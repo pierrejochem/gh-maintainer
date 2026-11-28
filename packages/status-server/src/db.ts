@@ -142,12 +142,17 @@ export function lastEventId(db: Db): number {
   return row?.seq ?? 0;
 }
 
+/** Open approvals, oldest first. */
+export function openApprovals(db: Db): Approval[] {
+  return db
+    .prepare("SELECT id, repo, pr, title, url, reason, status FROM approvals WHERE status = 'open' ORDER BY rowid")
+    .all() as Approval[];
+}
+
 export function getState(db: Db): StateSnapshot {
   const run = db.prepare('SELECT * FROM runs ORDER BY startedAt DESC, rowid DESC LIMIT 1').get() as RunDbRow | undefined;
   const repos = (db.prepare('SELECT * FROM repos ORDER BY name').all() as RepoDbRow[]).map(toRepo);
-  const approvals = db
-    .prepare("SELECT id, repo, pr, title, url, reason, status FROM approvals WHERE status = 'open' ORDER BY rowid")
-    .all() as Approval[];
+  const approvals = openApprovals(db);
   const lastStart = db.prepare("SELECT data FROM events WHERE type = 'run.started' ORDER BY id DESC LIMIT 1").get() as { data: string } | undefined;
   const dryRun = lastStart !== undefined && (JSON.parse(lastStart.data) as Record<string, unknown>).dryRun === true;
   const recent = db.prepare(`SELECT id, runId, ts, type, repo, data FROM events ORDER BY id DESC LIMIT ${RECENT_EVENTS}`).all() as EventDbRow[];

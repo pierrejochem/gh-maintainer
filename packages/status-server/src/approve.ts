@@ -1,7 +1,8 @@
 import type { AgentEvent, StoredEvent } from '@ghm/core';
 import type { GitHub } from '@ghm/github';
+import { RateLimitedError } from '@ghm/github';
 import type { Db } from './db.js';
-import { getApproval } from './db.js';
+import { getApproval, openApprovals } from './db.js';
 import { ingest } from './ingest.js';
 
 export type ApprovalResult = { ok: true } | { ok: false; status: 404 | 409; reason: string };
@@ -115,4 +116,37 @@ export function reject(
     emit(db, publish, repo, 'approval.rejected', { pr, reason });
     return { ok: true };
   });
+}
+
+/**
+ * Closes open approvals whose PR was merged or closed outside the widget
+ * (approval.closed, same reasons as approve()). Approvals with an approve or
+ * reject in flight are skipped. A GitHub error leaves that approval open and
+ * moves on; a rate limit stops the pass. Returns the number closed.
+ */
+export async function reconcileApprovals(
+  db: Db,
+  gh: GitHub,
+  publish: (e: StoredEvent) => void,
+  inFlight: Set<string> = defaultInFlight,
+): Promise<number> {
+  let closed = 0;
+  for (const { id } of openApprovals(db)) {
+    if (inFlight.has(id)) continue;
+    inFlight.add(id);
+    try {
+      const approval = getApproval(db, id);
+      if (approval?.status !== 'open') continue;
+      const details = await gh.getPr(approval.repo, approval.pr);
+      if (details.merged || details.state === 'closed') {
+        emit(db, publish, approval.repo, 'approval.closed', { pr: approval.pr, reason: details.merged ? 'pr already merged' : 'pr closed' });
+        closed++;
+      }
+    } catch (err) {
+      if (err instanceof RateLimitedError) break;
+    } finally {
+      inFlight.delete(id);
+    }
+  }
+  return closed;
 }

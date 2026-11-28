@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Db, SseHub } from '../src/index.js';
-import { approve, buildServer, createSseHub, getEventsAfter, ingest, openDb, reject } from '../src/index.js';
+import { approve, buildServer, createSseHub, getEventsAfter, ingest, openDb, reconcileApprovals, reject } from '../src/index.js';
 
 const ID = 'r#7';
 const URL_ID = encodeURIComponent(ID); // r%237
@@ -343,5 +343,52 @@ describe('routes', () => {
     res = await post(`/reject/${URL_ID}`);
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ ok: false, reason: 'approval not open' });
+  });
+});
+
+describe('reconcileApprovals()', () => {
+  test('closes approvals whose PR was merged or closed elsewhere; open PRs stay open', async () => {
+    request('r', 8);
+    request('r', 9);
+    const byPr: Record<number, PrDetails> = { 7: pr({ merged: true, state: 'closed' }), 8: pr({ number: 8, state: 'closed' }), 9: pr({ number: 9 }) };
+    const gh = fakeGh();
+    gh.getPr.mockImplementation(async (_repo: string, n: number) => byPr[n]!);
+    expect(await reconcileApprovals(db, gh, publish)).toBe(2);
+    expect(status('r#7')).toBe('closed');
+    expect(status('r#8')).toBe('closed');
+    expect(status('r#9')).toBe('open');
+    expect(published.map((e) => [e.type, e.data])).toEqual([
+      ['approval.closed', { pr: 7, reason: 'pr already merged' }],
+      ['approval.closed', { pr: 8, reason: 'pr closed' }],
+    ]);
+    expect(gh.mergePr).not.toHaveBeenCalled();
+  });
+
+  test('a GitHub error on one approval leaves it open and continues with the rest', async () => {
+    request('r', 8);
+    const gh = fakeGh();
+    gh.getPr.mockImplementation(async (_repo: string, n: number) => {
+      if (n === 7) throw new Error('boom');
+      return pr({ number: 8, merged: true, state: 'closed' });
+    });
+    expect(await reconcileApprovals(db, gh, publish)).toBe(1);
+    expect(status('r#7')).toBe('open');
+    expect(status('r#8')).toBe('closed');
+  });
+
+  test('rate limited: stops without touching the remaining approvals', async () => {
+    request('r', 8);
+    const gh = fakeGh();
+    gh.getPr.mockRejectedValue(new RateLimitedError('rate limited'));
+    expect(await reconcileApprovals(db, gh, publish)).toBe(0);
+    expect(gh.getPr).toHaveBeenCalledTimes(1);
+    expect(status('r#7')).toBe('open');
+  });
+
+  test('skips an approval with an approve/reject in flight', async () => {
+    const gh = fakeGh(pr({ merged: true, state: 'closed' }));
+    expect(await reconcileApprovals(db, gh, publish, new Set([ID]))).toBe(0);
+    expect(gh.getPr).not.toHaveBeenCalled();
+    expect(status()).toBe('open');
   });
 });

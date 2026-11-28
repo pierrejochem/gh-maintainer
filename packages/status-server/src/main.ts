@@ -1,6 +1,8 @@
 import { createGitHub } from '@ghm/github';
+import { reconcileApprovals } from './approve.js';
 import { openDb, pruneEvents } from './db.js';
 import { buildServer } from './server.js';
+import { createSseHub } from './sse.js';
 
 const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -21,7 +23,9 @@ if (!Number.isInteger(port) || port <= 0 || port > 65535) {
 }
 
 const db = openDb(dbPath);
-const app = buildServer({ db, eventToken, gh: createGitHub(githubToken, owner), staticDir, logStream: process.stdout });
+const gh = createGitHub(githubToken, owner);
+const hub = createSseHub();
+const app = buildServer({ db, eventToken, gh, hub, staticDir, logStream: process.stdout });
 
 const prune = (): void => {
   try {
@@ -49,6 +53,11 @@ process.once('SIGINT', () => shutdown('SIGINT'));
 
 try {
   await app.listen({ host: '0.0.0.0', port });
+  // Catch PRs merged/closed elsewhere while the server was down.
+  reconcileApprovals(db, gh, hub.publish).then(
+    (n) => app.log.info({ closed: n }, 'reconciled approvals'),
+    (err: unknown) => app.log.error({ err }, 'approval reconcile failed'),
+  );
 } catch (err) {
   app.log.error({ err }, 'listen failed');
   process.exit(1);

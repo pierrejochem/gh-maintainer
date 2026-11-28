@@ -5,7 +5,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { ApprovalResult } from './approve.js';
-import { approve, GitHubCallError, reject } from './approve.js';
+import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
 import type { Db } from './db.js';
 import { getState, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
@@ -132,6 +132,13 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     if (!parsed.success) return reply.code(400).send({ error: 'invalid body', issues: parsed.error.issues });
     const events = (Array.isArray(parsed.data) ? parsed.data : [parsed.data]) as AgentEvent[];
     ingest(db, events, hub.publish);
+    // After each agent run, close approvals whose PR was merged/closed elsewhere (not awaited).
+    if (events.some((e) => e.type === 'run.finished')) {
+      reconcileApprovals(db, ctx.gh, hub.publish).then(
+        (n) => n > 0 && req.log.info({ closed: n }, 'closed stale approvals'),
+        (err: unknown) => req.log.error({ err }, 'approval reconcile failed'),
+      );
+    }
     return reply.code(202).send({ accepted: events.length });
   });
 

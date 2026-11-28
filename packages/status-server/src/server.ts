@@ -1,0 +1,43 @@
+import fastifyStatic from '@fastify/static';
+import type { GitHub } from '@ghm/github';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { resolve } from 'node:path';
+import type { Db } from './db.js';
+import { registerRoutes } from './routes.js';
+import type { SseHub } from './sse.js';
+import { createSseHub } from './sse.js';
+
+export interface BuildServerOptions {
+  db: Db;
+  /** Bearer token the agent uses for POST /events and the meta GETs. */
+  eventToken: string;
+  /** GitHub client (used by the approval routes). */
+  gh: GitHub;
+  /** Directory served at `/` (widget build). No static route when unset. */
+  staticDir?: string;
+  /** SSE fan-out hub (default: a new one). */
+  hub?: SseHub;
+  /** SSE ping interval (default 15s). */
+  pingIntervalMs?: number;
+  /** Enables JSON logging to this stream (default: logging off). */
+  logStream?: NodeJS.WritableStream;
+}
+
+/** Never log credentials, whatever object they come in. */
+const REDACT_PATHS = ['req.headers.authorization', 'request.headers.authorization', 'headers.authorization', 'authorization'];
+
+export function buildServer(opts: BuildServerOptions): FastifyInstance {
+  const app = Fastify({
+    logger: opts.logStream ? { level: 'info', stream: opts.logStream, redact: { paths: REDACT_PATHS, censor: '[redacted]' } } : false,
+  });
+  registerRoutes(app, {
+    db: opts.db,
+    hub: opts.hub ?? createSseHub(),
+    eventToken: opts.eventToken,
+    ...(opts.pingIntervalMs !== undefined ? { pingIntervalMs: opts.pingIntervalMs } : {}),
+  });
+  if (opts.staticDir !== undefined) {
+    void app.register(fastifyStatic, { root: resolve(opts.staticDir), index: 'index.html' });
+  }
+  return app;
+}

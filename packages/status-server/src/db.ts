@@ -1,4 +1,4 @@
-import type { Approval, Finding, RepoRow, RunRow, StateSnapshot } from '@ghm/core';
+import type { Approval, Finding, RepoRow, RunRow, StateSnapshot, StoredEvent } from '@ghm/core';
 import Database from 'better-sqlite3';
 
 export type Db = Database.Database;
@@ -166,4 +166,23 @@ export function lastFixAttempt(db: Db, repo: string, pr: number): string | null 
 export function lastLocalScan(db: Db, repo: string): string | null {
   const row = db.prepare('SELECT lastLocalScanAt FROM scan_meta WHERE repo = ?').get(repo) as { lastLocalScanAt: string } | undefined;
   return row?.lastLocalScanAt ?? null;
+}
+
+interface EventDbRow {
+  id: number;
+  runId: string | null;
+  ts: string;
+  type: StoredEvent['type'];
+  repo: string | null;
+  data: string;
+}
+
+/** Stored events with id > afterId, ascending, at most `limit`. */
+export function getEventsAfter(db: Db, afterId: number, limit: number): StoredEvent[] {
+  const rows = db.prepare('SELECT id, runId, ts, type, repo, data FROM events WHERE id > ? ORDER BY id LIMIT ?').all(afterId, limit) as EventDbRow[];
+  return rows.map((r) => {
+    const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: JSON.parse(r.data) as Record<string, unknown> };
+    if (r.repo !== null) e.repo = r.repo;
+    return e;
+  });
 }

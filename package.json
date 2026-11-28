@@ -1,0 +1,19 @@
+{
+  "name": "gh-maintainer",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run",
+    "typecheck": "tsc -b",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "eslint": "^9",
+    "typescript": "~5.7",
+    "typescript-eslint": "^8",
+    "vitest": "^3"
+  }
+}

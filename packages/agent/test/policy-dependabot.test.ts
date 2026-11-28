@@ -67,3 +67,20 @@ test('dirty stays rebase', () => expect(decidePr(pr({ conflict: true, mergeable:
 test('failing checks on an unstable PR still go to the fixer', () =>
   expect(decidePr(pr({ checks: 'failure', mergeableState: 'unstable' }), both)).toEqual({ kind: 'fix' }),
 );
+
+// Corrected I1 ruling: majors reach the approval queue whatever mergeable_state says.
+test.each(['blocked', 'behind', 'unstable', null])('green major with mergeable_state %s → approve major', (mergeableState) =>
+  expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 2.0.0', mergeableState }), both)).toEqual({ kind: 'approve', reason: 'major' }),
+);
+test('green unparseable (grouped) bump that is blocked → approve major', () =>
+  expect(decidePr(pr({ title: 'Bump the npm group with 5 updates', mergeableState: 'blocked' }), both)).toEqual({ kind: 'approve', reason: 'major' }),
+);
+test('green minor that is blocked → pending blocked', () =>
+  expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 1.1.0', mergeableState: 'blocked' }), both)).toEqual({ kind: 'pending', reason: 'blocked' }),
+);
+test('green minor not in autoMergeTypes, blocked → approve as today', () =>
+  expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 1.1.0', mergeableState: 'blocked' }), ['patch'])).toEqual({ kind: 'approve', reason: 'major' }),
+);
+test('failing checks with mergeable false (no conflict) → fix', () =>
+  expect(decidePr(pr({ checks: 'failure', mergeable: false, mergeableState: 'blocked' }), both)).toEqual({ kind: 'fix' }),
+);

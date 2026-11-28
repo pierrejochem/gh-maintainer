@@ -15,20 +15,23 @@ const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hook
 
 /**
  * Decision order: foreign commits → conflict → checks pending / mergeable
- * unknown → mergeable false → failure → mergeable_state → classify.
- * A PR with any non-Dependabot commit (e.g. an AI fix) always goes to the
- * approval queue, whatever its checks or conflict state. Green checks with a
- * mergeable_state other than clean/has_hooks (blocked, behind, unstable, ...)
- * are pending 'blocked', never merged.
+ * unknown → failure → classify.
+ * - A PR with any non-Dependabot commit (e.g. an AI fix) always goes to the
+ *   approval queue, whatever its checks or conflict state.
+ * - Major or unparseable bumps go to the approval queue whatever the
+ *   mergeable_state ('blocked' often means "needs an approving review", which
+ *   is exactly the human gate).
+ * - Patch/minor bumps in autoMergeTypes merge only when mergeable is true and
+ *   mergeable_state is clean/has_hooks; otherwise they are pending 'blocked'.
+ * - Patch/minor bumps not in autoMergeTypes go to the approval queue.
  */
 export function decidePr(pr: PrSnapshot, autoMergeTypes: readonly UpdateType[]): PrDecision {
   if (pr.foreignCommits) return { kind: 'approve', reason: 'ai-fix' };
   if (pr.conflict) return { kind: 'rebase' };
   if (pr.checks === 'pending' || pr.mergeable === null) return { kind: 'pending', reason: 'checks' };
-  if (pr.mergeable === false) return { kind: 'pending', reason: 'blocked' };
   if (pr.checks === 'failure') return { kind: 'fix' };
-  if (!MERGEABLE_STATES.has(pr.mergeableState)) return { kind: 'pending', reason: 'blocked' };
   const type = classifyUpdate(pr.title, pr.body);
-  if (type !== 'major' && autoMergeTypes.includes(type)) return { kind: 'merge' };
-  return { kind: 'approve', reason: 'major' };
+  if (type === 'major' || !autoMergeTypes.includes(type)) return { kind: 'approve', reason: 'major' };
+  if (pr.mergeable === true && MERGEABLE_STATES.has(pr.mergeableState)) return { kind: 'merge' };
+  return { kind: 'pending', reason: 'blocked' };
 }

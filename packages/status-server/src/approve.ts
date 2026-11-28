@@ -60,9 +60,13 @@ async function withOpenApproval(
   }
 }
 
+/** mergeable_state values GitHub accepts a merge for. */
+const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hooks']);
+
 /**
  * Squash-merges the PR of an open approval when it is still open, green and
- * mergeable. A PR merged or closed by a human closes the approval (409).
+ * mergeable (mergeable_state clean/has_hooks; anything else is 409 'blocked by
+ * branch protection', approval left open). A PR merged or closed by a human closes the approval (409).
  * GitHub failures throw GitHubCallError and leave the approval open.
  */
 export function approve(db: Db, gh: GitHub, id: string, publish: (e: StoredEvent) => void, inFlight: Set<string> = defaultInFlight): Promise<ApprovalResult> {
@@ -78,6 +82,8 @@ export function approve(db: Db, gh: GitHub, id: string, publish: (e: StoredEvent
     }
     if (details.checks !== 'success') return fail(409, 'checks not green');
     if (details.mergeable !== true) return fail(409, 'not mergeable');
+    // e.g. 'blocked' (required review), 'behind': GitHub would answer 405; say why instead of a 502.
+    if (!MERGEABLE_STATES.has(details.mergeableState)) return fail(409, 'blocked by branch protection');
 
     try {
       // Pinned to the sha whose checks were just read: a push in between makes GitHub answer 409.

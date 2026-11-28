@@ -81,6 +81,20 @@ describe('approve()', () => {
     expect(status()).toBe('open');
   });
 
+  test.each(['blocked', 'behind', 'unstable', 'unknown', null])('mergeableState %s: 409 blocked by branch protection, mergePr not called, still open', async (mergeableState) => {
+    const gh = fakeGh(pr({ mergeableState }));
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'blocked by branch protection' });
+    expect(gh.mergePr).not.toHaveBeenCalled();
+    expect(status()).toBe('open');
+    expect(published).toEqual([]);
+  });
+
+  test('mergeableState has_hooks still merges', async () => {
+    const gh = fakeGh(pr({ mergeableState: 'has_hooks' }));
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: true });
+    expect(gh.mergePr).toHaveBeenCalledTimes(1);
+  });
+
   test('PR already merged by a human: 409 pr already merged, approval closed', async () => {
     const gh = fakeGh(pr({ state: 'closed', merged: true }));
     expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'pr already merged' });

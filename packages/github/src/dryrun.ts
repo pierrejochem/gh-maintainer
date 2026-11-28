@@ -1,4 +1,4 @@
-import type { GitHub } from './client.js';
+import { approvalClosedBody, type GitHub } from './client.js';
 
 export type DryRunEmit = (type: `action.would_${string}`, repo: string, data: object) => void;
 
@@ -25,7 +25,7 @@ export function withDryRun(gh: GitHub, emit: DryRunEmit): GitHub {
       emit('action.would_comment', repo, { pr, body });
     },
     async closeApprovalComment(repo, pr, reason) {
-      emit('action.would_comment', repo, { pr, reason, closeApproval: true });
+      emit('action.would_comment', repo, { pr, reason, closeApproval: true, body: approvalClosedBody(reason) });
     },
     async deleteBranch(repo, name) {
       emit('action.would_delete_branch', repo, { branch: name });

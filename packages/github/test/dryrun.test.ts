@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import type { GitHub } from '../src/index.js';
-import { withDryRun } from '../src/index.js';
+import { approvalClosedBody, withDryRun } from '../src/index.js';
 
 function fake(): GitHub {
   return {
@@ -47,7 +47,7 @@ test('write methods emit action.would_* and never call the inner client', async 
   expect(emit.mock.calls).toEqual([
     ['action.would_merge', 'r', { pr: 1, method: 'squash' }],
     ['action.would_comment', 'r', { pr: 2, body: 'hi' }],
-    ['action.would_comment', 'r', { pr: 3, reason: 'nope', closeApproval: true }],
+    ['action.would_comment', 'r', { pr: 3, reason: 'nope', closeApproval: true, body: approvalClosedBody('nope') }],
     ['action.would_delete_branch', 'r', { branch: 'feature/x' }],
   ]);
   expect(inner.mergePr).not.toHaveBeenCalled();
@@ -77,4 +77,8 @@ test('read methods pass through to the inner client', async () => {
     expect(inner[k]).toHaveBeenCalledWith('r');
   }
   expect(emit).not.toHaveBeenCalled();
+});
+
+test('approvalClosedBody includes the reason', () => {
+  expect(approvalClosedBody('superseded')).toContain('superseded');
 });

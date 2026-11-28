@@ -4,6 +4,7 @@ import { Octokit } from '@octokit/rest';
 
 export interface RepoSummary {
   name: string;
+  /** Empty string when GitHub reports no default branch (e.g. an empty repo). Callers must skip the branch module (and branch protection checks) when it is empty. */
   defaultBranch: string;
   archived: boolean;
   fork: boolean;
@@ -58,13 +59,31 @@ export interface CreateGitHubOptions {
 }
 
 const DEPENDABOT = 'dependabot[bot]';
-const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure']);
+/** Check-run / job conclusions that count as a failure. */
+const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
+/** Check-run conclusions that are ignored when deriving the checks state. */
+const IGNORED_CONCLUSIONS = new Set(['cancelled', 'skipped', 'neutral']);
+const RATE_LIMIT_MESSAGE = /rate limit/i;
+
+/** Body of the comment posted when an approval is closed without merging. */
+export function approvalClosedBody(reason: string): string {
+  return `gh-maintainer: approval closed without merging. Reason: ${reason}`;
+}
 
 type Headers = Record<string, string | number | undefined>;
 
 function statusOf(e: unknown): number | undefined {
   if (typeof e === 'object' && e !== null && 'status' in e && typeof e.status === 'number') return e.status;
   return undefined;
+}
+
+function messageOf(e: unknown): string {
+  if (typeof e !== 'object' || e === null) return '';
+  const data = (e as { response?: { data?: unknown } }).response?.data;
+  const bodyMsg =
+    typeof data === 'object' && data !== null && 'message' in data && typeof data.message === 'string' ? data.message : '';
+  const msg = 'message' in e && typeof e.message === 'string' ? e.message : '';
+  return `${bodyMsg} ${msg}`;
 }
 
 function headersOf(e: unknown): Headers | undefined {
@@ -172,6 +191,9 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
           if (rl !== undefined && Number(rl) === 0) {
             throw new RateLimitedError(`GitHub rate limit exhausted on ${options.method} ${options.url}`);
           }
+          if (RATE_LIMIT_MESSAGE.test(messageOf(e))) {
+            throw new RateLimitedError(`GitHub rate limit (${status}) on ${options.method} ${options.url}`);
+          }
           if (status === 429) throw new RateLimitedError(`GitHub returned 429 on ${options.method} ${options.url}`);
         }
         throw e;
@@ -182,14 +204,15 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
   const r = (repo: string) => ({ owner, repo });
 
   async function checksFor(repo: string, sha: string): Promise<ChecksState> {
-    const runs = await octokit.paginate(octokit.rest.checks.listForRef, { ...r(repo), ref: sha, per_page: 100 });
+    const allRuns = await octokit.paginate(octokit.rest.checks.listForRef, { ...r(repo), ref: sha, per_page: 100 });
+    const runs = allRuns.filter((x) => !(x.status === 'completed' && IGNORED_CONCLUSIONS.has(x.conclusion ?? '')));
     const { data: combined } = await octokit.rest.repos.getCombinedStatusForRef({ ...r(repo), ref: sha, per_page: 100 });
     const statusFailed = combined.state === 'failure' || combined.state === 'error';
     const hasStatuses = combined.statuses.length > 0;
     if (statusFailed || runs.some((x) => x.status === 'completed' && FAILED_CONCLUSIONS.has(x.conclusion ?? ''))) {
       return 'failure';
     }
-    if (runs.some((x) => x.status !== 'completed')) return 'pending';
+    if (runs.some((x) => x.status !== 'completed' || x.conclusion === 'action_required')) return 'pending';
     if (hasStatuses && combined.state === 'pending') return 'pending';
     if (runs.length === 0 && !hasStatuses) return 'pending';
     return 'success';
@@ -240,7 +263,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       }
       return raw.map((x) => ({
         name: x.name,
-        defaultBranch: x.default_branch ?? 'main',
+        defaultBranch: x.default_branch ?? '',
         archived: x.archived === true,
         fork: x.fork,
         empty: x.size === 0,
@@ -294,22 +317,36 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       const branches = await octokit.paginate(octokit.rest.repos.listBranches, { ...r(repo), per_page: 100 });
       const pulls = await octokit.paginate(octokit.rest.pulls.list, { ...r(repo), state: 'all', per_page: 100 });
       const fullName = `${owner}/${repo}`.toLowerCase();
-      const prState = new Map<string, BranchPrState>();
+      const prsByRef = new Map<string, { state: BranchPrState; sha: string }[]>();
       for (const p of pulls) {
         if (p.head.repo?.full_name?.toLowerCase() !== fullName) continue;
-        const s: BranchPrState = p.state === 'open' ? 'open' : p.merged_at ? 'merged' : 'closed';
-        const cur = prState.get(p.head.ref) ?? 'none';
-        if (PR_STATE_RANK[s] > PR_STATE_RANK[cur]) prState.set(p.head.ref, s);
+        const state: BranchPrState = p.state === 'open' ? 'open' : p.merged_at ? 'merged' : 'closed';
+        const list = prsByRef.get(p.head.ref) ?? [];
+        list.push({ state, sha: p.head.sha });
+        prsByRef.set(p.head.ref, list);
       }
+      // An open PR always counts. A merged/closed PR counts only when it was for the current tip,
+      // so a recreated branch never inherits an old merged PR.
+      const prStateFor = (name: string, tip: string): BranchPrState => {
+        let best: BranchPrState = 'none';
+        for (const p of prsByRef.get(name) ?? []) {
+          if (p.state !== 'open' && p.sha !== tip) continue;
+          if (PR_STATE_RANK[p.state] > PR_STATE_RANK[best]) best = p.state;
+        }
+        return best;
+      };
       const out: BranchInfo[] = [];
       for (const b of branches) {
         const { data: c } = await octokit.rest.repos.getCommit({ ...r(repo), ref: b.commit.sha });
+        const date = c.commit.committer?.date;
+        // Without a committer date the branch age is unknown: skip it rather than guess.
+        if (!date) continue;
         out.push({
           name: b.name,
           sha: b.commit.sha,
           protected: b.protected === true,
-          lastCommitAt: c.commit.committer?.date ?? c.commit.author?.date ?? new Date(0).toISOString(),
-          prState: prState.get(b.name) ?? 'none',
+          lastCommitAt: date,
+          prState: prStateFor(b.name, b.commit.sha),
         });
       }
       return out;
@@ -326,14 +363,15 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       for (const a of dep ?? []) {
         const pkg = a.dependency?.package?.name ?? 'unknown';
         const rule = a.security_advisory?.ghsa_id ?? `alert-${a.number}`;
-        const location = `${a.dependency?.manifest_path ?? ''}#${pkg}`;
+        const location = String(a.number);
+        const manifest = a.dependency?.manifest_path;
         findings.push({
           id: findingId(repo, 'dependabot-alert', rule, location),
           repo,
           source: 'dependabot-alert',
           rule,
           severity: dependabotSeverity(a.security_advisory?.severity ?? a.security_vulnerability?.severity),
-          title: `${pkg}: ${a.security_advisory?.summary ?? rule}`,
+          title: `${pkg}: ${a.security_advisory?.summary ?? rule}${manifest ? ` (${manifest})` : ''}`,
           location,
           url: a.html_url,
         });
@@ -346,27 +384,33 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       for (const a of cs ?? []) {
         const rule = a.rule.id ?? a.rule.name ?? `alert-${a.number}`;
         const loc = a.most_recent_instance?.location;
-        const location = loc?.path ? `${loc.path}${loc.start_line ? `:${loc.start_line}` : ''}` : `#${a.number}`;
+        const where = loc?.path ? `${loc.path}${loc.start_line ? `:${loc.start_line}` : ''}` : '';
+        const location = String(a.number);
         findings.push({
           id: findingId(repo, 'code-scanning', rule, location),
           repo,
           source: 'code-scanning',
           rule,
           severity: codeScanningSeverity(a.rule.security_severity_level, a.rule.severity),
-          title: a.rule.description ?? rule,
+          title: `${a.rule.description ?? rule}${where ? ` (${where})` : ''}`,
           location,
           url: a.html_url,
         });
       }
 
       const ss = await orOn([403, 404], null, () =>
-        octokit.paginate(octokit.rest.secretScanning.listAlertsForRepo, { ...r(repo), state: 'open', per_page: 100 }),
+        octokit.paginate(octokit.rest.secretScanning.listAlertsForRepo, {
+          ...r(repo),
+          state: 'open',
+          hide_secret: true,
+          per_page: 100,
+        }),
       );
       if (ss === null) disabled.secretScanning = true;
       for (const a of ss ?? []) {
         // Never copy `a.secret` (the secret value) into a finding.
         const rule = a.secret_type ?? 'secret';
-        const location = `#${a.number}`;
+        const location = String(a.number);
         findings.push({
           id: findingId(repo, 'secret-scanning', rule, location),
           repo,
@@ -429,7 +473,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       await octokit.rest.issues.createComment({
         ...r(repo),
         issue_number: pr,
-        body: `gh-maintainer: approval closed without merging. Reason: ${reason}`,
+        body: approvalClosedBody(reason),
       });
     },
 

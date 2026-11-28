@@ -164,12 +164,12 @@ test('listBranches pages branches, reads commit dates and maps prState with prec
     .get(`${R}/pulls`)
     .query((q) => q.state === 'all')
     .reply(200, [
-      { number: 1, state: 'closed', merged_at: null, head: { ref: 'feat/a', repo: mine } },
-      { number: 2, state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feat/a', repo: mine } },
-      { number: 3, state: 'open', merged_at: null, head: { ref: 'feat/b', repo: mine } },
-      { number: 4, state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feat/b', repo: mine } },
-      { number: 5, state: 'open', merged_at: null, head: { ref: 'feat/c', repo: { full_name: 'fork/r' } } },
-      { number: 6, state: 'open', merged_at: null, head: { ref: 'gone', repo: null } },
+      { number: 1, state: 'closed', merged_at: null, head: { ref: 'feat/a', sha: 's-a', repo: mine } },
+      { number: 2, state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feat/a', sha: 's-a', repo: mine } },
+      { number: 3, state: 'open', merged_at: null, head: { ref: 'feat/b', sha: 'older', repo: mine } },
+      { number: 4, state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feat/b', sha: 's-b', repo: mine } },
+      { number: 5, state: 'open', merged_at: null, head: { ref: 'feat/c', sha: 's-c', repo: { full_name: 'fork/r' } } },
+      { number: 6, state: 'open', merged_at: null, head: { ref: 'gone', sha: 'x', repo: null } },
     ]);
   const branches = await gh().listBranches('r');
   expect(branches).toEqual([
@@ -221,7 +221,7 @@ test('listAlerts maps all three sources to findings without the secret value', a
     ]);
   nock(API)
     .get(`${R}/secret-scanning/alerts`)
-    .query((q) => q.state === 'open')
+    .query((q) => q.state === 'open' && q.hide_secret === 'true')
     .reply(200, [
       {
         number: 5,
@@ -237,15 +237,17 @@ test('listAlerts maps all three sources to findings without the secret value', a
   expect(JSON.stringify(findings)).not.toContain('SUPERSECRET');
   const by = Object.fromEntries(findings.map((f) => [f.rule, f]));
   expect(by['GHSA-1']).toMatchObject({ repo: 'r', source: 'dependabot-alert', severity: 'medium', url: 'https://github.com/x/1' });
-  expect(by['GHSA-1']?.id).toBe(findingId('r', 'dependabot-alert', 'GHSA-1', by['GHSA-1']?.location));
-  expect(by['js/xss']).toMatchObject({ source: 'code-scanning', severity: 'high', location: 'src/a.ts:12' });
-  expect(by['js/xss']?.id).toBe(findingId('r', 'code-scanning', 'js/xss', 'src/a.ts:12'));
+  expect(by['GHSA-1']?.id).toBe(findingId('r', 'dependabot-alert', 'GHSA-1', '1'));
+  expect(by['GHSA-1']?.title).toContain('package-lock.json');
+  expect(by['js/xss']).toMatchObject({ source: 'code-scanning', severity: 'high', location: '2' });
+  expect(by['js/xss']?.id).toBe(findingId('r', 'code-scanning', 'js/xss', '2'));
+  expect(by['js/xss']?.title).toContain('src/a.ts:12');
   expect(by['js/sqli']?.severity).toBe('critical');
   expect(by['js/note']?.severity).toBe('low');
   const s = by['github_personal_access_token'];
   expect(s).toMatchObject({ source: 'secret-scanning', severity: 'high', url: 'https://github.com/x/5' });
   expect(s?.title).toContain('GitHub Personal Access Token');
-  expect(s?.id).toBe(findingId('r', 'secret-scanning', 'github_personal_access_token', s?.location));
+  expect(s?.id).toBe(findingId('r', 'secret-scanning', 'github_personal_access_token', '5'));
 });
 
 test('listAlerts 403/404 on an endpoint marks it disabled and does not throw', async () => {
@@ -416,4 +418,81 @@ test('deleteBranch URL-encodes the ref', async () => {
   const scope = nock(API).delete(`${R}/git/refs/heads/feature/a%20b`).reply(204);
   await gh().deleteBranch('r', 'feature/a b');
   expect(scope.isDone()).toBe(true);
+});
+
+test('recreated branch does not inherit a merged PR on an older sha', async () => {
+  nock(API)
+    .get(`${R}/branches`)
+    .query(true)
+    .reply(200, [{ name: 'feature/x', protected: false, commit: { sha: 'new-tip' } }]);
+  nock(API)
+    .get(`${R}/commits/new-tip`)
+    .reply(200, { sha: 'new-tip', commit: { committer: { date: '2026-11-01T00:00:00Z' } } });
+  nock(API)
+    .get(`${R}/pulls`)
+    .query((q) => q.state === 'all')
+    .reply(200, [
+      { number: 1, state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feature/x', sha: 'old-tip', repo: { full_name: `${OWNER}/r` } } },
+    ]);
+  const [b] = await gh().listBranches('r');
+  expect(b?.prState).toBe('none');
+});
+
+test('listBranches skips a branch whose commit lacks committer.date', async () => {
+  nock(API)
+    .get(`${R}/branches`)
+    .query(true)
+    .reply(200, [
+      { name: 'a', protected: false, commit: { sha: 's1' } },
+      { name: 'b', protected: false, commit: { sha: 's2' } },
+    ]);
+  nock(API).get(`${R}/commits/s1`).reply(200, { sha: 's1', commit: { committer: null, author: { date: '2020-01-01T00:00:00Z' } } });
+  nock(API).get(`${R}/commits/s2`).reply(200, { sha: 's2', commit: { committer: { date: '2026-01-01T00:00:00Z' } } });
+  nock(API).get(`${R}/pulls`).query(true).reply(200, []);
+  const branches = await gh().listBranches('r');
+  expect(branches.map((x) => x.name)).toEqual(['b']);
+});
+
+test('listRepos surfaces a missing default branch as an empty string', async () => {
+  nock(API).get(`/users/${OWNER}`).reply(200, { login: OWNER, type: 'User' });
+  nock(API)
+    .get('/user/repos')
+    .query(true)
+    .reply(200, [{ name: 'e', archived: false, fork: false, size: 0, owner: { login: OWNER } }]);
+  const [repo] = await gh().listRepos(OWNER);
+  expect(repo?.defaultBranch).toBe('');
+});
+
+test('secondary rate limit 403 without retry-after on an alerts endpoint throws RateLimitedError', async () => {
+  nock(API)
+    .get(`${R}/dependabot/alerts`)
+    .query(true)
+    .reply(403, { message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' }, { 'x-ratelimit-remaining': '4000' });
+  await expect(gh().listAlerts('r')).rejects.toBeInstanceOf(RateLimitedError);
+});
+
+test('secondary rate limit 403 on the protection endpoint throws RateLimitedError', async () => {
+  nock(API).get(R).reply(200, { size: 3 });
+  nock(API)
+    .get(`${R}/branches/main/protection`)
+    .reply(403, { message: 'You have exceeded a secondary rate limit.' }, { 'x-ratelimit-remaining': '4000' });
+  await expect(gh().hygiene('r', 'main')).rejects.toBeInstanceOf(RateLimitedError);
+});
+
+test('check-run conclusions: cancelled/skipped/neutral ignored, action_required pending', async () => {
+  nock(API).get(`${R}/pulls`).query(true).reply(200, [pull(1, 'dependabot[bot]'), pull(2, 'dependabot[bot]')]);
+  nock(API).get(`${R}/pulls/1`).reply(200, pull(1, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean' }));
+  nock(API).get(`${R}/pulls/2`).reply(200, pull(2, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean' }));
+  mockChecks('sha1', [
+    { status: 'completed', conclusion: 'success' },
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'neutral' },
+    { status: 'completed', conclusion: 'skipped' },
+  ]);
+  mockChecks('sha2', [
+    { status: 'completed', conclusion: 'success' },
+    { status: 'completed', conclusion: 'action_required' },
+  ]);
+  const prs = await gh().listDependabotPrs('r');
+  expect(prs.map((p) => p.checks)).toEqual(['success', 'pending']);
 });

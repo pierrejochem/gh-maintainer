@@ -34,6 +34,7 @@ export function buildServer(opts: BuildServerOptions): FastifyInstance {
     db: opts.db,
     hub: opts.hub ?? createSseHub(),
     eventToken: opts.eventToken,
+    gh: opts.gh,
     ...(opts.pingIntervalMs !== undefined ? { pingIntervalMs: opts.pingIntervalMs } : {}),
   });
   if (opts.staticDir !== undefined) {

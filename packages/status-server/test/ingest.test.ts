@@ -111,6 +111,17 @@ test('approval.requested upserts an open approval; pr.merged closes it; a re-req
   expect(rows('SELECT COUNT(*) AS n FROM approvals')).toEqual([{ n: 1 }]);
 });
 
+test('approval.rejected and approval.closed set the approval status', () => {
+  const req = { pr: 7, title: 'Bump x', url: 'https://github.com/pierrejochem/r/pull/7', reason: 'major' };
+  run([ev('approval.requested', req, 'r'), ev('approval.requested', { ...req, pr: 8 }, 'r')]);
+  run([ev('approval.rejected', { pr: 7, reason: 'no' }, 'r'), ev('approval.closed', { pr: 8, reason: 'pr closed' }, 'r')]);
+  expect(rows('SELECT id, status FROM approvals ORDER BY id')).toEqual([
+    { id: 'r#7', status: 'rejected' },
+    { id: 'r#8', status: 'closed' },
+  ]);
+  expect(getState(db).approvals).toEqual([]);
+});
+
 test('pr.merged without an approval creates none', () => {
   run([ev('pr.merged', { pr: 3, title: 't' }, 'r')]);
   expect(rows('SELECT COUNT(*) AS n FROM approvals')).toEqual([{ n: 0 }]);

@@ -1,7 +1,11 @@
 import type { AgentEvent } from '@ghm/core';
+import type { GitHub } from '@ghm/github';
+import { RateLimitedError } from '@ghm/github';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import type { ApprovalResult } from './approve.js';
+import { approve, GitHubCallError, reject } from './approve.js';
 import type { Db } from './db.js';
 import { getState, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
@@ -20,10 +24,15 @@ const envelope = z.object({
 });
 const eventsBody = z.union([envelope, z.array(envelope).max(MAX_EVENTS_PER_REQUEST)]);
 
+export const MAX_REJECT_REASON = 500;
+const rejectBody = z.object({ reason: z.string().max(MAX_REJECT_REASON).optional() });
+
 export interface RouteContext {
   db: Db;
   hub: SseHub;
   eventToken: string;
+  /** Real (non dry-run) client: /approve merges even in a dry run. */
+  gh: GitHub;
   pingIntervalMs?: number;
 }
 
@@ -48,6 +57,12 @@ function requestedLastEventId(req: FastifyRequest): number | undefined | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
+/** True when the media type (ignoring parameters such as charset) is application/json. */
+export function isJsonContentType(header: unknown): boolean {
+  if (typeof header !== 'string') return false;
+  return header.split(';', 1)[0]!.trim().toLowerCase() === 'application/json';
+}
+
 export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   const { db, hub } = ctx;
   /** Cleanup functions of the open SSE responses (ended on server close). */
@@ -67,6 +82,45 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     if (status < 500) return reply.send(err);
     req.log.error({ err }, 'request failed');
     return reply.code(status).send({ error: 'internal error' });
+  });
+
+  // UI routes sit behind ingress basic auth only. A cross-site form POST cannot
+  // send application/json without a CORS preflight (which we never answer),
+  // so requiring it blocks CSRF. onRequest: checked before the body is parsed.
+  const requireJson = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    if (!isJsonContentType(req.headers['content-type'])) {
+      await reply.code(415).send({ error: 'content-type must be application/json' });
+    }
+  };
+
+  /** Sends an approval result, or maps a GitHub failure to 503/502 (never echoing GitHub's message). */
+  const respond = async (req: FastifyRequest, reply: FastifyReply, run: () => Promise<ApprovalResult>): Promise<FastifyReply> => {
+    let result: ApprovalResult;
+    try {
+      result = await run();
+    } catch (err) {
+      if (!(err instanceof GitHubCallError)) throw err;
+      if (err.cause instanceof RateLimitedError) {
+        req.log.warn({ err: err.cause }, 'github rate limited');
+        return reply.code(503).send({ error: 'github rate limited' });
+      }
+      req.log.error({ err: err.cause }, 'github call failed');
+      return reply.code(502).send({ error: 'github error' });
+    }
+    if (result.ok) return reply.code(200).send({ ok: true });
+    return reply.code(result.status).send({ ok: false, reason: result.reason });
+  };
+
+  // :id is the URL-encoded `repo#pr`; Fastify has already percent-decoded it.
+  app.post<{ Params: { id: string } }>('/approve/:id', { onRequest: requireJson }, (req, reply) =>
+    respond(req, reply, () => approve(db, ctx.gh, req.params.id, hub.publish)),
+  );
+
+  app.post<{ Params: { id: string } }>('/reject/:id', { onRequest: requireJson }, async (req, reply) => {
+    const parsed = rejectBody.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid body', issues: parsed.error.issues });
+    const reason = parsed.data.reason?.trim() || 'rejected';
+    return respond(req, reply, () => reject(db, ctx.gh, req.params.id, reason, hub.publish));
   });
 
   app.get('/healthz', async () => ({ ok: true }));

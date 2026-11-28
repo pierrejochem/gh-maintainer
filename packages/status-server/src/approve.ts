@@ -1,0 +1,102 @@
+import type { AgentEvent, StoredEvent } from '@ghm/core';
+import type { GitHub } from '@ghm/github';
+import type { Db } from './db.js';
+import { getApproval } from './db.js';
+import { ingest } from './ingest.js';
+
+export type ApprovalResult = { ok: true } | { ok: false; status: 404 | 409; reason: string };
+
+/** Wraps any error thrown by a GitHub call, so the route can tell it from a server bug. */
+export class GitHubCallError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'GitHubCallError';
+  }
+}
+
+/**
+ * Ids with an approve or reject in flight. Shared by approve and reject, so a
+ * reject cannot slip in while a merge is running (and vice versa).
+ */
+const defaultInFlight = new Set<string>();
+
+async function call<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw new GitHubCallError(err);
+  }
+}
+
+function emit(db: Db, publish: (e: StoredEvent) => void, repo: string, type: AgentEvent['type'], data: Record<string, unknown>): void {
+  ingest(db, [{ runId: 'server', ts: new Date().toISOString(), type, repo, data }], publish);
+}
+
+const fail = (status: 404 | 409, reason: string): ApprovalResult => ({ ok: false, status, reason });
+
+/**
+ * Looks the approval up, checks it is open and takes the per-id lock, then
+ * runs `action`. The lock is always released.
+ */
+async function withOpenApproval(
+  db: Db,
+  id: string,
+  inFlight: Set<string>,
+  action: (a: { repo: string; pr: number; title: string }) => Promise<ApprovalResult>,
+): Promise<ApprovalResult> {
+  const approval = getApproval(db, id);
+  if (!approval) return fail(404, 'approval not found');
+  if (approval.status !== 'open') return fail(409, 'approval not open');
+  if (inFlight.has(id)) return fail(409, 'approval in progress');
+  inFlight.add(id);
+  try {
+    return await action(approval);
+  } finally {
+    inFlight.delete(id);
+  }
+}
+
+/**
+ * Squash-merges the PR of an open approval when it is still open, green and
+ * mergeable. A PR merged or closed by a human closes the approval (409).
+ * GitHub failures throw GitHubCallError and leave the approval open.
+ */
+export function approve(db: Db, gh: GitHub, id: string, publish: (e: StoredEvent) => void, inFlight: Set<string> = defaultInFlight): Promise<ApprovalResult> {
+  return withOpenApproval(db, id, inFlight, async ({ repo, pr, title }) => {
+    const details = await call(() => gh.getPr(repo, pr));
+    if (details.merged) {
+      emit(db, publish, repo, 'approval.closed', { pr, reason: 'pr already merged' });
+      return fail(409, 'pr already merged');
+    }
+    if (details.state === 'closed') {
+      emit(db, publish, repo, 'approval.closed', { pr, reason: 'pr closed' });
+      return fail(409, 'pr closed');
+    }
+    if (details.checks !== 'success') return fail(409, 'checks not green');
+    if (details.mergeable !== true) return fail(409, 'not mergeable');
+
+    await call(() => gh.mergePr(repo, pr, 'squash'));
+    emit(db, publish, repo, 'pr.merged', { pr, title });
+    return { ok: true };
+  });
+}
+
+/**
+ * Rejects an open approval: posts the closing comment (the PR itself stays
+ * open) and marks the approval rejected. A GitHub failure throws
+ * GitHubCallError and leaves the approval open.
+ */
+export function reject(
+  db: Db,
+  gh: GitHub,
+  id: string,
+  reason: string,
+  publish: (e: StoredEvent) => void,
+  inFlight: Set<string> = defaultInFlight,
+): Promise<ApprovalResult> {
+  return withOpenApproval(db, id, inFlight, async ({ repo, pr }) => {
+    await call(() => gh.closeApprovalComment(repo, pr, reason));
+    emit(db, publish, repo, 'approval.rejected', { pr, reason });
+    return { ok: true };
+  });
+}

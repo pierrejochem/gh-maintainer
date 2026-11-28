@@ -1,3 +1,4 @@
+export * from './approve.js';
 export * from './db.js';
 export * from './ingest.js';
 export * from './routes.js';

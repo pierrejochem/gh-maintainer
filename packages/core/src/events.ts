@@ -14,6 +14,8 @@ export type EventType =
   | 'pr.fix_pushed'
   | 'pr.fix_failed'
   | 'approval.requested'
+  | 'approval.rejected'
+  | 'approval.closed'
   | 'branch.deleted'
   | 'finding.new'
   | 'finding.resolved'
@@ -45,6 +47,12 @@ export interface ApprovalRequestedData {
   title: string;
   url: string;
   reason: ApprovalReason;
+}
+
+/** `data` payload of the server-emitted `approval.rejected` and `approval.closed` events. */
+export interface ApprovalEndedData {
+  pr: number;
+  reason: string;
 }
 
 export interface Approval {

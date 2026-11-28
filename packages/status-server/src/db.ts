@@ -150,6 +150,11 @@ export function getState(db: Db): StateSnapshot {
   return { run: run ? toRun(run) : null, repos, approvals, findings: openFindings(db), lastEventId: lastEventId(db) };
 }
 
+/** One approval by id (`repo#pr`), whatever its status. */
+export function getApproval(db: Db, id: string): Approval | undefined {
+  return db.prepare('SELECT id, repo, pr, title, url, reason, status FROM approvals WHERE id = ?').get(id) as Approval | undefined;
+}
+
 /** Deletes events older than `days` days before `now`. Returns the number deleted. */
 export function pruneEvents(db: Db, now: Date, days = 30): number {
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();

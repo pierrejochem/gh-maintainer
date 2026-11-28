@@ -109,6 +109,14 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       return [];
     }
 
+    case 'approval.rejected':
+    case 'approval.closed': {
+      const repo = needRepo(e);
+      const status = e.type === 'approval.rejected' ? 'rejected' : 'closed';
+      db.prepare('UPDATE approvals SET status = ? WHERE id = ?').run(status, `${repo}#${needPr(e)}`);
+      return [];
+    }
+
     case 'pr.fix_pushed':
     case 'pr.fix_failed': {
       const repo = needRepo(e);

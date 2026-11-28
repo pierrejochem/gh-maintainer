@@ -1,0 +1,301 @@
+import type { AgentEvent, StoredEvent } from '@ghm/core';
+import type { GitHub, PrDetails } from '@ghm/github';
+import { RateLimitedError } from '@ghm/github';
+import type { FastifyInstance } from 'fastify';
+import { Writable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Db, SseHub } from '../src/index.js';
+import { approve, buildServer, createSseHub, getEventsAfter, ingest, openDb, reject } from '../src/index.js';
+
+const ID = 'r#7';
+const URL_ID = encodeURIComponent(ID); // r%237
+const JSON_HEADERS = { 'content-type': 'application/json' };
+
+let db: Db;
+let published: StoredEvent[];
+const publish = (e: StoredEvent): void => void published.push(e);
+
+function pr(over: Partial<PrDetails> = {}): PrDetails {
+  return { number: 7, title: 'Bump x', body: '', checks: 'success', mergeable: true, conflict: false, state: 'open', merged: false, headRef: 'dependabot/x', ...over };
+}
+
+type Fake = GitHub & { getPr: ReturnType<typeof vi.fn>; mergePr: ReturnType<typeof vi.fn>; closeApprovalComment: ReturnType<typeof vi.fn>; comment: ReturnType<typeof vi.fn> };
+
+function fakeGh(details: PrDetails | (() => Promise<PrDetails>) = pr()): Fake {
+  return {
+    getPr: vi.fn(typeof details === 'function' ? details : async () => details),
+    mergePr: vi.fn(async () => {}),
+    closeApprovalComment: vi.fn(async () => {}),
+    comment: vi.fn(async () => {}),
+  } as unknown as Fake;
+}
+
+function request(repo = 'r', n = 7): void {
+  const e: AgentEvent = { runId: 'run-1', ts: '2026-11-28T10:00:00.000Z', type: 'approval.requested', repo, data: { pr: n, title: 'Bump x', url: `https://github.com/o/${repo}/pull/${n}`, reason: 'major' } };
+  ingest(db, [e], () => {});
+}
+
+function status(id = ID): string | undefined {
+  return (db.prepare('SELECT status FROM approvals WHERE id = ?').get(id) as { status: string } | undefined)?.status;
+}
+
+beforeEach(() => {
+  db = openDb(':memory:');
+  published = [];
+  request();
+});
+
+describe('approve()', () => {
+  test('open approval, green and mergeable PR: squash-merges once, status merged, pr.merged published', async () => {
+    const gh = fakeGh();
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: true });
+    expect(gh.getPr).toHaveBeenCalledWith('r', 7);
+    expect(gh.mergePr).toHaveBeenCalledTimes(1);
+    expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash');
+    expect(status()).toBe('merged');
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ runId: 'server', type: 'pr.merged', repo: 'r', data: { pr: 7, title: 'Bump x' } });
+    expect(published[0]!.id).toBeGreaterThan(1);
+    expect(Number.isNaN(Date.parse(published[0]!.ts))).toBe(false);
+    // stored, so SSE replay sees it too
+    expect(getEventsAfter(db, 1, 10).map((e) => e.type)).toEqual(['pr.merged']);
+  });
+
+  test('checks failure: 409 checks not green, still open, no merge', async () => {
+    const gh = fakeGh(pr({ checks: 'failure' }));
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'checks not green' });
+    expect(gh.mergePr).not.toHaveBeenCalled();
+    expect(status()).toBe('open');
+    expect(published).toEqual([]);
+  });
+
+  test('checks pending: 409 checks not green', async () => {
+    expect(await approve(db, fakeGh(pr({ checks: 'pending' })), ID, publish)).toEqual({ ok: false, status: 409, reason: 'checks not green' });
+    expect(status()).toBe('open');
+  });
+
+  test.each([false, null])('mergeable %s: 409 not mergeable, still open', async (mergeable) => {
+    const gh = fakeGh(pr({ mergeable }));
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'not mergeable' });
+    expect(gh.mergePr).not.toHaveBeenCalled();
+    expect(status()).toBe('open');
+  });
+
+  test('PR already merged by a human: 409 pr already merged, approval closed', async () => {
+    const gh = fakeGh(pr({ state: 'closed', merged: true }));
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'pr already merged' });
+    expect(gh.mergePr).not.toHaveBeenCalled();
+    expect(status()).toBe('closed');
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ runId: 'server', type: 'approval.closed', repo: 'r', data: { pr: 7, reason: 'pr already merged' } });
+  });
+
+  test('PR closed by a human: 409 pr closed, approval closed', async () => {
+    const gh = fakeGh(pr({ state: 'closed', merged: false }));
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'pr closed' });
+    expect(gh.mergePr).not.toHaveBeenCalled();
+    expect(status()).toBe('closed');
+    expect(published[0]).toMatchObject({ type: 'approval.closed', data: { pr: 7, reason: 'pr closed' } });
+  });
+
+  test('second approve on a merged approval: 409 approval not open, mergePr not called again', async () => {
+    const gh = fakeGh();
+    await approve(db, gh, ID, publish);
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'approval not open' });
+    expect(gh.mergePr).toHaveBeenCalledTimes(1);
+    expect(gh.getPr).toHaveBeenCalledTimes(1);
+  });
+
+  test('unknown id: 404 approval not found, GitHub untouched', async () => {
+    const gh = fakeGh();
+    expect(await approve(db, gh, 'r#99', publish)).toEqual({ ok: false, status: 404, reason: 'approval not found' });
+    expect(gh.getPr).not.toHaveBeenCalled();
+  });
+
+  test('concurrent second approve: 409 approval in progress, merged once', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const gh = fakeGh(async () => {
+      await gate;
+      return pr();
+    });
+    const first = approve(db, gh, ID, publish);
+    const second = await approve(db, gh, ID, publish);
+    expect(second).toEqual({ ok: false, status: 409, reason: 'approval in progress' });
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(gh.mergePr).toHaveBeenCalledTimes(1);
+  });
+
+  test('the lock is released after a GitHub error', async () => {
+    const gh = fakeGh();
+    gh.mergePr.mockRejectedValueOnce(new Error('boom'));
+    await expect(approve(db, gh, ID, publish)).rejects.toThrow();
+    expect(status()).toBe('open');
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: true });
+  });
+});
+
+describe('reject()', () => {
+  test('posts the closing comment, status rejected, PR not closed or merged', async () => {
+    const gh = fakeGh();
+    expect(await reject(db, gh, ID, 'not now', publish)).toEqual({ ok: true });
+    expect(gh.closeApprovalComment).toHaveBeenCalledWith('r', 7, 'not now');
+    expect(gh.mergePr).not.toHaveBeenCalled();
+    expect(gh.getPr).not.toHaveBeenCalled();
+    expect(status()).toBe('rejected');
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ runId: 'server', type: 'approval.rejected', repo: 'r', data: { pr: 7, reason: 'not now' } });
+  });
+
+  test('unknown id: 404; not open: 409', async () => {
+    const gh = fakeGh();
+    expect(await reject(db, gh, 'r#99', 'x', publish)).toEqual({ ok: false, status: 404, reason: 'approval not found' });
+    await reject(db, gh, ID, 'x', publish);
+    expect(await reject(db, gh, ID, 'x', publish)).toEqual({ ok: false, status: 409, reason: 'approval not open' });
+    expect(gh.closeApprovalComment).toHaveBeenCalledTimes(1);
+  });
+
+  test('a failed comment leaves the approval open', async () => {
+    const gh = fakeGh();
+    gh.closeApprovalComment.mockRejectedValueOnce(new Error('boom'));
+    await expect(reject(db, gh, ID, 'x', publish)).rejects.toThrow();
+    expect(status()).toBe('open');
+    expect(published).toEqual([]);
+  });
+});
+
+describe('routes', () => {
+  let hub: SseHub;
+  let app: FastifyInstance;
+  let gh: Fake;
+  let logs: string;
+
+  const post = (url: string, payload: unknown = {}, headers: Record<string, string> = JSON_HEADERS) =>
+    app.inject({ method: 'POST', url, headers, payload: typeof payload === 'string' ? payload : JSON.stringify(payload) });
+
+  beforeEach(() => {
+    hub = createSseHub();
+    gh = fakeGh();
+    logs = '';
+    const logStream = new Writable({ write: (c: Buffer, _e, cb) => ((logs += c.toString()), cb()) });
+    app = buildServer({ db, eventToken: 'tok', gh, hub, logStream });
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  test('POST /approve/:id merges and publishes to SSE subscribers', async () => {
+    const seen: StoredEvent[] = [];
+    hub.subscribe((e) => seen.push(e));
+    const res = await post(`/approve/${URL_ID}`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash');
+    expect(seen.map((e) => e.type)).toEqual(['pr.merged']);
+    expect(status()).toBe('merged');
+  });
+
+  test('approve needs no bearer token', async () => {
+    expect((await post(`/approve/${URL_ID}`)).statusCode).toBe(200);
+  });
+
+  test('a repo#pr id with an encoded slash or hash resolves', async () => {
+    request('my.repo-x', 12);
+    const res = await post(`/approve/${encodeURIComponent('my.repo-x#12')}`);
+    expect(res.statusCode).toBe(200);
+    expect(gh.getPr).toHaveBeenCalledWith('my.repo-x', 12);
+  });
+
+  test('404 and 409 use {ok:false, reason}', async () => {
+    let res = await post(`/approve/${encodeURIComponent('r#99')}`);
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ ok: false, reason: 'approval not found' });
+
+    gh.getPr.mockResolvedValueOnce(pr({ checks: 'failure' }));
+    res = await post(`/approve/${URL_ID}`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ ok: false, reason: 'checks not green' });
+  });
+
+  test('stale approval clicked twice: second is 409 approval not open', async () => {
+    expect((await post(`/approve/${URL_ID}`)).statusCode).toBe(200);
+    const res = await post(`/approve/${URL_ID}`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ ok: false, reason: 'approval not open' });
+    expect(gh.mergePr).toHaveBeenCalledTimes(1);
+  });
+
+  test('rate limit maps to 503, approval stays open', async () => {
+    gh.mergePr.mockRejectedValueOnce(new RateLimitedError('GitHub rate limit exhausted on PUT /repos/o/r/pulls/7/merge'));
+    const res = await post(`/approve/${URL_ID}`);
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ error: 'github rate limited' });
+    expect(status()).toBe('open');
+  });
+
+  test('other GitHub errors map to 502 without leaking the message, and are logged', async () => {
+    gh.getPr.mockRejectedValueOnce(new Error('secret-ish upstream detail'));
+    const res = await post(`/approve/${URL_ID}`);
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'github error' });
+    expect(res.body).not.toContain('secret-ish');
+    expect(logs).toContain('secret-ish upstream detail');
+    expect(status()).toBe('open');
+  });
+
+  test('cross-site guard: text/plain is 415 and nothing happens', async () => {
+    for (const url of [`/approve/${URL_ID}`, `/reject/${URL_ID}`]) {
+      const res = await post(url, '{}', { 'content-type': 'text/plain' });
+      expect(res.statusCode, url).toBe(415);
+    }
+    const form = await post(`/approve/${URL_ID}`, 'a=1', { 'content-type': 'application/x-www-form-urlencoded' });
+    expect(form.statusCode).toBe(415);
+    expect(gh.getPr).not.toHaveBeenCalled();
+    expect(gh.closeApprovalComment).not.toHaveBeenCalled();
+    expect(status()).toBe('open');
+  });
+
+  test('application/json with a charset parameter is accepted', async () => {
+    expect((await post(`/approve/${URL_ID}`, {}, { 'content-type': 'application/json; charset=utf-8' })).statusCode).toBe(200);
+  });
+
+  test('POST /reject/:id posts the comment and rejects', async () => {
+    const res = await post(`/reject/${URL_ID}`, { reason: 'too risky' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(gh.closeApprovalComment).toHaveBeenCalledWith('r', 7, 'too risky');
+    expect(gh.mergePr).not.toHaveBeenCalled();
+    expect(status()).toBe('rejected');
+  });
+
+  test('reject without a reason uses "rejected"', async () => {
+    expect((await post(`/reject/${URL_ID}`, {})).statusCode).toBe(200);
+    expect(gh.closeApprovalComment).toHaveBeenCalledWith('r', 7, 'rejected');
+  });
+
+  test('reject reason over 500 characters or not a string is 400', async () => {
+    for (const body of [{ reason: 'x'.repeat(501) }, { reason: 5 }]) {
+      const res = await post(`/reject/${URL_ID}`, body);
+      expect(res.statusCode, JSON.stringify(body).slice(0, 40)).toBe(400);
+    }
+    expect((await post(`/reject/${URL_ID}`, { reason: 'x'.repeat(500) })).statusCode).toBe(200);
+  });
+
+  test('reject 404/409 and rate limit', async () => {
+    let res = await post(`/reject/${encodeURIComponent('r#99')}`);
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ ok: false, reason: 'approval not found' });
+
+    gh.closeApprovalComment.mockRejectedValueOnce(new RateLimitedError('limit'));
+    res = await post(`/reject/${URL_ID}`);
+    expect(res.statusCode).toBe(503);
+    expect(status()).toBe('open');
+
+    await post(`/reject/${URL_ID}`);
+    res = await post(`/reject/${URL_ID}`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ ok: false, reason: 'approval not open' });
+  });
+});

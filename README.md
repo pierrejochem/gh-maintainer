@@ -2,7 +2,7 @@
   <img src="media/banner.png" alt="gh-maintainer: autonomous maintenance for your repositories, every two hours" width="100%">
 </p>
 
-<!-- badges -->
+[![CI](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml) [![Release](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-0E6670.svg)](LICENSE)
 
 **gh-maintainer** is an autonomous maintenance agent for your GitHub repositories. It runs as a Kubernetes CronJob every 2 hours and streams its work live to a web widget and a desktop tray.
 
@@ -69,7 +69,7 @@ packages/
   status-server/   event ingest, SQLite store, SSE stream, approve/reject
   widget-web/      the compact web widget (React, Vite)
   widget-desktop/  Tauri tray app (tray-core in Rust, src-tauri shell)
-deploy/            Kubernetes manifests (kustomize)
+deploy/            Kubernetes manifests (kustomize: base/, overlays/ghcr)
 docker/            Dockerfiles for the agent and the status server
 scripts/           image build and sandbox seeding
 docs/              runbook

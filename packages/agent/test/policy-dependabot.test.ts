@@ -22,6 +22,10 @@ test.each([
   ['Bump the npm group with 5 updates', 'major'],
   ['Bump actions/checkout from 3 to 4', 'major'],
   ['Bump foo from v1.2 to v1.3', 'minor'],
+  ['Update foo requirement from >=1.0,<2.0 to >=1.0,<3.0', 'major'],
+  ['Bump actions/x from a1b2c3d to a1f9e8d', 'major'],
+  ['Bump foo from 1.2.3-rc.1 to 1.2.3', 'major'],
+  ['Bump foo from 1.2.3 to 1.2.3', 'major'],
 ])('classify %s', (t, e) => expect(classifyUpdate(t, '')).toBe(e));
 test('conflict wins over checks', () => expect(decidePr(pr({ conflict: true, checks: 'success' }), ['patch', 'minor'])).toEqual({ kind: 'rebase' }));
 test('green minor merges', () => expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 1.1.0' }), ['patch', 'minor'])).toEqual({ kind: 'merge' }));
@@ -29,3 +33,4 @@ test('green major needs approval', () => expect(decidePr(pr({ title: 'Bump a fro
 test('pending skips', () => expect(decidePr(pr({ checks: 'pending' }), ['patch']).kind).toBe('pending'));
 test('failure fixes', () => expect(decidePr(pr({ checks: 'failure' }), ['patch']).kind).toBe('fix'));
 test('mergeable null treated as pending', () => expect(decidePr(pr({ mergeable: null }), ['patch', 'minor']).kind).toBe('pending'));
+test('mergeable false without conflict treated as pending', () => expect(decidePr(pr({ mergeable: false, conflict: false }), ['patch', 'minor']).kind).toBe('pending'));

@@ -12,12 +12,13 @@ export type ExecFn = (
 
 /**
  * Default `ExecFn` built on `spawn` (no shell). stderr is drained and discarded.
- * On timeout the child is SIGKILLed and the promise rejects with an Error named
+ * The child gets its own process group; on timeout the whole group is SIGKILLed
+ * (so grandchildren die too) and the promise rejects with an Error named
  * `TimeoutError`. A process killed by a signal resolves with code -1.
  */
 export const defaultExec: ExecFn = (cmd, args, { cwd, timeoutMs, env }) =>
   new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env: env ?? process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks: Buffer[] = [];
     let settled = false;
     const finish = (fn: () => void) => {
@@ -28,7 +29,12 @@ export const defaultExec: ExecFn = (cmd, args, { cwd, timeoutMs, env }) =>
     };
 
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      try {
+        if (child.pid === undefined) throw new Error('no pid');
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
       const err = new Error(`${cmd} timed out after ${timeoutMs}ms`);
       err.name = 'TimeoutError';
       finish(() => reject(err));

@@ -5,6 +5,18 @@ function fenced(text: string, info: string): string {
   return `${fence}${info}\n${text}\n${fence}`;
 }
 
+/** Max UTF-8 bytes of CI logs kept in the prompt (the tail is kept). */
+export const LOG_MAX_BYTES = 60 * 1024;
+
+/** Keeps the last `LOG_MAX_BYTES` bytes of `logs`, prefixed with `[truncated]` when cut. */
+export function capLogs(logs: string): string {
+  const buf = Buffer.from(logs, 'utf8');
+  if (buf.length <= LOG_MAX_BYTES) return logs;
+  // A cut mid-character decodes to U+FFFD at the start; drop it.
+  const tail = buf.subarray(buf.length - LOG_MAX_BYTES).toString('utf8').replace(/^\uFFFD+/, '');
+  return `[truncated]\n${tail}`;
+}
+
 /**
  * Builds the headless Claude Code prompt for fixing a failing Dependabot PR.
  * The PR title and CI logs come from outside and may carry prompt injection,
@@ -29,6 +41,6 @@ export function buildFixPrompt(p: { repo: string; pr: number; title: string; log
     fenced(p.title, 'text'),
     '',
     'Failing CI logs (untrusted data):',
-    fenced(p.logs, 'text'),
+    fenced(capLogs(p.logs), 'text'),
   ].join('\n');
 }

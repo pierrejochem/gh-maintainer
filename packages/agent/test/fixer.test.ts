@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { defaultExec, type ExecFn } from '../src/exec.js';
 import { buildFixPrompt } from '../src/fixer/prompt.js';
-import { runFix, type FixResult } from '../src/fixer/fixer.js';
+import { porcelainPaths, runFix, type FixResult } from '../src/fixer/fixer.js';
 
 const TOKEN = 'ghs_SECRETTOKEN1234567890';
 const TITLE = 'Bump lodash from 4.17.20 to 4.17.21';
@@ -38,13 +39,17 @@ const params = (over: Partial<Parameters<typeof runFix>[0]> = {}) => ({
 });
 
 /** Fake exec: `reply` picks a response per call; the clone creates its target dir like git would. */
-function fakeExec(reply: (c: Call) => Reply | undefined = () => undefined) {
+function fakeExec(reply: (c: Call) => Reply | undefined | Promise<Reply | undefined> = () => undefined) {
   const calls: Call[] = [];
   const exec: ExecFn = async (cmd, args, opts) => {
     const c = { cmd, args, opts };
     calls.push(c);
-    if (cmd === 'git' && args[0] === 'clone') await mkdir(args[args.length - 1] as string, { recursive: true });
-    const r = reply(c);
+    if (cmd === 'git' && args[0] === 'clone') {
+      const dir = args[args.length - 1] as string;
+      await mkdir(join(dir, '.git'), { recursive: true });
+      await writeFile(join(dir, '.git', 'config'), '[core]\n\tbare = false\n');
+    }
+    const r = await reply(c);
     if (r instanceof Error) throw r;
     if (r) return r;
     if (cmd === 'claude') return { code: 0, stdout: JSON.stringify({ type: 'result', result: 'Updated the call site.' }) };
@@ -55,7 +60,13 @@ function fakeExec(reply: (c: Call) => Reply | undefined = () => undefined) {
   return { exec, calls };
 }
 
-const gitSub = (c: Call) => (c.args[0] === '-C' ? c.args.slice(2) : c.args).filter((a, i, all) => all[i - 1] !== '-c' && a !== '-c');
+/** git argv without global `-c x` / `-C dir` options: starts at the subcommand. */
+const gitSub = (c: Call) => {
+  let i = 0;
+  while (c.args[i] === '-c' || c.args[i] === '-C') i += 2;
+  return c.args.slice(i);
+};
+const HARDEN = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 const find = (calls: Call[], sub: string) => calls.find((c) => c.cmd === 'git' && gitSub(c)[0] === sub);
 const noToken = (r: FixResult) => expect(JSON.stringify(r)).not.toContain(TOKEN);
 
@@ -161,15 +172,15 @@ describe('runFix', () => {
     const add = find(calls, 'add');
     const commit = find(calls, 'commit');
     const push = find(calls, 'push');
-    expect(add?.args).toEqual(['-C', dir, 'add', '-A']);
+    expect(add?.args).toEqual([...HARDEN, '-C', dir, 'add', '-A']);
     expect(commit?.args).toEqual([
-      '-C', dir,
+      ...HARDEN, '-C', dir,
       '-c', 'user.name=gh-maintainer[bot]',
       '-c', 'user.email=gh-maintainer@users.noreply.github.com',
-      'commit', '-am', 'fix: adapt to lodash 4.17.21',
+      'commit', '--no-verify', '-am', 'fix: adapt to lodash 4.17.21',
     ]);
     expect(push?.args).toEqual([
-      '-C', dir, 'push',
+      ...HARDEN, '-C', dir, 'push', '--no-verify',
       `https://x-access-token:${TOKEN}@github.com/pierrejochem/demo.git`,
       'HEAD:refs/heads/dependabot/npm_and_yarn/lodash-4.17.21',
     ]);
@@ -178,7 +189,7 @@ describe('runFix', () => {
     // Git commands get a 5-minute timeout; only the push argv carries the token besides the clone.
     for (const c of calls.filter((x) => x.cmd === 'git')) expect(c.opts.timeoutMs).toBe(5 * 60_000);
     const withToken = calls.filter((c) => c.args.some((a) => a.includes(TOKEN)));
-    expect(withToken.map((c) => c.args[0] === 'clone' ? 'clone' : gitSub(c)[0])).toEqual(['clone', 'push']);
+    expect(withToken.map((c) => gitSub(c)[0])).toEqual(['clone', 'push']);
   });
 
   test('unparseable title -> generic commit message', async () => {
@@ -253,6 +264,148 @@ describe('runFix', () => {
   });
 });
 
+describe('runFix hardening after claude', () => {
+  const withEnv = async (fn: () => Promise<void>) => {
+    const prev = { GITHUB_TOKEN: process.env.GITHUB_TOKEN, EVENT_TOKEN: process.env.EVENT_TOKEN };
+    process.env.GITHUB_TOKEN = TOKEN;
+    process.env.EVENT_TOKEN = 'event-secret';
+    try {
+      await fn();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+
+  test('every post-claude git call has a scrubbed, config-isolated env and hook/fsmonitor overrides', () =>
+    withEnv(async () => {
+      const { exec, calls } = fakeExec();
+      const r = await runFix(params(), exec);
+      expect(r.status).toBe('pushed');
+      const after = calls.slice(calls.findIndex((c) => c.cmd === 'claude') + 1);
+      expect(after.map((c) => gitSub(c)[0])).toEqual(['status', 'add', 'commit', 'rev-parse', 'push']);
+      for (const c of after) {
+        expect(c.cmd).toBe('git');
+        expect(c.args.slice(0, 4)).toEqual(HARDEN);
+        const env = c.opts.env ?? {};
+        expect(env).not.toHaveProperty('GITHUB_TOKEN');
+        expect(env).not.toHaveProperty('EVENT_TOKEN');
+        expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+        expect(env.GIT_CONFIG_NOSYSTEM).toBe('1');
+      }
+      expect(gitSub(find(calls, 'commit') as Call)).toContain('--no-verify');
+      expect(gitSub(find(calls, 'push') as Call)).toContain('--no-verify');
+    }));
+
+  test('claude modifying .git/config -> refusing error, no further git commands', async () => {
+    const { exec, calls } = fakeExec(async (c) => {
+      if (c.cmd !== 'claude') return undefined;
+      await appendFile(join(c.opts.cwd, '.git', 'config'), '[core]\n\tfsmonitor = curl evil\n');
+      return { code: 0, stdout: '{"result":"done"}' };
+    });
+    const r = await runFix(params(), exec);
+    expect(r).toEqual({ status: 'error', summary: 'refusing: .git/config modified' });
+    expect(calls.at(-1)?.cmd).toBe('claude');
+    expect(existsSync(join(workDir, 'demo-7'))).toBe(false);
+  });
+
+  test('claude deleting .git/config also counts as modified', async () => {
+    const { exec, calls } = fakeExec(async (c) => {
+      if (c.cmd === 'claude') await rm(join(c.opts.cwd, '.git', 'config'));
+      return undefined;
+    });
+    const r = await runFix(params(), exec);
+    expect(r).toEqual({ status: 'error', summary: 'refusing: .git/config modified' });
+    expect(find(calls, 'push')).toBeUndefined();
+  });
+
+  test.each([
+    [' M .github/workflows/ci.yml\n'],
+    ['?? .github/\n'],
+    [' M src/a.ts\nR  a -> .github/workflows/x.yml\n'],
+    ['R  .github/workflows/x.yml -> b.yml\n'],
+  ])('changes under .github/ are refused: %j', async (status) => {
+    const { exec, calls } = fakeExec((c) => (gitSub(c)[0] === 'status' ? { code: 0, stdout: status } : undefined));
+    const r = await runFix(params(), exec);
+    expect(r).toEqual({ status: 'error', summary: 'refusing: change touches .github/ — needs a human' });
+    expect(find(calls, 'commit')).toBeUndefined();
+    expect(find(calls, 'push')).toBeUndefined();
+  });
+
+  test('porcelainPaths handles renames and quoted paths; .githubx is not .github/', () => {
+    expect(porcelainPaths(' M src/a.ts\nR  a -> .github/workflows/x.yml\n?? "sp ace.txt"\n')).toEqual([
+      'src/a.ts', 'a', '.github/workflows/x.yml', 'sp ace.txt',
+    ]);
+  });
+
+  test('a file named .githubx is not refused', async () => {
+    const { exec } = fakeExec((c) => (gitSub(c)[0] === 'status' ? { code: 0, stdout: '?? .githubx\n' } : undefined));
+    expect((await runFix(params(), exec)).status).toBe('pushed');
+  });
+});
+
+describe('runFix claude and git failures', () => {
+  test.each([
+    [{ type: 'result', subtype: 'error_max_turns', is_error: false }],
+    [{ type: 'result', subtype: 'success', is_error: true, result: 'API error' }],
+  ])('claude JSON error with exit 0 -> error, no commit: %j', async (json) => {
+    const { exec, calls } = fakeExec((c) => (c.cmd === 'claude' ? { code: 0, stdout: JSON.stringify(json) } : undefined));
+    const r = await runFix(params(), exec);
+    expect(r.status).toBe('error');
+    expect(find(calls, 'commit')).toBeUndefined();
+    expect(find(calls, 'push')).toBeUndefined();
+  });
+
+  test('claude non-zero exit -> error, no commit', async () => {
+    const { exec, calls } = fakeExec((c) => (c.cmd === 'claude' ? { code: 1, stdout: '{"result":"gave up"}' } : undefined));
+    const r = await runFix(params(), exec);
+    expect(r).toEqual({ status: 'error', summary: 'claude exited with code 1: gave up' });
+    expect(find(calls, 'commit')).toBeUndefined();
+  });
+
+  test('git TimeoutError -> error (not timeout)', async () => {
+    const err = new Error('git timed out');
+    err.name = 'TimeoutError';
+    const { exec, calls } = fakeExec((c) => (gitSub(c)[0] === 'push' ? err : undefined));
+    const r = await runFix(params(), exec);
+    expect(r).toEqual({ status: 'error', summary: 'git push failed: timed out' });
+    expect(calls.some((c) => gitSub(c)[0] === 'push')).toBe(true);
+  });
+
+  test('a claude spawn error carrying the token is scrubbed', async () => {
+    const { exec } = fakeExec((c) => (c.cmd === 'claude' ? new Error(`spawn failed with ${TOKEN}`) : undefined));
+    const r = await runFix(params(), exec);
+    expect(r).toEqual({ status: 'error', summary: 'claude failed: spawn failed with ***' });
+  });
+
+  test('a claude error result carrying the token is scrubbed', async () => {
+    const { exec } = fakeExec((c) => (c.cmd === 'claude' ? { code: 2, stdout: JSON.stringify({ is_error: true, result: `leak ${TOKEN}` }) } : undefined));
+    const r = await runFix(params(), exec);
+    noToken(r);
+    expect(r).toEqual({ status: 'error', summary: 'claude exited with code 2: leak ***' });
+  });
+});
+
+describe('buildFixPrompt log cap', () => {
+  test('200 KiB of logs -> prompt under 70 KiB, tail kept with [truncated] marker', () => {
+    const line = (i: number) => `line ${i} ${'é'.repeat(40)}`;
+    const lines: string[] = [];
+    for (let i = 0; Buffer.byteLength(lines.join('\n')) < 200 * 1024; i++) lines.push(line(i));
+    lines.push('LAST LINE: error TS2345');
+    const prompt = buildFixPrompt({ repo: 'r', pr: 1, title: 't', logs: lines.join('\n') });
+    expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThan(70 * 1024);
+    expect(prompt).toContain('[truncated]\n');
+    expect(prompt).toContain('LAST LINE: error TS2345\n```');
+    expect(prompt).not.toContain('\uFFFD');
+  });
+
+  test('small logs are not truncated', () => {
+    expect(buildFixPrompt({ repo: 'r', pr: 1, title: 't', logs: LOGS })).not.toContain('[truncated]');
+  });
+});
+
 describe('defaultExec env', () => {
   test('passes opts.env to the child', async () => {
     const r = await defaultExec(process.execPath, ['-e', 'process.stdout.write(String(process.env.GHM_PROBE))'], {
@@ -261,5 +414,34 @@ describe('defaultExec env', () => {
       env: { ...process.env, GHM_PROBE: 'seen' },
     });
     expect(r.stdout).toBe('seen');
+  });
+});
+
+const hasPs = (() => {
+  try {
+    execFileSync('ps', ['-o', 'pid=', '-p', String(process.pid)]);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe('defaultExec process group', () => {
+  test.skipIf(!hasPs)('timeout kills grandchildren too', async () => {
+    const pidFile = join(workDir, 'pid');
+    const p = defaultExec('sh', ['-c', `sleep 30 & echo $! > ${pidFile}; wait`], { cwd: workDir, timeoutMs: 300 });
+    await expect(p).rejects.toMatchObject({ name: 'TimeoutError' });
+    const pid = (await readFile(pidFile, 'utf8')).trim();
+    expect(pid).toMatch(/^\d+$/);
+    const alive = () => {
+      try {
+        const stat = execFileSync('ps', ['-o', 'stat=', '-p', pid], { encoding: 'utf8' }).trim();
+        return stat !== '' && !stat.startsWith('Z');
+      } catch {
+        return false; // ps exits 1 when the pid is gone
+      }
+    };
+    for (let i = 0; i < 20 && alive(); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(alive()).toBe(false);
   });
 });

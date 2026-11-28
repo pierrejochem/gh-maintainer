@@ -17,7 +17,8 @@
   },
   "dependencies": {
     "@ghm/core": "workspace:*",
-    "semver": "^7.8.6"
+    "semver": "^7.8.6",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/semver": "^7.8.0"

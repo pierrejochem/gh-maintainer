@@ -23,3 +23,14 @@ export interface BranchInfo {
   /** PR state for this head branch. When several PRs share the head branch, precedence is open > merged > closed > none. */
   prState: BranchPrState;
 }
+
+/** Repository-level facts checked by the hygiene rules. */
+export interface HygieneInput {
+  hasBranchProtection: boolean;
+  hasDependabotConfig: boolean;
+  /** null = unknown (e.g. no permission to read the setting); never reported. */
+  secretScanningEnabled: boolean | null;
+  hasSecurityMd: boolean;
+  /** Repo has no commits; only file-based rules apply. */
+  isEmpty: boolean;
+}

@@ -32,6 +32,9 @@ importers:
       semver:
         specifier: ^7.8.6
         version: 7.8.6
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
     devDependencies:
       '@types/semver':
         specifier: ^7.8.0

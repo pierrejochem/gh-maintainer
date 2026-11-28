@@ -1,0 +1,75 @@
+import type { StoredEvent } from '@ghm/core';
+
+/** "now", "42s", "5m", "3h 2m", "2d 4h". */
+export function formatAge(fromIso: string, now: number): string {
+  const ms = now - Date.parse(fromIso);
+  if (!Number.isFinite(ms)) return '?';
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 5) return 'now';
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/** Local HH:MM:SS. */
+export function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '--:--:--';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+const pr = (d: Record<string, unknown>): string => (typeof d.pr === 'number' ? `#${d.pr}` : '');
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+const num = (v: unknown): string => (typeof v === 'number' ? String(v) : '?');
+
+/** One-line human summary of an event (repo shown separately). */
+export function describeEvent(e: StoredEvent): string {
+  const d = (e.data ?? {}) as Record<string, unknown>;
+  const type: string = e.type;
+  switch (type) {
+    case 'run.started':
+      return d.dryRun === true ? 'run started (dry run)' : 'run started';
+    case 'run.finished':
+      return `run finished: ${num(d.merged)} merged, ${num(d.approvals)} approvals, ${num(d.fixes)} fixes, ${num(d.branchesDeleted)} branches deleted, ${num(d.errors)} errors`;
+    case 'run.rate_limited':
+      return `rate limited (${typeof d.remaining === 'number' ? `${d.remaining} left` : 'remaining unknown'})`;
+    case 'repo.started':
+      return 'scan started';
+    case 'repo.done':
+      return `done: ${text(d.status) || 'ok'}`;
+    case 'repo.error':
+      return `error: ${text(d.message)}`;
+    case 'repo.findings':
+      return `scanned: ${Array.isArray(d.findings) ? d.findings.length : 0} findings`;
+    case 'pr.merged':
+      return `merged ${pr(d)} ${text(d.title)}`;
+    case 'pr.pending':
+      return `pending ${pr(d)}${d.reason ? ` (${text(d.reason)})` : ''} ${text(d.title)}`;
+    case 'pr.rebase_requested':
+      return `rebase requested ${pr(d)}`;
+    case 'pr.fix_pushed':
+      return `fix pushed ${pr(d)}`;
+    case 'pr.fix_failed':
+      return `fix failed ${pr(d)}: ${text(d.summary) || text(d.status)}`;
+    case 'approval.requested':
+      return `approval needed ${pr(d)} (${text(d.reason)}) ${text(d.title)}`;
+    case 'approval.rejected':
+      return `rejected ${pr(d)}${d.reason ? `: ${text(d.reason)}` : ''}`;
+    case 'approval.closed':
+      return `approval closed ${pr(d)}${d.reason ? `: ${text(d.reason)}` : ''}`;
+    case 'branch.deleted':
+      return `branch deleted ${text(d.name)} (${text(d.reason)})`;
+    case 'finding.new':
+      return `new ${text(d.severity)} finding: ${text(d.title)}`;
+    case 'finding.resolved':
+      return 'finding resolved';
+    case 'action.would_push_fix':
+      return `would push fix ${pr(d)}: ${text(d.summary)}`;
+    default:
+      if (type.startsWith('action.would_')) return `would ${type.slice('action.would_'.length).replace(/_/g, ' ')} ${pr(d)}`.trim();
+      return type;
+  }
+}

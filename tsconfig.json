@@ -4,6 +4,7 @@
     { "path": "packages/core" },
     { "path": "packages/agent" },
     { "path": "packages/github" },
-    { "path": "packages/status-server" }
+    { "path": "packages/status-server" },
+    { "path": "packages/widget-web" }
   ]
 }

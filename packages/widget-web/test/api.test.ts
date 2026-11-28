@@ -1,0 +1,196 @@
+import type { StateSnapshot, StoredEvent } from '@ghm/core';
+import { describe, expect, test, vi } from 'vitest';
+import { approve, connect, reject, RECONNECT_MS, type EventSourceLike } from '../src/api.js';
+import type { UiState } from '../src/state.js';
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+describe('approve / reject', () => {
+  test('approve POSTs JSON {} to /approve/<encoded id>', async () => {
+    const fetchFn = vi.fn(async () => jsonResponse(200, { ok: true }));
+    expect(await approve('my-repo#12', { baseUrl: 'http://h', fetch: fetchFn })).toEqual({ ok: true });
+    expect(fetchFn).toHaveBeenCalledWith('http://h/approve/my-repo%2312', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  });
+
+  test('base url defaults to same origin', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => jsonResponse(200, { ok: true }));
+    await approve('r#1', { fetch: fetchFn });
+    expect(fetchFn.mock.calls[0]![0]).toBe('/approve/r%231');
+  });
+
+  test('reject POSTs {reason}', async () => {
+    const fetchFn = vi.fn(async () => jsonResponse(200, { ok: true }));
+    expect(await reject('r#1', 'not now', { fetch: fetchFn })).toEqual({ ok: true });
+    expect(fetchFn).toHaveBeenCalledWith('/reject/r%231', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'not now' }) });
+  });
+
+  test('409 / 404 resolve to the server reason', async () => {
+    const f409 = vi.fn(async () => jsonResponse(409, { ok: false, reason: 'checks not green' }));
+    expect(await approve('r#1', { fetch: f409 })).toEqual({ ok: false, reason: 'checks not green' });
+    const f404 = vi.fn(async () => jsonResponse(404, { ok: false, reason: 'unknown approval' }));
+    expect(await reject('r#1', undefined, { fetch: f404 })).toEqual({ ok: false, reason: 'unknown approval' });
+  });
+
+  test('error without a reason falls back to HTTP <status>; network errors resolve too', async () => {
+    const f502 = vi.fn(async () => jsonResponse(502, { error: 'github error' }));
+    expect(await approve('r#1', { fetch: f502 })).toEqual({ ok: false, reason: 'HTTP 502' });
+    const fText = vi.fn(async () => new Response('oops', { status: 500 }));
+    expect(await approve('r#1', { fetch: fText })).toEqual({ ok: false, reason: 'HTTP 500' });
+    const fNet = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(await approve('r#1', { fetch: fNet })).toEqual({ ok: false, reason: 'Failed to fetch' });
+  });
+});
+
+class FakeEventSource implements EventSourceLike {
+  static instances: FakeEventSource[] = [];
+  onmessage: ((m: MessageEvent<string>) => void) | null = null;
+  onerror: ((e: Event) => void) | null = null;
+  onopen: ((e: Event) => void) | null = null;
+  closed = false;
+  constructor(public url: string) {
+    FakeEventSource.instances.push(this);
+  }
+  close(): void {
+    this.closed = true;
+  }
+  emit(e: StoredEvent): void {
+    this.onmessage?.({ data: JSON.stringify(e) } as MessageEvent<string>);
+  }
+  fail(): void {
+    this.onerror?.(new Event('error'));
+  }
+}
+
+function snapshot(lastEventId: number): StateSnapshot {
+  return { run: null, repos: [], approvals: [], findings: [], lastEventId };
+}
+function stored(id: number, type = 'repo.started', repo = 'r'): StoredEvent {
+  return { id, runId: 'run-1', ts: '2026-11-28T10:00:00.000Z', type: type as StoredEvent['type'], repo, data: {} };
+}
+
+/** Manual timer queue. */
+function fakeTimers() {
+  const pending = new Map<number, { fn: () => void; ms: number }>();
+  let next = 1;
+  return {
+    pending,
+    setTimeout: (fn: () => void, ms: number) => {
+      pending.set(next, { fn, ms });
+      return next++;
+    },
+    clearTimeout: (h: unknown) => void pending.delete(h as number),
+    runAll() {
+      const items = [...pending.entries()];
+      pending.clear();
+      for (const [, t] of items) t.fn();
+    },
+  };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+function setup(snaps: StateSnapshot[]) {
+  FakeEventSource.instances = [];
+  const fetchFn = vi.fn<typeof fetch>(async () => jsonResponse(200, snaps.shift() ?? snapshot(0)));
+  const timers = fakeTimers();
+  const states: UiState[] = [];
+  const stop = connect('http://h', (s) => states.push(s), {
+    fetch: fetchFn as unknown as typeof fetch,
+    EventSource: FakeEventSource,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  return { fetchFn, timers, states, stop };
+}
+
+describe('connect', () => {
+  test('loads /state, then opens /stream with its lastEventId and applies messages', async () => {
+    const { fetchFn, states } = setup([snapshot(5)]);
+    await flush();
+    expect(fetchFn).toHaveBeenCalledWith('http://h/state');
+    expect(FakeEventSource.instances.map((x) => x.url)).toEqual(['http://h/stream?lastEventId=5']);
+    expect(states.at(-1)!.lastEventId).toBe(5);
+    FakeEventSource.instances[0]!.emit(stored(6));
+    expect(states.at(-1)!.lastEventId).toBe(6);
+    expect(states.at(-1)!.feed.map((e) => e.id)).toEqual([6]);
+  });
+
+  test('duplicate or garbage messages do not emit a new state', async () => {
+    const { states } = setup([snapshot(5)]);
+    await flush();
+    const n = states.length;
+    const es = FakeEventSource.instances[0]!;
+    es.emit(stored(5));
+    es.onmessage?.({ data: 'not json' } as MessageEvent<string>);
+    expect(states).toHaveLength(n);
+  });
+
+  test('on error: closes, waits 2s, refetches /state and reopens with the new lastEventId', async () => {
+    const { fetchFn, timers, states } = setup([snapshot(5), snapshot(9)]);
+    await flush();
+    const first = FakeEventSource.instances[0]!;
+    first.emit(stored(6));
+    first.fail();
+    expect(first.closed).toBe(true);
+    expect([...timers.pending.values()].map((t) => t.ms)).toEqual([RECONNECT_MS]);
+    expect(RECONNECT_MS).toBe(2000);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    timers.runAll();
+    await flush();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(FakeEventSource.instances.map((x) => x.url)).toEqual(['http://h/stream?lastEventId=5', 'http://h/stream?lastEventId=9']);
+    expect(states.at(-1)!.lastEventId).toBe(9);
+
+    // Late messages from the closed source are ignored; replayed ids are deduped.
+    first.emit(stored(10));
+    expect(states.at(-1)!.lastEventId).toBe(9);
+    const second = FakeEventSource.instances[1]!;
+    second.emit(stored(9));
+    second.emit(stored(10));
+    expect(states.at(-1)!.feed.map((e) => e.id)).toEqual([10]);
+  });
+
+  test('a failed /state fetch retries after 2s without opening a stream', async () => {
+    FakeEventSource.instances = [];
+    const timers = fakeTimers();
+    const fetchFn = vi.fn(async () => jsonResponse(503, {})).mockResolvedValueOnce(jsonResponse(503, {})).mockResolvedValueOnce(jsonResponse(200, snapshot(3)));
+    const connected: boolean[] = [];
+    connect('', () => {}, { fetch: fetchFn as unknown as typeof fetch, EventSource: FakeEventSource, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, onConnectionChange: (c) => connected.push(c) });
+    await flush();
+    expect(FakeEventSource.instances).toHaveLength(0);
+    expect(timers.pending.size).toBe(1);
+    expect(connected).toEqual([false]);
+    timers.runAll();
+    await flush();
+    expect(FakeEventSource.instances.map((x) => x.url)).toEqual(['/stream?lastEventId=3']);
+  });
+
+  test('unsubscribe closes the source and cancels a pending reconnect', async () => {
+    const { timers, stop, fetchFn } = setup([snapshot(1)]);
+    await flush();
+    FakeEventSource.instances[0]!.fail();
+    expect(timers.pending.size).toBe(1);
+    stop();
+    expect(timers.pending.size).toBe(0);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  test('unsubscribe while /state is in flight never opens a stream', async () => {
+    const { stop } = setup([snapshot(1)]);
+    stop();
+    await flush();
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  test('unsubscribe closes an open stream', async () => {
+    const { stop } = setup([snapshot(1)]);
+    await flush();
+    stop();
+    expect(FakeEventSource.instances[0]!.closed).toBe(true);
+  });
+});

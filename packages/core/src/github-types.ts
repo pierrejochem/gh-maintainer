@@ -20,5 +20,6 @@ export interface BranchInfo {
   protected: boolean;
   /** ISO-8601 timestamp of the branch head commit. */
   lastCommitAt: string;
+  /** PR state for this head branch. When several PRs share the head branch, precedence is open > merged > closed > none. */
   prState: BranchPrState;
 }

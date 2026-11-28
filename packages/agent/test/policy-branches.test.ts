@@ -58,3 +58,7 @@ test('feature/* keep pattern matches nested names', () =>
   }));
 test('unparseable lastCommitAt → kept (conservative)', () =>
   expect(run(br({ lastCommitAt: 'not-a-date' }))).toEqual({ delete: false }));
+test.each(['main', 'master', 'develop', 'release/1.2'])('%s always kept even with empty keep', (name) => {
+  expect(shouldDelete(br({ name, prState: 'merged' }), 'trunk', [], 90, NOW)).toEqual({ delete: false });
+  expect(shouldDelete(br({ name, lastCommitAt: daysAgo(200) }), 'trunk', [], 90, NOW)).toEqual({ delete: false });
+});

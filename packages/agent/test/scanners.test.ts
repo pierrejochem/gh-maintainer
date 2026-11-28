@@ -1,0 +1,254 @@
+import { readFileSync } from 'node:fs';
+import { findingId, type Finding } from '@ghm/core';
+import { describe, expect, test } from 'vitest';
+import { defaultExec, type ExecFn } from '../src/exec.js';
+import { parseGitleaks, parseOsv, parseTrivy } from '../src/scanners/parse.js';
+import { runScanners, SCANNER_TIMEOUT_MS } from '../src/scanners/run.js';
+
+const REPO = 'pierrejochem/demo';
+const SECRET = 'AKIAFAKEFAKEFAKE1234';
+
+const fixture = (name: string): unknown =>
+  JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'));
+const fixtureText = (name: string): string =>
+  readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8');
+
+const byRule = (fs: Finding[], rule: string) => fs.find((f) => f.rule === rule);
+
+describe('parseTrivy', () => {
+  const fs = parseTrivy(REPO, fixture('trivy'));
+
+  test('returns 2 vulns and 1 misconfig', () => {
+    expect(fs).toHaveLength(3);
+    expect(fs.every((f) => f.source === 'trivy' && f.repo === REPO)).toBe(true);
+  });
+
+  test('vuln: rule = VulnerabilityID, location = package@version, CRITICAL -> critical', () => {
+    const loc = 'lodash@4.17.20';
+    expect(byRule(fs, 'CVE-2021-23337')).toEqual({
+      id: findingId(REPO, 'trivy', 'CVE-2021-23337', loc),
+      repo: REPO,
+      source: 'trivy',
+      rule: 'CVE-2021-23337',
+      severity: 'critical',
+      title: expect.stringContaining('lodash'),
+      location: loc,
+    });
+  });
+
+  test('UNKNOWN -> low', () => {
+    expect(byRule(fs, 'CVE-2099-0001')?.severity).toBe('low');
+    expect(byRule(fs, 'CVE-2099-0001')?.location).toBe('left-pad@1.0.0');
+  });
+
+  test('misconfig: rule = ID, location = file:line', () => {
+    const f = byRule(fs, 'DS002');
+    expect(f?.severity).toBe('high');
+    expect(f?.location).toBe('Dockerfile:3');
+    expect(f?.id).toBe(findingId(REPO, 'trivy', 'DS002', 'Dockerfile:3'));
+    expect(f?.title).toContain("Image user should not be 'root'");
+  });
+
+  test('tolerates null/missing arrays and junk input', () => {
+    expect(parseTrivy(REPO, { Results: null })).toEqual([]);
+    expect(parseTrivy(REPO, {})).toEqual([]);
+    expect(parseTrivy(REPO, null)).toEqual([]);
+    expect(parseTrivy(REPO, 'nope')).toEqual([]);
+    expect(parseTrivy(REPO, { Results: [{ Target: 'x', Vulnerabilities: null, Misconfigurations: null }, null] })).toEqual([]);
+  });
+
+  test('missing severity -> low; misconfig without line uses target only', () => {
+    const out = parseTrivy(REPO, {
+      Results: [
+        { Target: 'a', Vulnerabilities: [{ VulnerabilityID: 'CVE-1', PkgName: 'p', InstalledVersion: '1' }] },
+        { Target: 'main.tf', Misconfigurations: [{ ID: 'AVD-AWS-0001', Title: 't', Severity: 'MEDIUM' }] },
+      ],
+    });
+    expect(out.map((f) => [f.rule, f.severity, f.location])).toEqual([
+      ['CVE-1', 'low', 'p@1'],
+      ['AVD-AWS-0001', 'medium', 'main.tf'],
+    ]);
+  });
+
+  test('same vuln in the same package across two targets is reported once', () => {
+    const v = { VulnerabilityID: 'CVE-1', PkgName: 'p', InstalledVersion: '1', Severity: 'HIGH' };
+    const out = parseTrivy(REPO, { Results: [{ Target: 'a', Vulnerabilities: [v] }, { Target: 'b', Vulnerabilities: [v] }] });
+    expect(out).toHaveLength(1);
+  });
+});
+
+describe('parseGitleaks', () => {
+  const fs = parseGitleaks(REPO, fixture('gitleaks'));
+
+  test('one leak, always high, rule = RuleID, location = File:StartLine', () => {
+    const loc = 'config/settings.py:12';
+    expect(fs).toEqual([
+      {
+        id: findingId(REPO, 'gitleaks', 'aws-access-token', loc),
+        repo: REPO,
+        source: 'gitleaks',
+        rule: 'aws-access-token',
+        severity: 'high',
+        title: expect.any(String),
+        location: loc,
+      },
+    ]);
+  });
+
+  test('never contains the secret value', () => {
+    expect(fixtureText('gitleaks')).toContain(SECRET); // sanity: fixture really has it
+    expect(JSON.stringify(fs)).not.toContain(SECRET);
+    expect(JSON.stringify(fs)).not.toContain('AKIA');
+  });
+
+  test('tolerates null/missing input', () => {
+    expect(parseGitleaks(REPO, null)).toEqual([]);
+    expect(parseGitleaks(REPO, {})).toEqual([]);
+    expect(parseGitleaks(REPO, [null, 1])).toEqual([]);
+  });
+});
+
+describe('parseOsv', () => {
+  test('one vuln, rule = id, location = package@version, severity from database_specific', () => {
+    const loc = 'minimist@1.2.5';
+    expect(parseOsv(REPO, fixture('osv'))).toEqual([
+      {
+        id: findingId(REPO, 'osv', 'GHSA-xvch-5gv4-984h', loc),
+        repo: REPO,
+        source: 'osv',
+        rule: 'GHSA-xvch-5gv4-984h',
+        severity: 'critical',
+        title: expect.stringContaining('Prototype Pollution'),
+        location: loc,
+      },
+    ]);
+  });
+
+  test('missing severity -> medium; MODERATE -> medium; LOW -> low', () => {
+    const pkg = (vulns: unknown[]) => ({ results: [{ packages: [{ package: { name: 'x', version: '1' }, vulnerabilities: vulns }] }] });
+    const out = parseOsv(
+      REPO,
+      pkg([
+        { id: 'A' },
+        { id: 'B', database_specific: { severity: 'MODERATE' } },
+        { id: 'C', database_specific: { severity: 'LOW' } },
+      ]),
+    );
+    expect(out.map((f) => [f.rule, f.severity])).toEqual([
+      ['A', 'medium'],
+      ['B', 'medium'],
+      ['C', 'low'],
+    ]);
+  });
+
+  test('tolerates null/missing arrays', () => {
+    expect(parseOsv(REPO, { results: null })).toEqual([]);
+    expect(parseOsv(REPO, { results: [{ packages: null }] })).toEqual([]);
+    expect(parseOsv(REPO, { results: [{ packages: [{ package: { name: 'x', version: '1' }, vulnerabilities: null }] }] })).toEqual([]);
+    expect(parseOsv(REPO, undefined)).toEqual([]);
+  });
+});
+
+describe('runScanners', () => {
+  const outputs: Record<string, string> = {
+    trivy: fixtureText('trivy'),
+    gitleaks: fixtureText('gitleaks'),
+    'osv-scanner': fixtureText('osv'),
+  };
+
+  function fakeExec(behaviour: Record<string, { code: number } | 'timeout' | 'garbage'>) {
+    const calls: { cmd: string; args: string[]; opts: { cwd: string; timeoutMs: number } }[] = [];
+    const exec: ExecFn = async (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      const b = behaviour[cmd];
+      if (b === 'timeout') {
+        const e = new Error('timed out');
+        e.name = 'TimeoutError';
+        throw e;
+      }
+      if (b === 'garbage') return { code: 0, stdout: 'not json' };
+      return { code: b?.code ?? 0, stdout: outputs[cmd] ?? '' };
+    };
+    return { exec, calls };
+  }
+
+  test('invokes each scanner with exact args, cwd and a 10-minute timeout', async () => {
+    const { exec, calls } = fakeExec({});
+    const fs = await runScanners('/work/demo', REPO, exec);
+    expect(SCANNER_TIMEOUT_MS).toBe(600_000);
+    expect(calls).toEqual([
+      { cmd: 'trivy', args: ['fs', '--scanners', 'vuln,misconfig', '-f', 'json', '.'], opts: { cwd: '/work/demo', timeoutMs: 600_000 } },
+      { cmd: 'gitleaks', args: ['detect', '--no-git', '-f', 'json', '-r', '/dev/stdout'], opts: { cwd: '/work/demo', timeoutMs: 600_000 } },
+      { cmd: 'osv-scanner', args: ['-r', '--format', 'json', '.'], opts: { cwd: '/work/demo', timeoutMs: 600_000 } },
+    ]);
+    expect(fs).toHaveLength(5);
+    expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
+  });
+
+  test('exit 1 counts as "ran"', async () => {
+    const { exec } = fakeExec({ gitleaks: { code: 1 }, trivy: { code: 1 }, 'osv-scanner': { code: 1 } });
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs).toHaveLength(5);
+  });
+
+  test('one scanner exits >= 2: other two still report and a low scanner-error is added', async () => {
+    const { exec } = fakeExec({ gitleaks: { code: 2 } });
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs.filter((f) => f.source === 'trivy')).toHaveLength(3);
+    expect(fs.filter((f) => f.source === 'osv')).toHaveLength(1);
+    const errs = fs.filter((f) => f.rule === 'scanner-error');
+    expect(errs).toEqual([
+      {
+        id: findingId(REPO, 'gitleaks', 'scanner-error'),
+        repo: REPO,
+        source: 'gitleaks',
+        rule: 'scanner-error',
+        severity: 'low',
+        title: expect.stringContaining('gitleaks'),
+      },
+    ]);
+    expect(fs.filter((f) => f.source === 'gitleaks')).toEqual(errs);
+  });
+
+  test('timeout, rejected exec (e.g. binary missing) and unparseable output are scanner errors', async () => {
+    const { exec } = fakeExec({ trivy: 'timeout', 'osv-scanner': 'garbage' });
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs.filter((f) => f.rule === 'scanner-error').map((f) => f.source).sort()).toEqual(['osv', 'trivy']);
+    expect(fs.find((f) => f.source === 'trivy')?.title).toMatch(/timed out/i);
+    expect(fs.filter((f) => f.source === 'gitleaks' && f.rule !== 'scanner-error')).toHaveLength(1);
+
+    const missing: ExecFn = async () => {
+      throw new Error('spawn trivy ENOENT');
+    };
+    const all = await runScanners('/w', REPO, missing);
+    expect(all.map((f) => [f.source, f.rule])).toEqual([
+      ['trivy', 'scanner-error'],
+      ['gitleaks', 'scanner-error'],
+      ['osv', 'scanner-error'],
+    ]);
+  });
+
+  test('scanner-error finding never echoes scanner output (could hold a secret)', async () => {
+    const exec: ExecFn = async () => ({ code: 0, stdout: `oops ${SECRET}` });
+    const fs = await runScanners('/w', REPO, exec);
+    expect(JSON.stringify(fs)).not.toContain(SECRET);
+  });
+});
+
+describe('defaultExec', () => {
+  const node = process.execPath;
+
+  test('returns exit code and stdout', async () => {
+    const r = await defaultExec(node, ['-e', 'process.stdout.write("hi"); process.exit(3)'], { cwd: process.cwd(), timeoutMs: 10_000 });
+    expect(r).toEqual({ code: 3, stdout: 'hi' });
+  });
+
+  test('kills the process and rejects with TimeoutError', async () => {
+    const p = defaultExec(node, ['-e', 'setTimeout(() => {}, 60_000)'], { cwd: process.cwd(), timeoutMs: 100 });
+    await expect(p).rejects.toMatchObject({ name: 'TimeoutError' });
+  });
+
+  test('rejects when the binary does not exist', async () => {
+    await expect(defaultExec('definitely-not-a-real-binary-ghm', [], { cwd: process.cwd(), timeoutMs: 1000 })).rejects.toThrow();
+  });
+});

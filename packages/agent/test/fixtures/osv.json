@@ -1,0 +1,30 @@
+{
+  "results": [
+    {
+      "source": { "path": "/work/demo/package-lock.json", "type": "lockfile" },
+      "packages": [
+        {
+          "package": { "name": "minimist", "version": "1.2.5", "ecosystem": "npm" },
+          "vulnerabilities": [
+            {
+              "modified": "2024-02-16T08:18:37Z",
+              "published": "2022-03-18T00:01:09Z",
+              "schema_version": "1.6.0",
+              "id": "GHSA-xvch-5gv4-984h",
+              "aliases": ["CVE-2021-44906"],
+              "summary": "Prototype Pollution in minimist",
+              "affected": [
+                {
+                  "package": { "ecosystem": "npm", "name": "minimist" },
+                  "ranges": [{ "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "1.2.6" }] }]
+                }
+              ],
+              "database_specific": { "cwe_ids": ["CWE-1321"], "github_reviewed": true, "severity": "CRITICAL" }
+            }
+          ],
+          "groups": [{ "ids": ["GHSA-xvch-5gv4-984h"], "aliases": ["CVE-2021-44906", "GHSA-xvch-5gv4-984h"], "max_severity": "9.8" }]
+        }
+      ]
+    }
+  ]
+}

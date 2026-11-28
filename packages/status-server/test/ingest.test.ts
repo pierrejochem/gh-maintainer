@@ -204,15 +204,18 @@ test('pr.merged without an approval creates none', () => {
   expect(rows('SELECT COUNT(*) AS n FROM approvals')).toEqual([{ n: 0 }]);
 });
 
-test('pr.fix_pushed and pr.fix_failed record fix attempts; action.would_push_fix does not', () => {
+test('pr.fix_pushed, pr.fix_failed and action.would_push_fix record fix attempts (dry run gets the cooldown too)', () => {
   expect(lastFixAttempt(db, 'r', 5)).toBeNull();
   run([ev('pr.fix_pushed', { pr: 5, sha: 'abc' }, 'r', { ts: '2026-11-28T10:00:05.000Z' })]);
   expect(lastFixAttempt(db, 'r', 5)).toBe('2026-11-28T10:00:05.000Z');
   run([ev('pr.fix_failed', { pr: 5, status: 'failed', summary: 's' }, 'r', { ts: '2026-11-28T11:00:00.000Z' })]);
   expect(lastFixAttempt(db, 'r', 5)).toBe('2026-11-28T11:00:00.000Z');
-  run([ev('action.would_push_fix', { pr: 6, summary: 's' }, 'r')]);
-  expect(lastFixAttempt(db, 'r', 6)).toBeNull();
+  run([ev('action.would_push_fix', { pr: 6, summary: 's' }, 'r', { ts: '2026-11-28T12:00:00.000Z' })]);
+  expect(lastFixAttempt(db, 'r', 6)).toBe('2026-11-28T12:00:00.000Z');
   expect(lastFixAttempt(db, 'other', 5)).toBeNull();
+  // Malformed (no pr): stored, no attempt recorded.
+  run([ev('action.would_push_fix', { summary: 's' }, 'r')]);
+  expect(rows("SELECT COUNT(*) AS n FROM fix_attempts WHERE repo = 'r'")).toEqual([{ n: 3 }]);
 });
 
 test('repo.findings stores added findings and publishes finding.new derived events', () => {

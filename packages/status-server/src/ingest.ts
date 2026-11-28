@@ -143,7 +143,9 @@ function apply(db: Db, e: AgentEvent): Derived[] {
     }
 
     case 'pr.fix_pushed':
-    case 'pr.fix_failed': {
+    case 'pr.fix_failed':
+    // A dry-run fix still ran claude: it counts for the cooldown too.
+    case 'action.would_push_fix': {
       const repo = needRepo(e);
       db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, needPr(e), e.ts);
       return [];
@@ -153,7 +155,7 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       return applyFindings(db, e);
 
     default:
-      // run.rate_limited, pr.pending, branch.deleted, action.would_* ...: stored only.
+      // run.rate_limited, pr.pending, branch.deleted, other action.would_* ...: stored only.
       return [];
   }
 }

@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in gh-maintainer does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems go through private vulnerability reporting (see SECURITY.md), not here.
+        Never paste tokens, secrets or unredacted logs that contain them.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - agent (CronJob)
+        - status-server
+        - web widget
+        - desktop widget (Tauri)
+        - deployment / manifests / images
+        - CI / release
+        - other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag or image tag (e.g. 1.2.3 or sha-abc1234).
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Include the exact error and relevant log lines (redacted).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Kubernetes distribution and version, dryRun on or off, OS for the desktop widget.

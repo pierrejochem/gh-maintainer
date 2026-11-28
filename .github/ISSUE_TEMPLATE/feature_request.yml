@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest a new capability or a change in behaviour.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should gh-maintainer behave? Note any effect on safety (what it may merge, push or delete).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - agent (CronJob)
+        - status-server
+        - web widget
+        - desktop widget (Tauri)
+        - deployment / manifests / images
+        - CI / release
+        - other

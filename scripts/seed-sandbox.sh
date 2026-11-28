@@ -8,7 +8,7 @@
 #
 # Seeds:
 #   main                                   package.json (lodash 4.17.20, exact) + package-lock.json,
-#                                          test.js (fails on lodash 4.17.21), .github/workflows/ci.yml
+#                                          test.js (fails on any lodash but 4.17.20), .github/workflows/ci.yml
 #                                          (actions/checkout@v4, no `permissions`), .github/dependabot.yml
 #                                          (npm, weekly). No SECURITY.md on purpose.
 #   old-feature                            one commit backdated ~120 days (author + committer date)
@@ -26,10 +26,17 @@
 # `gh auth refresh -s workflow`), git (with user.name/user.email), npm (to write
 # the lockfiles), GNU date.
 #
+# Safety: OWNER must match ^[A-Za-z0-9-]+$, and an existing repo is only seeded
+# when it is private. Checks live in scripts/lib/seed-checks.sh and are tested
+# by scripts/seed-sandbox.test.sh (which never contacts GitHub).
+#
 # Usage: scripts/seed-sandbox.sh [--yes]
 #   --yes   skip the confirmation prompt
 #   OWNER   env, defaults to pierrejochem
 set -euo pipefail
+
+# shellcheck source=lib/seed-checks.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/seed-checks.sh"
 
 usage() { echo "usage: $0 [--yes]" >&2; exit 2; }
 
@@ -43,6 +50,7 @@ for arg in "$@"; do
 done
 
 OWNER="${OWNER:-pierrejochem}"
+valid_owner "$OWNER" || { echo "invalid OWNER (want letters, digits and '-' only): $OWNER" >&2; exit 2; }
 REPO="$OWNER/gh-maintainer-sandbox"
 BASE=main
 OLD_BRANCH=old-feature
@@ -62,6 +70,8 @@ repo_exists=false
 if gh repo view "$REPO" >/dev/null 2>&1; then repo_exists=true; fi
 
 if [[ "$repo_exists" == true ]]; then
+  # Never seed (push to, open PRs on) an existing public or internal repo.
+  require_private "$REPO" || exit 1
   echo "Repo $REPO exists: missing pieces will be seeded, nothing is recreated."
 else
   echo "Repo $REPO does not exist: it will be created as a PRIVATE repo and seeded."
@@ -107,15 +117,7 @@ write_base_files() {
   }
 }
 EOF
-  [[ -f test.js ]] || cat >test.js <<'EOF'
-// Simulates a breaking dependency bump: fails when lodash is 4.17.21.
-const _ = require('lodash');
-if (_.VERSION === '4.17.21') {
-  console.error(`lodash ${_.VERSION} breaks this project (simulated breaking change)`);
-  process.exit(1);
-}
-console.log(`ok: lodash ${_.VERSION}`);
-EOF
+  [[ -f test.js ]] || sandbox_test_js >test.js
   [[ -f package-lock.json ]] || npm install --package-lock-only --ignore-scripts --no-audit --no-fund --silent
   mkdir -p .github/workflows
   # Intentionally unpinned action and no `permissions` key (expected findings).

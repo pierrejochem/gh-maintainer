@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="gh-maintainer tray: idle">
+<title>gh-maintainer tray: idle</title>
+<g transform="translate(0 0) scale(1)"><rect width="64" height="64" rx="15" fill="#2E9E5E"/><g transform="translate(32 32) scale(0.82) translate(-32 -32)"><g fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><path d="M51.32 26.82A20 20 0 1 1 37.18 12.68"/><path d="M32 32L40.66 27"/></g><g fill="#FFFFFF"><circle cx="37.18" cy="12.68" r="6.5"/><circle cx="46.14" cy="46.14" r="6.5"/><circle cx="12.68" cy="37.18" r="6.5"/><circle cx="32" cy="32" r="5.5"/></g></g></g>
+</svg>

@@ -1,0 +1,112 @@
+{
+  "name": "gh-maintainer",
+  "brand": {
+    "ink": {
+      "value": "#102A33",
+      "use": "Primary dark surface, wordmark on light"
+    },
+    "petrol": {
+      "value": "#0E6670",
+      "use": "Primary brand colour, mark tile on light"
+    },
+    "verdigris": {
+      "value": "#6FC3B2",
+      "use": "Brand accent on dark, mark tile on dark"
+    },
+    "mist": {
+      "value": "#EEF4F3",
+      "use": "Light surface, wordmark on dark"
+    },
+    "slate": {
+      "value": "#4D646B",
+      "use": "Secondary text on light"
+    },
+    "fog": {
+      "value": "#93A9AE",
+      "use": "Secondary text on dark"
+    },
+    "deep": {
+      "value": "#0A1E25",
+      "use": "Raised dark surface"
+    },
+    "line": {
+      "value": "#1F4651",
+      "use": "Graph lines and borders on dark"
+    },
+    "icon": {
+      "value": "#2F8A8F",
+      "use": "Default icon colour, readable on light and dark"
+    }
+  },
+  "themes": {
+    "light": {
+      "bg": "#F6F9F8",
+      "surface": "#FFFFFF",
+      "text": "#102A33",
+      "muted": "#4D646B",
+      "border": "#D3E0DE",
+      "accent": "#0E6670",
+      "ok": "#24894F",
+      "running": "#2F6FC4",
+      "waiting": "#C98A12",
+      "critical": "#C93A33",
+      "disconnected": "#7D8A90"
+    },
+    "dark": {
+      "bg": "#102A33",
+      "surface": "#0A1E25",
+      "text": "#EEF4F3",
+      "muted": "#93A9AE",
+      "border": "#1F4651",
+      "accent": "#6FC3B2",
+      "ok": "#4CC27E",
+      "running": "#62A0EC",
+      "waiting": "#F0B545",
+      "critical": "#F06A5F",
+      "disconnected": "#8A979C"
+    }
+  },
+  "tray": {
+    "ok": "#2E9E5E",
+    "running": "#3B82D9",
+    "waiting": "#E0A21F",
+    "critical": "#DC4239",
+    "disconnected": "#8A969B"
+  },
+  "stateMap": {
+    "ok": "green idle",
+    "running": "blue running",
+    "waiting": "amber approvals waiting",
+    "critical": "red critical or error",
+    "disconnected": "grey disconnected"
+  },
+  "typography": {
+    "heading": {
+      "family": "Instrument Sans",
+      "weights": [
+        600,
+        700
+      ],
+      "fallback": "system-ui, sans-serif"
+    },
+    "body": {
+      "family": "IBM Plex Sans",
+      "weights": [
+        400,
+        500
+      ],
+      "fallback": "system-ui, sans-serif"
+    },
+    "mono": {
+      "family": "IBM Plex Mono",
+      "weights": [
+        500
+      ],
+      "fallback": "ui-monospace, monospace"
+    }
+  },
+  "radius": {
+    "mark": "23.4% of mark size (15/64)",
+    "ui": "6px"
+  }
+}

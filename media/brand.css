@@ -1,0 +1,70 @@
+/* gh-maintainer brand tokens. Source of truth: brand.json. */
+:root {
+  /* brand */
+  --ghm-brand-ink: #102A33;
+  --ghm-brand-petrol: #0E6670;
+  --ghm-brand-verdigris: #6FC3B2;
+  --ghm-brand-mist: #EEF4F3;
+  --ghm-brand-slate: #4D646B;
+  --ghm-brand-fog: #93A9AE;
+  --ghm-brand-deep: #0A1E25;
+  --ghm-brand-line: #1F4651;
+  --ghm-brand-icon: #2F8A8F;
+  /* tray icon fills (theme-independent, match the 5 tray states) */
+  --ghm-tray-ok: #2E9E5E;
+  --ghm-tray-running: #3B82D9;
+  --ghm-tray-waiting: #E0A21F;
+  --ghm-tray-critical: #DC4239;
+  --ghm-tray-disconnected: #8A969B;
+  /* type */
+  --ghm-font-heading: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ghm-font-body: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ghm-font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --ghm-radius: 6px;
+
+  /* light theme (default) */
+  color-scheme: light;
+  --ghm-bg: #F6F9F8;
+  --ghm-surface: #FFFFFF;
+  --ghm-text: #102A33;
+  --ghm-muted: #4D646B;
+  --ghm-border: #D3E0DE;
+  --ghm-accent: #0E6670;
+  --ghm-ok: #24894F;
+  --ghm-running: #2F6FC4;
+  --ghm-waiting: #C98A12;
+  --ghm-critical: #C93A33;
+  --ghm-disconnected: #7D8A90;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --ghm-bg: #102A33;
+    --ghm-surface: #0A1E25;
+    --ghm-text: #EEF4F3;
+    --ghm-muted: #93A9AE;
+    --ghm-border: #1F4651;
+    --ghm-accent: #6FC3B2;
+    --ghm-ok: #4CC27E;
+    --ghm-running: #62A0EC;
+    --ghm-waiting: #F0B545;
+    --ghm-critical: #F06A5F;
+    --ghm-disconnected: #8A979C;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --ghm-bg: #102A33;
+  --ghm-surface: #0A1E25;
+  --ghm-text: #EEF4F3;
+  --ghm-muted: #93A9AE;
+  --ghm-border: #1F4651;
+  --ghm-accent: #6FC3B2;
+  --ghm-ok: #4CC27E;
+  --ghm-running: #62A0EC;
+  --ghm-waiting: #F0B545;
+  --ghm-critical: #F06A5F;
+  --ghm-disconnected: #8A979C;
+}

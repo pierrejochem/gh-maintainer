@@ -77,7 +77,7 @@ export function parseTrivy(repo: string, json: unknown): Finding[] {
 
 /**
  * `gitleaks detect -f json`: an array of leaks. Severity is always `high`.
- * Only RuleID, Description, File and StartLine are read; Secret, Match and Line
+ * Only RuleID, File and StartLine are read; Secret, Match, Line and Description
  * are never touched so the secret cannot leak into a finding.
  */
 export function parseGitleaks(repo: string, json: unknown): Finding[] {

@@ -235,6 +235,63 @@ describe('runScanners', () => {
   });
 });
 
+describe('runScanners fix round 1', () => {
+  const ok: Record<string, string> = {
+    trivy: fixtureText('trivy'),
+    gitleaks: fixtureText('gitleaks'),
+    'osv-scanner': fixtureText('osv'),
+  };
+
+  test('osv-scanner exit 128 (no package sources) = ran with zero findings', async () => {
+    const exec: ExecFn = async (cmd) => (cmd === 'osv-scanner' ? { code: 128, stdout: '' } : { code: 0, stdout: ok[cmd] ?? '' });
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
+    expect(fs.filter((f) => f.source === 'osv')).toEqual([]);
+    expect(fs).toHaveLength(4);
+  });
+
+  test('exit 128 from trivy or gitleaks is still a scanner-error', async () => {
+    const exec: ExecFn = async (cmd) => (cmd === 'osv-scanner' ? { code: 0, stdout: ok[cmd] ?? '' } : { code: 128, stdout: '' });
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs.filter((f) => f.rule === 'scanner-error').map((f) => f.source)).toEqual(['trivy', 'gitleaks']);
+  });
+
+  test('empty or whitespace-only stdout with exit 0/1 = zero findings', async () => {
+    const exec: ExecFn = async (cmd) => {
+      if (cmd === 'gitleaks') return { code: 0, stdout: '' };
+      if (cmd === 'osv-scanner') return { code: 1, stdout: '  \n\t ' };
+      return { code: 0, stdout: ok[cmd] ?? '' };
+    };
+    const fs = await runScanners('/w', REPO, exec);
+    expect(fs.some((f) => f.rule === 'scanner-error')).toBe(false);
+    expect(fs.map((f) => f.source)).toEqual(['trivy', 'trivy', 'trivy']);
+  });
+
+  test('all three scanners start before any resolves; order and failure isolation kept', async () => {
+    const started: string[] = [];
+    const pending = new Map<string, { resolve: (r: { code: number; stdout: string }) => void; reject: (e: Error) => void }>();
+    const exec: ExecFn = (cmd) =>
+      new Promise((resolve, reject) => {
+        started.push(cmd);
+        pending.set(cmd, { resolve, reject });
+      });
+    const run = runScanners('/w', REPO, exec);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(started).toEqual(['trivy', 'gitleaks', 'osv-scanner']);
+    // Resolve in reverse order; trivy fails.
+    pending.get('osv-scanner')?.resolve({ code: 0, stdout: ok['osv-scanner'] ?? '' });
+    pending.get('gitleaks')?.resolve({ code: 1, stdout: ok['gitleaks'] ?? '' });
+    pending.get('trivy')?.reject(new Error('spawn trivy ENOENT'));
+    const fs = await run;
+    expect(fs.map((f) => [f.source, f.rule])).toEqual([
+      ['trivy', 'scanner-error'],
+      ['gitleaks', 'aws-access-token'],
+      ['osv', 'GHSA-xvch-5gv4-984h'],
+    ]);
+  });
+});
+
 describe('defaultExec', () => {
   const node = process.execPath;
 

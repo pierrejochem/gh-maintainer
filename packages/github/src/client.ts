@@ -162,6 +162,31 @@ function isDependabotRole(user: { login?: string } | null | undefined, git: GitI
   return git?.name === DEPENDABOT && DEPENDABOT_EMAIL.test(git.email ?? '');
 }
 
+/**
+ * GitHub's own committer identity (login `web-flow`, git `GitHub <noreply@github.com>`),
+ * used for commits GitHub creates and signs on Dependabot's behalf.
+ */
+function isGitHubCommitter(user: { login?: string } | null | undefined, git: GitIdentity): boolean {
+  if (user?.login) return user.login === 'web-flow';
+  return git?.name === 'GitHub' && git.email?.toLowerCase() === 'noreply@github.com';
+}
+
+/**
+ * A commit is Dependabot's when its author is Dependabot and its committer is
+ * Dependabot or GitHub itself (signed Dependabot commits). Anything else (the
+ * fixer's commit, a human edit, an "Update branch" merge) is foreign.
+ */
+function isDependabotCommit(c: {
+  author: { login?: string } | null;
+  committer: { login?: string } | null;
+  commit: { author: GitIdentity; committer: GitIdentity };
+}): boolean {
+  return (
+    isDependabotRole(c.author, c.commit.author) &&
+    (isDependabotRole(c.committer, c.commit.committer) || isGitHubCommitter(c.committer, c.commit.committer))
+  );
+}
+
 const PR_STATE_RANK: Record<BranchPrState, number> = { none: 0, closed: 1, merged: 2, open: 3 };
 
 export function createGitHub(token: string, owner: string, opts: CreateGitHubOptions = {}): GitHub {
@@ -237,10 +262,10 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
     return 'success';
   }
 
-  /** True when any commit on the PR has a non-Dependabot author or committer. */
+  /** True when any commit on the PR is not Dependabot's (see isDependabotCommit). */
   async function hasForeignCommits(repo: string, pr: number): Promise<boolean> {
     const commits = await octokit.paginate(octokit.rest.pulls.listCommits, { ...r(repo), pull_number: pr, per_page: 100 });
-    return commits.some((c) => !isDependabotRole(c.author, c.commit.author) || !isDependabotRole(c.committer, c.commit.committer));
+    return commits.some((c) => !isDependabotCommit(c));
   }
 
   async function prDetails(repo: string, pr: number): Promise<PrDetails> {

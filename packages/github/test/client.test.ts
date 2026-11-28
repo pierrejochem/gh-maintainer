@@ -580,6 +580,17 @@ test('foreignCommits: a human web-UI edit (author human, committer web-flow) →
   expect(await foreignFor([commit(), human])).toBe(true);
 });
 
+test('foreignCommits: Dependabot author committed by GitHub (web-flow, signed commit) → false', async () => {
+  const signed = commit({ committerLogin: 'web-flow', committerName: 'GitHub', committerEmail: 'noreply@github.com' });
+  expect(await foreignFor([signed])).toBe(false);
+  expect(await foreignFor([commit({ committerLogin: null, committerName: 'GitHub', committerEmail: 'noreply@github.com' })])).toBe(false);
+});
+
+test('foreignCommits: a web-flow committer only passes with a Dependabot author', async () => {
+  const human = commit({ login: 'mallory', committerLogin: 'web-flow', name: 'm', email: 'm@example.com', committerName: 'GitHub', committerEmail: 'noreply@github.com' });
+  expect(await foreignFor([human])).toBe(true);
+});
+
 test('foreignCommits: Dependabot author but a foreign committer → true', async () => {
   expect(await foreignFor([commit({ committerLogin: 'someone', committerName: 'someone', committerEmail: 's@example.com' })])).toBe(true);
 });

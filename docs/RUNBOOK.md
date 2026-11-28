@@ -264,6 +264,12 @@ kubectl apply -k deploy
 kubectl -n gh-maintainer get configmap gh-maintainer-config -o jsonpath='{.data.config\.yaml}' | grep dryRun
 ```
 
+The base keeps `dryRun: true` as the safe default. A cluster that runs live is better served by its own overlay that patches the ConfigMap; `deploy/overlays/pjo-vpn` is an example (GHCR images pinned to a `sha-<short>` tag, `dryRun: false`):
+
+```sh
+kubectl kustomize deploy/overlays/pjo-vpn | ssh pjo-vpn microk8s kubectl apply -f -
+```
+
 The next job reads the new config; no restart is needed. **From then on the agent really merges PRs, pushes fixes to Dependabot branches, posts comments and deletes branches.** To go back, set `dryRun: true` and re-apply.
 
 ## 6. Operations

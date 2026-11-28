@@ -1,0 +1,18 @@
+# Same as deploy/base/configmap.yaml, with dryRun: false. The whole config.yaml
+# value is replaced, so keep the other settings in step with the base.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gh-maintainer-config
+  namespace: gh-maintainer
+data:
+  config.yaml: |
+    owner: pierrejochem
+    dryRun: false
+    repos: { include: [], exclude: [] }
+    dependabot: { autoMergeTypes: [patch, minor], mergeMethod: squash }
+    branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
+    # A fixer push runs the PR's CI with the owner's Actions secrets (RUNBOOK §9).
+    # Prefer an allow-list of repos without Actions secrets: add `repos: [name, ...]`.
+    fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true }
+    security: { localScanIntervalHours: 24 }

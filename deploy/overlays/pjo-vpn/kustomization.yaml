@@ -1,0 +1,18 @@
+# The owner's own cluster (microk8s on pjo-vpn, Traefik ingress), live mode.
+# Builds on the GHCR overlay; pins the image tag and turns dry run off.
+#
+#   kubectl kustomize deploy/overlays/pjo-vpn | ssh pjo-vpn microk8s kubectl apply -f -
+#
+# To roll out a new build, change both newTag values to the sha-<short> tag the
+# Release workflow pushed for that commit.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../ghcr
+images:
+  - name: ghcr.io/pierrejochem/gh-maintainer-agent
+    newTag: sha-fcccd8c
+  - name: ghcr.io/pierrejochem/gh-maintainer-status-server
+    newTag: sha-fcccd8c
+patches:
+  - path: config-live.yaml

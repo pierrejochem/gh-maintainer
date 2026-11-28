@@ -13,14 +13,16 @@ Contents: [1 Prerequisites](#1-prerequisites) · [2 Secrets](#2-secrets) ·
 
 ## 1. Prerequisites
 
-1. **Kubeconfig.** The current `~/.kube/config` fails TLS verification. Replace it with the one microk8s generates:
+1. **Kubeconfig.** The current `~/.kube/config` fails TLS verification. Back it up (it may hold other clusters), then replace it with the one microk8s generates:
 
    ```sh
+   cp -p ~/.kube/config ~/.kube/config.bak.$(date +%Y%m%d%H%M%S)   # keep the old one
    microk8s config > ~/.kube/config
+   chmod 600 ~/.kube/config
    kubectl get nodes
    ```
 
-2. **Addons.** Enable the ingress controller (IngressClass `public`, namespace `ingress`), cert-manager (self-signed `ClusterIssuer`), hostpath storage (StorageClass `microk8s-hostpath`) and DNS:
+2. **Addons.** Enable the ingress controller (IngressClass `public`, namespace `ingress`), cert-manager (it issues the private CA and the TLS cert, §3 and §8), hostpath storage (StorageClass `microk8s-hostpath`) and DNS:
 
    ```sh
    microk8s enable dns ingress cert-manager hostpath-storage
@@ -92,8 +94,10 @@ kubectl apply -f deploy/namespace.yaml
 
 # 1. App secret: copy the template, fill in the three values, apply.
 cp deploy/secret.example.yaml deploy/secret.yaml
+chmod 600 deploy/secret.yaml         # before any real value goes in
 $EDITOR deploy/secret.yaml           # replace the three REPLACE_ME_* values
 kubectl apply -f deploy/secret.yaml
+shred -u deploy/secret.yaml 2>/dev/null || rm -f deploy/secret.yaml   # the cluster has it now
 
 # 2. Ingress basic auth (key `auth`, htpasswd format; -B = bcrypt).
 htpasswd -cB deploy/auth.htpasswd <user>
@@ -110,7 +114,7 @@ kubectl -n gh-maintainer get secret gh-maintainer \
 
 The agent reads the tokens as files `/secrets/<KEY>` (secret volume, mode 0400, group 10001), never from env. The status-server gets `EVENT_TOKEN` and `GITHUB_TOKEN` as env (`secretKeyRef`).
 
-**Rotation:** edit `deploy/secret.yaml`, `kubectl apply -f deploy/secret.yaml`, then `kubectl -n gh-maintainer rollout restart deployment/status-server`. The next agent job picks up the new files by itself.
+**Rotation:** recreate `deploy/secret.yaml` from the template (`chmod 600` first), `kubectl apply -f deploy/secret.yaml`, delete the file again, then `kubectl -n gh-maintainer rollout restart deployment/status-server`. The next agent job picks up the new files by itself.
 
 ## 3. Build and deploy
 
@@ -132,7 +136,8 @@ Verify:
 ```sh
 kubectl -n gh-maintainer get pods,svc,ingress,pvc,certificate,cronjob
 kubectl -n gh-maintainer rollout status deployment/status-server
-kubectl -n gh-maintainer get certificate gh-maintainer-tls      # READY=True
+kubectl -n cert-manager get certificate gh-maintainer-ca        # READY=True (the private CA)
+kubectl -n gh-maintainer get certificate gh-maintainer-tls      # READY=True (leaf, issued by the CA)
 
 # Trigger one agent run now instead of waiting for the schedule (0 */2 * * *):
 kubectl -n gh-maintainer create job --from=cronjob/gh-maintainer-agent e2e-1
@@ -143,11 +148,7 @@ kubectl -n gh-maintainer logs deployment/status-server --tail=100
 
 A healthy job ends with `gh-maintainer: run <runId> finished {...}` and `Completed`. Delete manual jobs when you are done: `kubectl -n gh-maintainer delete job e2e-1`. Each manual job needs a new name (`e2e-2`, ...).
 
-Open the widget at **https://gh-maintainer.lan/** and log in with the htpasswd user. The cert is self-signed (cert-manager `gh-maintainer-selfsigned`), so the browser warns until you trust it. To export it:
-
-```sh
-kubectl -n gh-maintainer get secret gh-maintainer-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > gh-maintainer.crt
-```
+Open the widget at **https://gh-maintainer.lan/** and log in with the htpasswd user. The cert is issued by a private CA (`ClusterIssuer gh-maintainer-ca`, itself bootstrapped by `gh-maintainer-selfsigned`), so the browser warns until you trust that CA once on each client (§8). The leaf is renewed automatically; the CA (10 years) stays the same.
 
 Only these UI paths are routed by the ingress: `/`, `/state`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` and `/healthz` are not reachable from outside.
 
@@ -199,7 +200,7 @@ With `dryRun: true`, every mutating GitHub call is replaced by an event, and not
 | `action.would_comment` `{pr, body}` | A comment would be posted (rebase request, approval closed). |
 | `action.would_push_fix` `{pr, summary}` | Claude produced a fix for a failing Dependabot PR; in dry run it is never pushed. |
 
-Findings, approvals (`approval.requested`) and `pr.fix_failed` are real in dry run. Claude really runs on failing PRs (once per PR per 24h), and those runs cost subscription usage. **`/approve` from the widget still merges for real, even in dry run.** The widget shows a DRY-RUN badge.
+Findings, approvals (`approval.requested`) and `pr.fix_failed` are real in dry run. Claude really runs on failing PRs, and those runs cost subscription usage. Every fix attempt, including a dry-run `action.would_push_fix`, is recorded by the status-server, so each PR gets at most one attempt per 24h (`fixer.cooldownHours`) in dry run too. No new fix starts after 45 minutes of run time (`pr.pending` reason `time budget`). **`/approve` from the widget still merges for real, even in dry run.** The widget shows a DRY-RUN badge.
 
 Run it for a week. Each day, review the feed:
 
@@ -207,7 +208,9 @@ Run it for a week. Each day, review the feed:
 - Are the `would_merge` targets really safe patch/minor bumps?
 - Are the fix summaries sensible?
 
-Use `repos.include` / `repos.exclude` (repo names, not `owner/name`) to narrow the scope.
+Use `repos.include` / `repos.exclude` (repo names, not `owner/name`) to narrow the scope. The fixer has its own switches: `fixer.enabled: false` turns it off, and `fixer.repos: [name, ...]` limits it to an allow-list. A failing PR outside them stays `pr.pending` with reason `fixer disabled`. Read the CI-secrets risk in §9 before enabling it broadly.
+
+`pr.pending` reasons: `checks` (CI running or mergeability not computed yet), `blocked` (green, but GitHub's `mergeable_state` is not `clean`/`has_hooks`: branch protection, required reviews, behind base, draft), `head moved` (a push landed between the check and the sha-pinned merge), `cooldown`, `time budget`, `fixer disabled`, and `error` (one PR failed, e.g. a 405 from GitHub; `data.message` has the scrubbed reason; the rest of the repo still runs).
 
 **Flip to live:**
 
@@ -233,16 +236,18 @@ git push origin <sha>:refs/heads/<name>
 
 GitHub keeps unreferenced commits for a while, but not forever, so restore soon after the deletion.
 
-**Approve or reject from the widget.** Approvals are queued for major or unparseable bumps and for every AI-fixed PR.
+**Approve or reject from the widget.** Approvals are queued for major or unparseable bumps and for every AI-fixed PR. "AI-fixed" means any commit on the PR that is not Dependabot's (the fixer's `gh-maintainer[bot]` commit, or a human edit): such a PR is never auto-merged, even after its CI turns green, and conflicts on it are not sent back to `@dependabot rebase`. If Dependabot rebases it (dropping the extra commits), it is treated as a plain Dependabot PR again.
 
 - **Approve** re-checks the PR, then squash-merges it pinned to the checked head sha. If the PR changed, was already merged or closed, or the approval was clicked twice, it returns 409 with a reason and closes the approval.
 - **Reject** asks for confirmation. It posts a closing comment on the PR (the PR itself stays open) and marks the approval `rejected`.
 
 **How a reject sticks.** The agent re-requests open approvals every run. A request for a rejected PR with the same title and reason is stored with `data.ignored=true` and hidden. A new Dependabot version (the title changes) or a new reason (e.g. major → ai-fix) asks again. A merged or closed approval reopens if requested again. To undo a reject, merge or close the PR on GitHub yourself.
 
-**Rate limits.** The agent checks the PAT's remaining REST quota (5000/h) before each repo. Below 100, or on a rate-limit error anywhere, it emits `run.rate_limited` (`remaining` may be `null`), marks the interrupted repo `pending`, finishes the run and resumes on the next schedule. Local scans (trivy, gitleaks, osv-scanner) run at most once per 24h per repo, and no new scans start after 60 min of run time. Seeing an occasional `run.rate_limited` is normal on a first run across many repos.
+**Rate limits.** The agent checks the PAT's remaining REST quota (5000/h) before each repo. Below 100, or on a rate-limit error anywhere, it emits `run.rate_limited` (`remaining` may be `null`), marks the interrupted repo `pending`, finishes the run and resumes on the next schedule. Local scans (trivy, gitleaks, osv-scanner) run at most once per 24h per repo, and no new scans start after 60 min of run time; no new fixes start after 45 min. The repo order rotates every run (start index = 2-hour slot since the epoch mod the number of repos), so the repos at the end of the list are not always the ones cut off. Seeing an occasional `run.rate_limited` is normal on a first run across many repos.
 
-**Logs and the stdout fallback.** The agent POSTs events to `http://status-server:8080/events` and retries 3 times (1s/2s/4s). If the server is still unreachable, it writes each event to stdout as one JSON line and drops it, and maintenance continues regardless. Those events are only in the job log:
+A scanner that fails (non-zero trivy exit, gitleaks/osv exit 1 without JSON or with the wrong JSON shape, timeout) reports a low `scanner-error` finding and its source is left out of the run, so its earlier findings stay open instead of being resolved.
+
+**Logs and the stdout fallback.** The agent POSTs events to `http://status-server:8080/events` in chunks of at most 500 and retries 3 times (1s/2s/4s) on network errors, timeouts, 5xx, 408 and 429. If the server is still unreachable, or answers any other 4xx (not retried, e.g. a wrong `EVENT_TOKEN`), it writes each event to stdout as one JSON line and drops it, and maintenance continues regardless. Those events are only in the job log:
 
 ```sh
 kubectl -n gh-maintainer get jobs                               # cronjob keeps last 3 ok / 3 failed
@@ -265,7 +270,7 @@ kubectl -n gh-maintainer delete job <job-name>
 
 ## 7. Sandbox e2e
 
-`scripts/seed-sandbox.sh` creates and seeds the **private** repo `pierrejochem/gh-maintainer-sandbox` (override with `OWNER=...`). It asks `Create/seed <repo>? [y/N]` before any write; pass `--yes` to skip the prompt. It is idempotent: an existing repo is not recreated, and only missing branches or PRs are added. A `merged-feature` branch deleted by a live run is restored at the merged PR's head. It works in a `mktemp -d` clone. It needs an authenticated `gh` with the `workflow` scope (`gh auth refresh -s workflow`, used to push `ci.yml`), plus `git` and `npm`.
+`scripts/seed-sandbox.sh` creates and seeds the **private** repo `pierrejochem/gh-maintainer-sandbox` (override with `OWNER=...`). It asks `Create/seed <repo>? [y/N]` before any write; pass `--yes` to skip the prompt. It is idempotent: an existing repo is not recreated, and only missing branches or PRs are added. A `merged-feature` branch deleted by a live run is restored at the merged PR's head. It works in a `mktemp -d` clone. It needs an authenticated `gh` with the `workflow` scope (`gh auth refresh -s workflow`, used to push `ci.yml`), plus `git` and `npm`. Safety checks: `OWNER` must match `^[A-Za-z0-9-]+$`, and an existing repo is only seeded when `gh repo view --json isPrivate` says it is private. `bash scripts/seed-sandbox.test.sh` tests those checks and `test.js` without contacting GitHub.
 
 ```sh
 scripts/seed-sandbox.sh
@@ -273,7 +278,7 @@ scripts/seed-sandbox.sh
 
 It seeds:
 
-- `main`: `package.json` with `lodash` 4.17.20, `package-lock.json`, `test.js` (fails on lodash 4.17.21), `.github/workflows/ci.yml` (`actions/checkout@v4`, no `permissions`, runs `npm test`) and `.github/dependabot.yml` (npm, weekly). There is no `SECURITY.md`.
+- `main`: `package.json` with `lodash` 4.17.20, `package-lock.json`, `test.js` (fails on any lodash other than 4.17.20; an existing `test.js` is not rewritten), `.github/workflows/ci.yml` (`actions/checkout@v4`, no `permissions`, runs `npm test`) and `.github/dependabot.yml` (npm, weekly). There is no `SECURITY.md`.
 - `old-feature`: one commit backdated about 120 days.
 - `merged-feature`: a merged PR; the branch is kept.
 - `dependabot/npm_and_yarn/lodash-4.17.21`: PR **Bump lodash from 4.17.20 to 4.17.21**, with failing CI.
@@ -287,8 +292,9 @@ repos: { include: [gh-maintainer-sandbox], exclude: [] }
 
 ```sh
 kubectl apply -k deploy
-kubectl -n gh-maintainer create job --from=cronjob/gh-maintainer-agent e2e-1
-kubectl -n gh-maintainer logs -f job/e2e-1 -c agent
+# e2e-1 was used in §3; a manual job name can't be reused until that job is deleted.
+kubectl -n gh-maintainer create job --from=cronjob/gh-maintainer-agent e2e-2
+kubectl -n gh-maintainer logs -f job/e2e-2 -c agent
 ```
 
 Expected in the widget and `/state`:
@@ -314,16 +320,34 @@ See [`packages/widget-desktop/README.md`](../packages/widget-desktop/README.md) 
 - On first launch, enter the server URL with the basic-auth user: `https://<user>:<pass>@gh-maintainer.lan`. Percent-encode special characters. Use a dedicated htpasswd user, because the app stores the password in plain text in `settings.json`.
 - Use **Change server…** in the tray menu to re-enter the URL.
 
+**Trust the private CA** (once per client). The tray's background task uses reqwest with rustls and the **system** trust store (`rustls-tls-native-roots`), so it trusts `gh-maintainer.lan` once the CA is installed system-wide:
+
+```sh
+kubectl -n cert-manager get secret gh-maintainer-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/gh-maintainer-ca.crt
+openssl x509 -in /tmp/gh-maintainer-ca.crt -noout -subject -enddate    # CN = gh-maintainer CA
+sudo cp /tmp/gh-maintainer-ca.crt /usr/local/share/ca-certificates/gh-maintainer-ca.crt   # must end in .crt
+sudo update-ca-certificates
+curl -s -o /dev/null -w '%{http_code}\n' https://gh-maintainer.lan/state   # 401 (auth), not a TLS error
+rm /tmp/gh-maintainer-ca.crt
+```
+
+Browsers: Firefox uses its own store (Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import, tick "identify websites"), or set `security.enterprise_roots.enabled`. Chrome/Chromium on Linux uses the NSS db (`certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n gh-maintainer-ca -i <file>`). The Tauri webview (WebKitGTK) uses the system store, so `update-ca-certificates` covers it; restart the app afterwards. To remove the CA later, delete the file and run `sudo update-ca-certificates --fresh`.
+
 ## 9. Known risks and limitations
 
 - **Claude can read the agent's secrets.** The fixer runs `claude` as the same uid (10001) as the agent. Tokens are kept out of its env and out of `.git/config`, but the `/secrets/*` files are readable by that uid. A prompt-injected Claude session (CI logs are untrusted input) could read them with its Read tool or through a symlink in the clone. Mitigations: the PAT is fine-grained and has no Workflows permission, `.github/` changes are never pushed, AI-fixed PRs always need a human approval, and the job is short-lived. If a token leaks, rotate it (§2).
 - **The token is in the clone argv.** `git clone https://x-access-token:<token>@github.com/...` puts the PAT on the git command line, which is visible in `/proc/<pid>/cmdline` to processes in the pod while the clone runs.
 - **Workflow changes need a human.** The fixer never pushes changes under `.github/`. A Dependabot failure that needs a workflow edit ends as `pr.fix_failed`, with a summary saying a human must do it.
-- **The desktop app is not runtime-tested on this machine.** The Tauri system libraries were missing during development. Only `tray-core` (cargo tests) is verified, and the tray, notifications and webview auth have never run. The background task uses reqwest with rustls and its bundled root store, so it most likely **won't trust the self-signed `gh-maintainer.lan` certificate**. The tray may stay grey even if the webview works after you accept the cert.
+- **A fixer push runs the PR's CI with your Actions secrets.** The fixer pushes to the Dependabot branch as you (the PAT owner), not as Dependabot. GitHub then runs the PR's workflows with the repo's full Actions secrets (Dependabot-triggered runs get only Dependabot secrets). The new dependency's code and Claude's edits execute in that CI **before** any human approval. The fixer refuses a diff that contains the GitHub token, the Claude token or `EVENT_TOKEN`, and never pushes `.github/` changes, but that does not stop malicious dependency code from reading CI secrets. Enable the fixer only on repos without Actions secrets: `fixer.repos: [...]` allow-list, or `fixer.enabled: false` (§5).
+- **The desktop app is not runtime-tested on this machine.** The Tauri system libraries were missing during development. Only `tray-core` (cargo tests) is verified, and the tray, notifications and webview auth have never run. reqwest now uses the system trust store, so the tray should trust `gh-maintainer.lan` once the private CA is installed (§8); this has not been verified on a real build.
 - **The images are amd64 only.** The scanner binaries and checksums are for linux/amd64.
 - **The base images are not digest-pinned.** `node:22-slim` is a tag, and apt packages and claude-code's transitive npm deps float. The scanner binaries and the claude-code version are pinned. Rebuilds are not bit-for-bit reproducible.
 - **There is a single status-server replica.** SQLite runs on an RWO hostpath volume with `Recreate`, so there is no HA. The widget is down during restarts and node maintenance, while the agent keeps working (stdout fallback). The PVC lives on the node's disk, so back up `state.db` if the history matters.
 - **The emitter may duplicate events.** If a POST succeeded but the response was lost (timeout), the retry sends the same events again. The server has no idempotency key, so the feed can show duplicates. Fix-attempt bookkeeping may also double-count.
-- **The agent's own auto-merge is not sha-pinned.** `/approve` merges at the sha it checked. The agent's automatic merge of green patch/minor Dependabot PRs does not pass a sha, so a push between the check and the merge (a narrow window) would be merged unchecked.
-- Self-signed TLS: every client must trust the cert or skip verification (`curl -k`).
+- **0.x minor bumps auto-merge.** Classification is plain semver: `0.4.1 → 0.5.0` is a "minor" and is auto-merged when green, although in 0.x a minor bump may break the API. Exclude such repos, or rely on CI catching the break.
+- **PRs without CI stay pending forever.** With no check runs and no commit statuses the checks state is `pending`, so the PR is never merged or fixed (`pr.pending` reason `checks` every run). Merge such PRs by hand or add CI.
+- **Blocked PRs are pending, not merged.** A green PR whose `mergeable_state` is `blocked`, `behind`, `unstable`, `draft` or `unknown` gets `pr.pending` reason `blocked` every run until GitHub reports it `clean`/`has_hooks` (e.g. after required reviews or an "Update branch").
+- **Scanner output is read into memory unbounded.** trivy/gitleaks/osv-scanner stdout is buffered whole before parsing. A huge monorepo could push the agent container past its 3Gi memory limit (OOMKilled, run `aborted`). Exclude such repos with `repos.exclude`.
+- **Dependabot commit identity is assumed.** A PR counts as untouched only when every commit's author and committer are `dependabot[bot]` (by GitHub login, or by Dependabot's name and noreply email when no login is linked). If GitHub ever records Dependabot commits with another committer (e.g. `web-flow`), those PRs go to the approval queue as `ai-fix` instead of auto-merging (safe, but noisy).
+- Private-CA TLS: every client must trust the CA (§8) or skip verification (`curl -k`).
 - A rate-limited run stops the whole run, not just the current repo. Repos are picked up in the next run.

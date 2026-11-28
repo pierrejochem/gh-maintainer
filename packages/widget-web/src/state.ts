@@ -17,15 +17,10 @@ export interface UiState {
    * null = unknown (page loaded mid-run; the snapshot cannot tell started from done).
    */
   reposDone: string[] | null;
-  /**
-   * Approvals a human rejected, keyed by id, with the title/reason at that time.
-   * Mirrors the server's sticky reject: an unchanged re-request does not reopen them.
-   */
-  rejected: Record<string, { title: string; reason: ApprovalReason }>;
 }
 
 export function emptyState(): UiState {
-  return { run: null, repos: {}, approvals: [], findings: {}, feed: [], lastEventId: 0, dryRun: false, reposDone: [], rejected: {} };
+  return { run: null, repos: {}, approvals: [], findings: {}, feed: [], lastEventId: 0, dryRun: false, reposDone: [] };
 }
 
 export function fromSnapshot(s: StateSnapshot): UiState {
@@ -36,11 +31,15 @@ export function fromSnapshot(s: StateSnapshot): UiState {
     approvals: s.approvals.filter((a) => a.status === 'open'),
     findings: Object.fromEntries(s.findings.map((f) => [f.id, f])),
     lastEventId: s.lastEventId,
+    // The server is the source of truth: the feed and the dry-run flag come from the snapshot.
+    feed: [...(s.recentEvents ?? [])].sort((a, b) => b.id - a.id).slice(0, FEED_MAX),
+    dryRun: s.dryRun === true,
     reposDone: s.run?.status === 'running' ? null : [],
   };
 }
 
-const REPO_STATUSES = new Set<RepoRow['status']>(['ok', 'pending', 'failing', 'error', 'skipped']);
+/** Statuses a repo.done may carry (as the server's ingest); anything else leaves the repo unchanged. */
+const REPO_DONE_STATUSES = new Set<RepoRow['status']>(['ok', 'pending', 'failing']);
 const SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
 const REASONS = new Set<ApprovalReason>(['major', 'ai-fix']);
 
@@ -95,8 +94,8 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
     }
 
     case 'repo.done': {
-      if (!repo) return base;
-      const status = REPO_STATUSES.has(d.status as RepoRow['status']) ? (d.status as RepoRow['status']) : 'ok';
+      if (!repo || !REPO_DONE_STATUSES.has(d.status as RepoRow['status'])) return base;
+      const status = d.status as RepoRow['status'];
       return { ...base, repos: { ...s.repos, [repo]: { name: repo, status, lastRunId: e.runId } }, reposDone: markDone(s, repo) };
     }
 
@@ -111,30 +110,20 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
       const title = str(d.title);
       const url = str(d.url);
       const reason = d.reason as ApprovalReason;
-      if (!repo || !isPr(d.pr) || title === undefined || url === undefined || !REASONS.has(reason)) return base;
+      // data.ignored: the server kept a human reject (sticky) and did not reopen the approval.
+      if (d.ignored === true || !repo || !isPr(d.pr) || title === undefined || url === undefined || !REASONS.has(reason)) return base;
       const id = `${repo}#${d.pr}`;
-      const rej = s.rejected[id];
-      if (rej && rej.title === title && rej.reason === reason) return base;
       const approval: Approval = { id, repo, pr: d.pr, title, url, reason, status: 'open' };
       const i = s.approvals.findIndex((a) => a.id === id);
       const approvals = i === -1 ? [...s.approvals, approval] : s.approvals.map((a, j) => (j === i ? approval : a));
-      const rejected = { ...s.rejected };
-      delete rejected[id];
-      return { ...base, approvals, rejected };
+      return { ...base, approvals };
     }
 
     case 'pr.merged':
+    case 'approval.rejected':
     case 'approval.closed': {
       if (!repo || !isPr(d.pr)) return base;
       return { ...base, approvals: withoutApproval(s, `${repo}#${d.pr}`) };
-    }
-
-    case 'approval.rejected': {
-      if (!repo || !isPr(d.pr)) return base;
-      const id = `${repo}#${d.pr}`;
-      const prev = s.approvals.find((a) => a.id === id);
-      const rejected = prev ? { ...s.rejected, [id]: { title: prev.title, reason: prev.reason } } : s.rejected;
-      return { ...base, approvals: withoutApproval(s, id), rejected };
     }
 
     case 'finding.new': {

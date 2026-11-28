@@ -20,6 +20,8 @@ describe('fromSnapshot', () => {
       approvals: [{ id: 'a#1', repo: 'a', pr: 1, title: 'Bump', url: 'u', reason: 'major', status: 'open' }],
       findings: [finding],
       lastEventId: 42,
+      dryRun: true,
+      recentEvents: [],
     };
     const s = fromSnapshot(snap);
     expect(s.repos).toEqual({ a: { name: 'a', status: 'ok', lastRunId: 'run-1' } });
@@ -27,19 +29,31 @@ describe('fromSnapshot', () => {
     expect(s.approvals).toHaveLength(1);
     expect(s.lastEventId).toBe(42);
     expect(s.feed).toEqual([]);
-    expect(s.dryRun).toBe(false);
+    expect(s.dryRun).toBe(true);
     expect(s.run?.id).toBe('run-1');
     // Loaded mid-run: how many repos are done is unknown until the next run.started.
     expect(s.reposDone).toBeNull();
   });
 
   test('reposDone is [] when the snapshot run is not running; stays unknown mid-run until run.started', () => {
-    const snap = (status: 'running' | 'finished'): StateSnapshot => ({ run: { id: 'r', status, startedAt: 't' }, repos: [], approvals: [], findings: [], lastEventId: 0 });
+    const snap = (status: 'running' | 'finished'): StateSnapshot => ({ run: { id: 'r', status, startedAt: 't' }, repos: [], approvals: [], findings: [], lastEventId: 0, dryRun: false, recentEvents: [] });
     expect(fromSnapshot(snap('finished')).reposDone).toEqual([]);
     let s = applyEvent(fromSnapshot(snap('running')), ev('repo.done', { status: 'ok' }, 'a'));
     expect(s.reposDone).toBeNull();
     s = apply(s, ev('run.started'), ev('repo.done', { status: 'ok' }, 'a'));
     expect(s.reposDone).toEqual(['a']);
+  });
+});
+
+describe('fromSnapshot feed', () => {
+  test('seeds the feed from recentEvents (newest first, capped at 100)', () => {
+    const recent = Array.from({ length: 120 }, (_, i) => ev('pr.pending', { pr: 1 }, 'r', { id: 200 - i }));
+    const s = fromSnapshot({ run: null, repos: [], approvals: [], findings: [], lastEventId: 200, dryRun: false, recentEvents: recent });
+    expect(s.feed).toHaveLength(100);
+    expect(s.feed[0]!.id).toBe(200);
+    expect(s.feed[99]!.id).toBe(101);
+    // A replayed event already in the seeded feed is ignored.
+    expect(applyEvent(s, recent[0]!)).toBe(s);
   });
 });
 
@@ -94,7 +108,7 @@ describe('applyEvent', () => {
   });
 
   test('repo.started sets pending only for an unseen repo; repo.done / repo.error update it', () => {
-    let s = fromSnapshot({ run: null, repos: [{ name: 'seen', status: 'ok', lastRunId: 'old' }], approvals: [], findings: [], lastEventId: 0 });
+    let s = fromSnapshot({ run: null, repos: [{ name: 'seen', status: 'ok', lastRunId: 'old' }], approvals: [], findings: [], lastEventId: 0, dryRun: false, recentEvents: [] });
     s = apply(s, ev('run.started'), ev('repo.started', {}, 'seen'), ev('repo.started', {}, 'new'));
     expect(s.repos.seen!.status).toBe('ok');
     expect(s.repos.new!.status).toBe('pending');
@@ -128,12 +142,25 @@ describe('applyEvent', () => {
     expect(s.approvals).toEqual([]);
   });
 
-  test('a rejected approval stays hidden when re-requested unchanged (mirrors the server), reappears when changed', () => {
-    const req = (title: string) => ev('approval.requested', { pr: 1, title, url: 'u', reason: 'major' }, 'r');
-    let s = apply(emptyState(), req('Bump 1'), ev('approval.rejected', { pr: 1, reason: 'no' }, 'r'), req('Bump 1'));
+  test('an approval.requested flagged data.ignored does not (re-)add the approval but is in the feed', () => {
+    const req = (extra: Record<string, unknown> = {}) => ev('approval.requested', { pr: 1, title: 'Bump 1', url: 'u', reason: 'major', ...extra }, 'r');
+    let s = apply(emptyState(), req(), ev('approval.rejected', { pr: 1, reason: 'no' }, 'r'));
+    const ignored = req({ ignored: true });
+    s = apply(s, ignored);
     expect(s.approvals).toEqual([]);
-    s = apply(s, req('Bump 2'));
-    expect(s.approvals.map((a) => a.title)).toEqual(['Bump 2']);
+    expect(s.feed[0]).toEqual(ignored);
+    // It also does not replace an open approval.
+    s = apply(emptyState(), req({ pr: 2 }), req({ pr: 2, title: 'other', ignored: true }));
+    expect(s.approvals.map((a) => a.title)).toEqual(['Bump 1']);
+  });
+
+  test('repo.done with an invalid status leaves the repo unchanged (matches the server)', () => {
+    const s0 = apply(emptyState(), ev('run.started'), ev('repo.done', { status: 'ok' }, 'a'));
+    const bad = ev('repo.done', { status: 'weird' }, 'a', { runId: 'run-2' });
+    const s = apply(s0, bad);
+    expect(s.repos.a).toEqual(s0.repos.a);
+    expect(s.feed[0]).toEqual(bad);
+    expect(apply(s0, ev('repo.done', {}, 'b')).repos.b).toBeUndefined();
   });
 
   test('finding.new adds and finding.resolved removes', () => {

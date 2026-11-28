@@ -44,7 +44,31 @@ test('every event is stored and published with increasing ids', () => {
 });
 
 test('empty database yields an empty snapshot', () => {
-  expect(getState(db)).toEqual({ run: null, repos: [], approvals: [], findings: [], lastEventId: 0 });
+  expect(getState(db)).toEqual({ run: null, repos: [], approvals: [], findings: [], lastEventId: 0, dryRun: false, recentEvents: [] });
+});
+
+describe('snapshot dryRun and recentEvents', () => {
+  test('dryRun comes from the latest run.started (false without one or without the flag)', () => {
+    run([ev('pr.pending', { pr: 1 }, 'r')]);
+    expect(getState(db).dryRun).toBe(false);
+    run([ev('run.started', { dryRun: true })]);
+    expect(getState(db).dryRun).toBe(true);
+    run([ev('action.would_merge', { pr: 1 }, 'r')]);
+    expect(getState(db).dryRun).toBe(true);
+    run([ev('run.started', { dryRun: false }, undefined, { runId: RUN2 })]);
+    expect(getState(db).dryRun).toBe(false);
+    run([ev('run.started', {}, undefined, { runId: 'run-3' })]);
+    expect(getState(db).dryRun).toBe(false);
+  });
+
+  test('recentEvents: the last 100 stored events, newest first, matching the stream format', () => {
+    run(Array.from({ length: 130 }, (_, i) => ev('pr.pending', { pr: i + 1 }, 'r')));
+    const s = getState(db);
+    expect(s.recentEvents).toHaveLength(100);
+    expect(s.recentEvents[0]).toEqual({ id: 130, runId: RUN1, ts: '2026-11-28T10:00:01.000Z', type: 'pr.pending', repo: 'r', data: { pr: 130 } });
+    expect(s.recentEvents[99]!.id).toBe(31);
+    expect(s.lastEventId).toBe(130);
+  });
 });
 
 test('run.started inserts a running run', () => {
@@ -136,6 +160,26 @@ describe('approval.requested after a reject', () => {
     expect(getState(db).approvals).toEqual([]);
     expect(published.map((e) => e.type)).toEqual(['approval.requested']);
     expect(rows("SELECT COUNT(*) AS n FROM events WHERE type = 'approval.requested'")).toEqual([{ n: 2 }]);
+  });
+
+  test('a sticky-ignored request is stored and published with data.ignored = true (replays carry it)', () => {
+    run([ev('approval.requested', req, 'r')]);
+    expect(published[0]!.data).toEqual({ ...req, ignored: true });
+    const stored = rows("SELECT data FROM events WHERE type = 'approval.requested' ORDER BY id") as { data: string }[];
+    expect(JSON.parse(stored[0]!.data)).toEqual(req);
+    expect(JSON.parse(stored[1]!.data)).toEqual({ ...req, ignored: true });
+    expect(getState(db).recentEvents[0]!.data.ignored).toBe(true);
+  });
+
+  test('a client-sent ignored flag is dropped (only the server sets it)', () => {
+    run([ev('approval.requested', { ...req, pr: 9, ignored: true }, 'r')]);
+    expect(published[0]!.data.ignored).toBeUndefined();
+    expect(getState(db).approvals.map((a) => a.id)).toEqual(['r#9']);
+  });
+
+  test('a reopening request is not flagged', () => {
+    run([ev('approval.requested', { ...req, title: 'Bump x from 1 to 3' }, 'r')]);
+    expect(published[0]!.data.ignored).toBeUndefined();
   });
 
   test('changed title (new version): reopened', () => {

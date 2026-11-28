@@ -32,6 +32,13 @@ describe('ApprovalQueue', () => {
     expect(screen.getByText('major')).toBeTruthy();
   });
 
+  test.each(['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'not a url'])('unsafe PR url %s renders as plain text, no href', (url) => {
+    const { container } = render(<ApprovalQueue approvals={[{ ...approval, url }]} />);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(container.querySelector('[href]')).toBeNull();
+    expect(screen.getByText('my-repo#7')).toBeTruthy();
+  });
+
   test('empty queue says so', () => {
     render(<ApprovalQueue approvals={[]} />);
     expect(screen.getByText(/no approvals waiting/i)).toBeTruthy();

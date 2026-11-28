@@ -65,8 +65,8 @@ class FakeEventSource implements EventSourceLike {
   }
 }
 
-function snapshot(lastEventId: number): StateSnapshot {
-  return { run: null, repos: [], approvals: [], findings: [], lastEventId };
+function snapshot(lastEventId: number, over: Partial<StateSnapshot> = {}): StateSnapshot {
+  return { run: null, repos: [], approvals: [], findings: [], lastEventId, dryRun: false, recentEvents: [], ...over };
 }
 function stored(id: number, type = 'repo.started', repo = 'r'): StoredEvent {
   return { id, runId: 'run-1', ts: '2026-11-28T10:00:00.000Z', type: type as StoredEvent['type'], repo, data: {} };
@@ -146,13 +146,31 @@ describe('connect', () => {
     expect(FakeEventSource.instances.map((x) => x.url)).toEqual(['http://h/stream?lastEventId=5', 'http://h/stream?lastEventId=9']);
     expect(states.at(-1)!.lastEventId).toBe(9);
 
-    // Late messages from the closed source are ignored; replayed ids are deduped.
+    // Late messages from the closed source are ignored.
     first.emit(stored(10));
     expect(states.at(-1)!.lastEventId).toBe(9);
+  });
+
+  test('after a reconnect the feed is the snapshot recentEvents plus live events, no duplicates; dryRun survives', async () => {
+    const recent1 = [stored(5), stored(4)];
+    // Events 6..8 happened while disconnected: the second snapshot carries them.
+    const recent2 = [stored(8, 'action.would_merge'), stored(7), stored(6), stored(5), stored(4)];
+    const { timers, states } = setup([snapshot(5, { recentEvents: recent1, dryRun: true }), snapshot(8, { recentEvents: recent2, dryRun: true })]);
+    await flush();
+    expect(states.at(-1)!.feed.map((e) => e.id)).toEqual([5, 4]);
+    expect(states.at(-1)!.dryRun).toBe(true);
+    const first = FakeEventSource.instances[0]!;
+    first.emit(stored(6));
+    first.fail();
+    timers.runAll();
+    await flush();
     const second = FakeEventSource.instances[1]!;
+    second.emit(stored(8)); // replay overlap: deduped
     second.emit(stored(9));
-    second.emit(stored(10));
-    expect(states.at(-1)!.feed.map((e) => e.id)).toEqual([10]);
+    const last = states.at(-1)!;
+    expect(last.feed.map((e) => e.id)).toEqual([9, 8, 7, 6, 5, 4]);
+    expect(new Set(last.feed.map((e) => e.id)).size).toBe(last.feed.length);
+    expect(last.dryRun).toBe(true);
   });
 
   test('a failed /state fetch retries after 2s without opening a stream', async () => {

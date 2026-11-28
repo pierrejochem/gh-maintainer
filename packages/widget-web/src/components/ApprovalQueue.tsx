@@ -1,5 +1,6 @@
 import type { Approval } from '@ghm/core';
 import { useState } from 'react';
+import { safeHref } from '../url.js';
 import { approve as apiApprove, reject as apiReject, type ActionResult } from '../api.js';
 
 export interface ApprovalQueueProps {
@@ -29,6 +30,7 @@ function ApprovalItem({ a, baseUrl }: { a: Approval; baseUrl: string }) {
   };
 
   const label = `${a.repo}#${a.pr}`;
+  const href = safeHref(a.url);
   return (
     <li className="approval">
       <div className="approval-head">
@@ -40,9 +42,13 @@ function ApprovalItem({ a, baseUrl }: { a: Approval; baseUrl: string }) {
         </span>
       </div>
       <div className="approval-actions">
-        <a className="pr-link" href={a.url} target="_blank" rel="noopener noreferrer">
-          {label}
-        </a>
+        {href ? (
+          <a className="pr-link" href={href} target="_blank" rel="noopener noreferrer">
+            {label}
+          </a>
+        ) : (
+          <span className="pr-link">{label}</span>
+        )}
         {rejecting ? (
           <form
             className="reject-form"

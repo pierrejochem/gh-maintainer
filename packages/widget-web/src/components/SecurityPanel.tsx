@@ -1,5 +1,6 @@
 import type { Finding, Severity } from '@ghm/core';
 import { useState } from 'react';
+import { safeHref } from '../url.js';
 
 const SEVERITIES: Severity[] = ['critical', 'high', 'medium', 'low'];
 
@@ -35,18 +36,21 @@ export function SecurityPanel({ findings }: { findings: Record<string, Finding> 
       </div>
       {open && shown.length > 0 && (
         <ul className="findings" id="sev-list" aria-label={`${open} findings`}>
-          {shown.map((f) => (
-            <li key={f.id} className="finding">
-              <span className="finding-repo">{f.repo}</span>
-              {f.url ? (
-                <a href={f.url} target="_blank" rel="noopener noreferrer" title={f.title}>
-                  {f.title}
-                </a>
-              ) : (
-                <span title={f.title}>{f.title}</span>
-              )}
-            </li>
-          ))}
+          {shown.map((f) => {
+            const href = safeHref(f.url);
+            return (
+              <li key={f.id} className="finding">
+                <span className="finding-repo">{f.repo}</span>
+                {href ? (
+                  <a href={href} target="_blank" rel="noopener noreferrer" title={f.title}>
+                    {f.title}
+                  </a>
+                ) : (
+                  <span title={f.title}>{f.title}</span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

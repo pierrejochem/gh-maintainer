@@ -35,6 +35,24 @@ function needString(e: AgentEvent, key: string): string {
   return v;
 }
 
+type ApprovalPrev = { title: string; reason: string; status: string } | undefined;
+
+/** A human reject sticks until the request changes (new title or new reason). */
+function isStickyRejected(prev: ApprovalPrev, title: unknown, reason: unknown): boolean {
+  return prev?.status === 'rejected' && prev.title === title && prev.reason === reason;
+}
+
+/**
+ * True for an approval.requested that the sticky reject will ignore. Checked
+ * before the event is stored, so the stored (and replayed) event carries
+ * data.ignored = true. Never throws on malformed data (apply() reports that).
+ */
+function isIgnoredRequest(db: Db, e: AgentEvent, data: Record<string, unknown>): boolean {
+  if (e.type !== 'approval.requested' || typeof e.repo !== 'string' || typeof data.pr !== 'number') return false;
+  const prev = db.prepare('SELECT title, reason, status FROM approvals WHERE id = ?').get(`${e.repo}#${data.pr}`) as ApprovalPrev;
+  return isStickyRejected(prev, data.title, data.reason);
+}
+
 function isFinding(v: unknown): v is Finding {
   if (!isRecord(v)) return false;
   const strings = ['id', 'source', 'rule', 'severity', 'title'].every((k) => typeof v[k] === 'string');
@@ -102,7 +120,7 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       const prev = db.prepare('SELECT title, reason, status FROM approvals WHERE id = ?').get(id) as
         | { title: string; reason: string; status: string }
         | undefined;
-      if (prev?.status === 'rejected' && prev.title === title && prev.reason === e.data.reason) return [];
+      if (isStickyRejected(prev, title, e.data.reason)) return [];
       db.prepare(
         `INSERT INTO approvals (id, repo, pr, title, url, reason, status) VALUES (?, ?, ?, ?, ?, ?, 'open')
          ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, reason = excluded.reason, status = 'open'`,
@@ -187,7 +205,13 @@ function applyFindings(db: Db, e: AgentEvent): Derived[] {
 export function ingest(db: Db, events: AgentEvent[], publish: (e: StoredEvent) => void): void {
   const insert = db.prepare('INSERT INTO events (runId, ts, type, repo, data) VALUES (?, ?, ?, ?, ?)');
   const store = (e: AgentEvent): StoredEvent => {
-    const data = isRecord(e.data) ? e.data : {};
+    let data = isRecord(e.data) ? e.data : {};
+    if (e.type === 'approval.requested') {
+      // `ignored` is set by the server only: drop a client-sent flag, then set it for a sticky-rejected request.
+      const rest = { ...data };
+      delete rest.ignored;
+      data = isIgnoredRequest(db, e, rest) ? { ...rest, ignored: true } : rest;
+    }
     const id = Number(insert.run(e.runId ?? null, e.ts, e.type, e.repo ?? null, JSON.stringify(data)).lastInsertRowid);
     const stored: StoredEvent = { id, runId: e.runId, ts: e.ts, type: e.type, data };
     if (e.repo !== undefined) stored.repo = e.repo;

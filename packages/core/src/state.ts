@@ -1,4 +1,4 @@
-import type { Approval } from './events.js';
+import type { Approval, StoredEvent } from './events.js';
 import type { Finding } from './findings.js';
 
 export interface RunRow {
@@ -27,4 +27,8 @@ export interface StateSnapshot {
   findings: Finding[];
   /** Highest stored event id (0 when there are none). */
   lastEventId: number;
+  /** `data.dryRun` of the latest stored run.started event (false when there is none). */
+  dryRun: boolean;
+  /** The last 100 stored events, newest first (seeds the widget's activity feed). */
+  recentEvents: StoredEvent[];
 }

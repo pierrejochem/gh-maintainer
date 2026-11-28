@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS events (
   data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+CREATE INDEX IF NOT EXISTS events_type ON events (type);
 
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -147,8 +148,22 @@ export function getState(db: Db): StateSnapshot {
   const approvals = db
     .prepare("SELECT id, repo, pr, title, url, reason, status FROM approvals WHERE status = 'open' ORDER BY rowid")
     .all() as Approval[];
-  return { run: run ? toRun(run) : null, repos, approvals, findings: openFindings(db), lastEventId: lastEventId(db) };
+  const lastStart = db.prepare("SELECT data FROM events WHERE type = 'run.started' ORDER BY id DESC LIMIT 1").get() as { data: string } | undefined;
+  const dryRun = lastStart !== undefined && (JSON.parse(lastStart.data) as Record<string, unknown>).dryRun === true;
+  const recent = db.prepare(`SELECT id, runId, ts, type, repo, data FROM events ORDER BY id DESC LIMIT ${RECENT_EVENTS}`).all() as EventDbRow[];
+  return {
+    run: run ? toRun(run) : null,
+    repos,
+    approvals,
+    findings: openFindings(db),
+    lastEventId: lastEventId(db),
+    dryRun,
+    recentEvents: recent.map(toEvent),
+  };
 }
+
+/** Number of events in the snapshot's recentEvents (the widget's feed size). */
+export const RECENT_EVENTS = 100;
 
 /** One approval by id (`repo#pr`), whatever its status. */
 export function getApproval(db: Db, id: string): Approval | undefined {
@@ -185,9 +200,11 @@ interface EventDbRow {
 /** Stored events with id > afterId, ascending, at most `limit`. */
 export function getEventsAfter(db: Db, afterId: number, limit: number): StoredEvent[] {
   const rows = db.prepare('SELECT id, runId, ts, type, repo, data FROM events WHERE id > ? ORDER BY id LIMIT ?').all(afterId, limit) as EventDbRow[];
-  return rows.map((r) => {
-    const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: JSON.parse(r.data) as Record<string, unknown> };
-    if (r.repo !== null) e.repo = r.repo;
-    return e;
-  });
+  return rows.map(toEvent);
+}
+
+function toEvent(r: EventDbRow): StoredEvent {
+  const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: JSON.parse(r.data) as Record<string, unknown> };
+  if (r.repo !== null) e.repo = r.repo;
+  return e;
 }

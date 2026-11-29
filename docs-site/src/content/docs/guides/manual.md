@@ -202,7 +202,11 @@ The total number of open findings and a key per severity (critical, high, medium
 
 ### Activity
 
-The last events, newest first, drawn as a commit graph: time, repository and a short description. Errors are red, approvals and new findings amber, merges and fixes green.
+Recent activity grouped by run, newest run first. Each run is a card with its start time, duration and totals (merged, fixes, approvals, pruned branches, errors); a running run pulses and shows **live**. Only the newest run is open; select an older run to expand it.
+
+Inside a run, every repository that did something sits on a branch line with its result (`ok`, `pending`, `error`, `running`) and how long ago it was last active. Its events hang below it with an icon each: merges, deleted branches, pushed fixes, rebase requests, approvals, findings and errors. Messages wrap instead of being cut off, and approval PR numbers link to GitHub. Repositories that only scanned and had nothing to do are summed up in one line.
+
+The filter chips (**All**, **Changes**, **Approvals**, **Findings**, **Errors**, each with a count) narrow the list to one kind of event. The layout adapts to the panel's own width, so it also reads well in the narrow desktop window.
 
 ### Agent config
 

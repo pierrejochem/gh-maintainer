@@ -41,7 +41,7 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
           <ApprovalQueue approvals={state.approvals} baseUrl={baseUrl} />
           <RepoTiles repos={state.repos} />
           <SecurityPanel findings={state.findings} />
-          <ActivityFeed feed={state.feed} />
+          <ActivityFeed feed={state.feed} now={now} />
         </main>
       )}
     </div>

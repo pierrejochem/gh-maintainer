@@ -787,95 +787,353 @@ a.pr-link {
 }
 .panel-feed {
   min-height: 220px;
+  container: feed / inline-size;
 }
-.feed {
-  flex: 1;
-  min-height: 0;
-  max-height: 340px;
-  margin: 0;
-  padding: 0 0 0 2px;
-  font-size: 12px;
-  list-style: none;
-  position: relative;
-  overflow-y: auto;
-}
-.feed:before {
-  content: '';
-  background: var(--border);
-  border-radius: 1px;
-  width: 2px;
-  position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 7px;
-}
-.feed-line {
-  --tone: var(--grey);
-  white-space: nowrap;
-  min-width: 0;
-  animation: commit-in 0.38s var(--spring) both;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 0;
+
+/* ---- Activity: header + filter chips ---- */
+.act-head {
   display: flex;
-  position: relative;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
 }
-.feed-node {
-  z-index: 1;
-  border: 2px solid var(--tone);
-  background: var(--subtle);
-  width: 12px;
-  height: 12px;
-  animation: node-pop 0.52s var(--spring) both;
-  border-radius: 50%;
-  flex: none;
-  position: relative;
+.act-head h2 {
+  margin: 0;
 }
-.feed-good {
-  --tone: var(--ok);
+.act-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
 }
-.feed-warn {
-  --tone: var(--pending);
+.act-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--canvas);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 560;
+  padding: 2px 4px 2px 10px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s;
 }
-.feed-bad {
+.act-filter:hover {
+  color: var(--text);
+}
+.act-filter[aria-pressed='true'] {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, var(--canvas));
+}
+.act-filter-empty {
+  opacity: 0.55;
+}
+.act-filter-n {
+  min-width: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 18%, transparent);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+  padding: 0 5px;
+}
+
+/* ---- Activity: run cards ---- */
+.act-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 460px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.act-run {
+  --tone: var(--grey);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-s);
+  background: var(--canvas);
+  animation: slab-in 0.42s var(--spring) both;
+}
+.act-run-live {
+  --tone: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-muted));
+}
+.act-run-bad {
   --tone: var(--bad);
 }
-.feed-good .feed-node,
-.feed-bad .feed-node {
-  background: var(--tone);
+.act-run-done {
+  --tone: var(--ok);
 }
-.feed-line time {
+.act-run-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+.act-run-head:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.act-run-node {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 22%, transparent);
+}
+.act-run-live .act-run-node {
+  --ping: var(--accent);
+  animation: ping 1.2s ease-out infinite;
+}
+.act-run-title {
+  font-weight: 650;
+  font-stretch: 108%;
+}
+.act-run-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.act-run-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+.act-chev {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.2s var(--spring);
+}
+.act-run-head[aria-expanded='true'] .act-chev {
+  transform: rotate(90deg);
+}
+.act-chip {
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.act-chip-good {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+}
+.act-chip-warn {
+  color: var(--pending);
+  background: color-mix(in srgb, var(--pending) 13%, transparent);
+}
+.act-chip-bad {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 13%, transparent);
+}
+.act-chip-plain {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+}
+.act-chip-live {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.act-run-body {
+  padding: 0 12px 10px;
+  animation: commit-in 0.3s var(--spring) both;
+}
+
+/* ---- Activity: repos on a branch line ---- */
+.act-repos {
+  position: relative;
+  margin: 2px 0 0;
+  padding: 0 0 0 4px;
+  list-style: none;
+}
+.act-repos:before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--border);
+}
+.act-repo {
+  --rtone: var(--grey);
+  position: relative;
+  padding: 3px 0;
+  animation: commit-in 0.38s var(--spring) both;
+}
+.act-repo-ok {
+  --rtone: var(--ok);
+}
+.act-repo-pending,
+.act-repo-skipped {
+  --rtone: var(--pending);
+}
+.act-repo-error,
+.act-repo-failing {
+  --rtone: var(--bad);
+}
+.act-repo-running {
+  --rtone: var(--accent);
+}
+.act-repo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.act-repo-node {
+  z-index: 1;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--rtone);
+  border-radius: 50%;
+  background: var(--canvas);
+  animation: node-pop 0.52s var(--spring) both;
+}
+.act-repo-ok .act-repo-node,
+.act-repo-error .act-repo-node,
+.act-repo-failing .act-repo-node {
+  background: var(--rtone);
+}
+.act-repo-running .act-repo-node {
+  --ping: var(--accent);
+  animation: ping 1.2s ease-out infinite;
+}
+.act-repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 650;
+}
+.act-status {
+  flex: none;
+  color: var(--rtone);
+  font-size: 11px;
+  font-weight: 600;
+}
+.act-age {
+  flex: none;
+  margin-left: auto;
   color: var(--muted);
   font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  flex: none;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
-.feed-repo {
-  text-overflow: ellipsis;
-  max-width: 130px;
-  font-family: var(--mono);
-  color: var(--text);
+
+/* ---- Activity: events of a repo ---- */
+.act-items {
+  margin: 4px 0 4px 22px;
+  padding: 0;
+  list-style: none;
+  border-left: 1px dashed color-mix(in srgb, var(--rtone) 45%, var(--border));
+}
+.act-item,
+.act-note {
+  --tone: var(--muted);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 0 3px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  animation: commit-in 0.38s var(--spring) both;
+}
+.act-icon {
   flex: none;
-  font-size: 11.5px;
-  font-weight: 600;
-  overflow: hidden;
+  margin-top: 2px;
+  color: var(--tone);
 }
-.feed-text {
-  text-overflow: ellipsis;
+.act-text {
   min-width: 0;
   color: var(--muted);
-  flex: 1;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
 }
-.feed-bad .feed-text {
-  color: var(--bad);
+.act-good {
+  --tone: var(--ok);
 }
-.feed-warn .feed-text {
-  color: var(--pending);
+.act-warn {
+  --tone: var(--pending);
 }
-.feed-good .feed-text {
-  color: var(--ok);
+.act-bad {
+  --tone: var(--bad);
+}
+.act-good .act-text {
+  color: var(--text);
+}
+.act-warn .act-text {
+  color: color-mix(in srgb, var(--pending) 75%, var(--text));
+}
+.act-bad .act-text,
+.act-note.act-bad {
+  color: color-mix(in srgb, var(--bad) 85%, var(--text));
+}
+.act-sev {
+  color: var(--tone);
+  font-weight: 650;
+  text-transform: capitalize;
+}
+.act-note {
+  padding-left: 2px;
+}
+.act-quiet {
+  margin: 4px 0 0 22px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-style: italic;
+}
+
+/* Narrow panel (desktop window, phones): stack the run head, tighter indents. */
+@container feed (max-width: 460px) {
+  .act-filters {
+    margin-left: 0;
+    width: 100%;
+  }
+  .act-run-totals {
+    order: 5;
+    width: 100%;
+    margin-left: 20px;
+  }
+  .act-run-head .act-chev {
+    margin-left: auto;
+  }
+  .act-items {
+    margin-left: 18px;
+  }
+  .act-quiet {
+    margin-left: 18px;
+  }
 }
 @keyframes commit-in {
   0% {
@@ -897,9 +1155,6 @@ a.pr-link {
   }
   .sev-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .feed-line time {
-    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,139 @@
+---
+title: Desktop app
+description: "Install the gh-maintainer desktop tray app on Linux, macOS or Windows. Coloured tray icon, native notifications for approvals and critical findings."
+---
+
+The gh-maintainer desktop app is a small [Tauri](https://tauri.app/) tray app. It shows the status server's widget in a 420×640 window, shows the overall state as a coloured tray icon, and fires native notifications when an approval or a critical finding arrives.
+
+![gh-maintainer desktop app window showing the live widget with approvals, repositories and activity](../../../assets/screenshots/desktop-window.png)
+
+## Download
+
+The Release workflow builds the app for Linux, macOS and Windows:
+
+| OS | Package |
+|---|---|
+| Debian/Ubuntu | `gh-maintainer_<version>_amd64.deb` |
+| Any Linux | `gh-maintainer_<version>_amd64.AppImage` |
+| macOS (Intel and Apple Silicon) | `gh-maintainer_<version>_universal.dmg` |
+| Windows | `gh-maintainer_<version>_x64_en-US.msi` or `gh-maintainer_<version>_x64-setup.exe` |
+
+Get them from either place:
+
+- **Tagged releases (`vX.Y.Z`):** attached to the [GitHub release](https://github.com/pierrejochem/gh-maintainer/releases), with the release version in the file name.
+- **Every push to main:** the `desktop-linux`, `desktop-macos` and `desktop-windows` artifacts of the [Release workflow run](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml). Artifacts are kept for 30 days and you must be signed in to GitHub to download them.
+
+## Install
+
+### Debian and Ubuntu
+
+```sh
+cp gh-maintainer_<version>_amd64.deb /tmp/
+sudo apt install /tmp/gh-maintainer_<version>_amd64.deb
+```
+
+Copying the file to `/tmp` first avoids a harmless notice from `apt`: it downloads local packages as the unprivileged `_apt` user, which cannot read files in your home directory.
+
+### Other Linux distributions
+
+```sh
+chmod +x gh-maintainer_<version>_amd64.AppImage
+./gh-maintainer_<version>_amd64.AppImage
+```
+
+### macOS
+
+Open the `.dmg` and drag **gh-maintainer** to Applications. The app is not code-signed, so Gatekeeper reports it as damaged or from an unidentified developer. Remove the quarantine flag once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/gh-maintainer.app
+```
+
+### Windows
+
+Run the `.msi` or the `-setup.exe` installer. The app is not code-signed, so SmartScreen warns on first start. Choose **More info**, then **Run anyway**.
+
+## Trust the private CA
+
+The app talks to the status server over HTTPS and uses the **system** trust store. If your installation uses the default private CA, install that CA system-wide before you start the app, as described in [Trust the private CA](/gh-maintainer/guides/installation/#trust-the-private-ca). Restart the app afterwards.
+
+## First start
+
+On first start, the window shows a settings page that asks for the server URL. Enter the root URL of your status server, with the basic-auth credentials in it:
+
+```text
+https://<user>:<password>@gh-maintainer.example.com
+```
+
+- The URL must point at the root (`https://gh-maintainer.example.com`), not a sub-path, because the widget uses root-absolute paths such as `/state`.
+- Percent-encode special characters in the user or password: `@` becomes `%40`, `:` becomes `%3A`, `/` becomes `%2F`.
+
+The app stores the URL as `serverUrl` in `settings.json` in its app data directory (on Linux, `~/.local/share/dev.pierrejochem.gh-maintainer/`).
+
+:::caution
+`settings.json` holds the password in plain text, readable by your user account. Create a dedicated htpasswd user for the desktop app.
+:::
+
+The background task sends the credentials as an `Authorization: Basic` header. The app never logs the URL with its credentials. To change the server later, choose **Change server…** in the tray menu.
+
+## Tray icon colours
+
+The tray icon shows the overall state. When several conditions apply, the first match in this table wins:
+
+| Icon | Colour | Meaning |
+|---|---|---|
+| ![Red gh-maintainer tray icon: critical finding or failed run](../../../assets/tray/tray-critical.svg) | Red | An open finding with severity `critical` or `high`, or the last run ended with `error` or `aborted` |
+| ![Amber gh-maintainer tray icon: approvals waiting](../../../assets/tray/tray-waiting.svg) | Amber | Approvals are waiting for you |
+| ![Blue gh-maintainer tray icon: run in progress](../../../assets/tray/tray-running.svg) | Blue | A run is in progress |
+| ![Green gh-maintainer tray icon: idle](../../../assets/tray/tray-idle.svg) | Green | Idle, nothing needs attention |
+| ![Grey gh-maintainer tray icon: disconnected](../../../assets/tray/tray-disconnected.svg) | Grey | Disconnected: before the first successful connection, or after a failed one until the next success. The tooltip reads "gh-maintainer: disconnected". |
+
+## Notifications
+
+The app fires a native notification for:
+
+- **`approval.requested`**, titled "Approval needed (major)" or "Approval needed (ai-fix)". Only a newly opened approval notifies. The agent re-requests open approvals on every run, and those re-requests stay silent. A request that stays rejected (see [Approvals](/gh-maintainer/guides/manual/#approvals)) never notifies.
+- **`finding.new`** with severity `critical` or `high`.
+
+The notification body is `repo: title`, trimmed to 200 characters.
+
+## Window and tray behaviour
+
+- **Tray menu:** **Show**, **Always on top** (checkable), **Change server…** and **Quit**.
+- **Close to tray:** closing the window hides it. The app keeps running in the tray. Use **Quit** to exit.
+- **Single instance:** starting the app a second time does not open a second copy. The running instance brings its window back.
+- **Linux:** clicking the tray icon only opens the menu (an AppIndicator limitation). Use **Show** to open the window.
+- **Links:** pull request and finding links open in your default browser. The window itself only ever shows the settings page or your server.
+
+To start the app at login on Linux, add a desktop entry for `gh-maintainer` to `~/.config/autostart/`.
+
+## Build from source
+
+You need Rust (stable), Node 24 with corepack and the Tauri system libraries. On Debian/Ubuntu:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+  libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+  build-essential pkg-config libssl-dev file
+```
+
+Then build:
+
+```sh
+git clone https://github.com/pierrejochem/gh-maintainer.git
+cd gh-maintainer
+corepack pnpm install
+cd packages/widget-desktop
+corepack pnpm test                  # cargo test in tray-core (no system libraries needed)
+corepack pnpm tauri dev             # run it
+corepack pnpm tauri build           # release bundles
+```
+
+The bundles land in `release/bundle/` under your Cargo target directory, for example `deb/gh-maintainer_<version>_amd64.deb` and `appimage/gh-maintainer_<version>_amd64.AppImage`.
+
+If `cargo` fails early with `The system library gdk-3.0 required by crate gdk-sys was not found`, a system library is missing. Install the packages listed above.
+
+## Related
+
+- [Troubleshooting the desktop app](/gh-maintainer/guides/troubleshooting/#desktop-app)
+- [User manual: the widget](/gh-maintainer/guides/manual/#the-widget)

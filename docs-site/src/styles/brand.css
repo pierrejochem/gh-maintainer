@@ -1,0 +1,33 @@
+/* gh-maintainer brand colours (media/brand.json) mapped onto Starlight's tokens. */
+:root {
+  --sl-color-accent-low: #0a2f35;
+  --sl-color-accent: #2f8a8f;
+  --sl-color-accent-high: #6fc3b2;
+  --sl-color-white: #eef4f3;
+  --sl-color-gray-1: #dbe6e4;
+  --sl-color-gray-2: #b5c7ca;
+  --sl-color-gray-3: #93a9ae;
+  --sl-color-gray-4: #4d646b;
+  --sl-color-gray-5: #1f4651;
+  --sl-color-gray-6: #102a33;
+  --sl-color-black: #0a1e25;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #cfe8e4;
+  --sl-color-accent: #0e6670;
+  --sl-color-accent-high: #0a3f46;
+  --sl-color-white: #102a33;
+  --sl-color-gray-1: #1f4651;
+  --sl-color-gray-2: #2f4a52;
+  --sl-color-gray-3: #4d646b;
+  --sl-color-gray-4: #93a9ae;
+  --sl-color-gray-5: #c9d8d6;
+  --sl-color-gray-6: #eef4f3;
+  --sl-color-gray-7: #f6faf9;
+  --sl-color-black: #ffffff;
+}
+.screenshot {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}

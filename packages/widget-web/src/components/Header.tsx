@@ -1,5 +1,5 @@
 import type { RunRow } from '@ghm/core';
-import { formatAge } from '../format.js';
+import { lastRunLabel } from '../format.js';
 
 export interface HeaderProps {
   run: RunRow | null;
@@ -49,7 +49,7 @@ export function Header({ run, reposDone, dryRun, connected, now }: HeaderProps) 
         </span>
         {run && (
           <span className="muted" title={`Last run started ${new Date(run.startedAt).toLocaleString()}`}>
-            last run {formatAge(run.startedAt, now)} ago
+            {lastRunLabel(run.startedAt, now)}
           </span>
         )}
       </div>

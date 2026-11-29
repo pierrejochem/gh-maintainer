@@ -2,9 +2,15 @@
   <img src="media/banner.png" alt="gh-maintainer: autonomous maintenance for your repositories, every two hours" width="100%">
 </p>
 
-[![CI](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml) [![Release](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-0E6670.svg)](LICENSE)
+[![CI](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml) [![Release](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml) [![Docs](https://img.shields.io/badge/docs-pierrejochem.github.io-0E6670.svg)](https://pierrejochem.github.io/gh-maintainer/) [![License: MIT](https://img.shields.io/badge/license-MIT-0E6670.svg)](LICENSE)
 
-**gh-maintainer** is an autonomous maintenance agent for your GitHub repositories. It runs as a Kubernetes CronJob every 2 hours and streams its work live to a web widget and a desktop tray.
+**gh-maintainer** is a self-hosted GitHub maintenance bot. It auto-merges green Dependabot pull requests, repairs failing ones with Claude Code, deletes stale branches and runs security scans across all your repositories. It runs as a Kubernetes CronJob every 2 hours and streams its work live to a web widget and a desktop tray app for Linux, macOS and Windows.
+
+**📖 Documentation: [pierrejochem.github.io/gh-maintainer](https://pierrejochem.github.io/gh-maintainer/)**: [quick start](https://pierrejochem.github.io/gh-maintainer/quick-start/), [installation](https://pierrejochem.github.io/gh-maintainer/guides/installation/), [user manual](https://pierrejochem.github.io/gh-maintainer/guides/manual/), [troubleshooting](https://pierrejochem.github.io/gh-maintainer/guides/troubleshooting/).
+
+<p align="center">
+  <img src="media/screenshots/widget-dark.png" alt="gh-maintainer web widget showing pending Dependabot approvals, repository status tiles, security finding counts and the live activity feed" width="85%">
+</p>
 
 ## What it does
 
@@ -57,7 +63,9 @@ Read the known risks in [docs/RUNBOOK.md §9](docs/RUNBOOK.md#9-known-risks-and-
 
 ## Quick start
 
-Deployment, secrets, the dry-run week and day-to-day operation are covered in the runbook: **[docs/RUNBOOK.md](docs/RUNBOOK.md)**. The desktop tray has its own guide: [packages/widget-desktop/README.md](packages/widget-desktop/README.md).
+Follow the **[quick start](https://pierrejochem.github.io/gh-maintainer/quick-start/)** on the documentation site. Details: [installation](https://pierrejochem.github.io/gh-maintainer/guides/installation/), [desktop app downloads](https://pierrejochem.github.io/gh-maintainer/guides/desktop-app/), [configuration reference](https://pierrejochem.github.io/gh-maintainer/reference/configuration/) and [troubleshooting](https://pierrejochem.github.io/gh-maintainer/guides/troubleshooting/).
+
+The operator runbook stays in the repo: [docs/RUNBOOK.md](docs/RUNBOOK.md). The desktop tray has its own developer guide: [packages/widget-desktop/README.md](packages/widget-desktop/README.md).
 
 ## Repo layout
 
@@ -73,7 +81,8 @@ deploy/            Kubernetes manifests (kustomize: base/, overlays/ghcr)
 docker/            Dockerfiles for the agent and the status server
 scripts/           image build and sandbox seeding
 docs/              runbook
-media/             brand kit: logo, icons, tray icons, palette
+docs-site/         documentation website (Astro Starlight, GitHub Pages)
+media/             brand kit: logo, icons, tray icons, palette, screenshots
 ```
 
 ## Development

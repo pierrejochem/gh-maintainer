@@ -1,0 +1,52 @@
+---
+title: gh-maintainer, the self-hosted GitHub maintenance bot
+description: "Self-hosted GitHub maintenance bot on Kubernetes. Auto-merge Dependabot PRs, fix failing ones with Claude Code, delete stale branches, scan for security issues."
+template: splash
+hero:
+  title: Your repositories, maintained every two hours
+  tagline: gh-maintainer is a self-hosted GitHub bot that auto-merges green Dependabot pull requests, repairs failing ones with Claude Code, deletes stale branches and runs security checks. You approve anything risky from a live widget.
+  image:
+    file: ../../assets/mark.svg
+    alt: gh-maintainer logo
+  actions:
+    - text: Quick start
+      link: /gh-maintainer/quick-start/
+      icon: right-arrow
+    - text: GitHub
+      link: https://github.com/pierrejochem/gh-maintainer
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## What it does
+
+<CardGrid>
+  <Card title="Merges green Dependabot bumps" icon="approve-check">
+    Patch and minor bumps with green checks are squash-merged, pinned to the head SHA that was checked.
+  </Card>
+  <Card title="Repairs failing Dependabot PRs" icon="puzzle">
+    Headless Claude Code makes one sandboxed fix attempt per PR per 24 hours. The fix always waits for your approval.
+  </Card>
+  <Card title="Queues approvals" icon="list-format">
+    Major bumps, unparseable bumps and every PR with a non-Dependabot commit go to an approval queue. You approve or reject them in the widget.
+  </Card>
+  <Card title="Deletes stale branches" icon="seti:git">
+    Branches whose PR was merged, or that are older than 90 days with no open PR, are deleted. Default, protected and kept branches are never touched.
+  </Card>
+  <Card title="Runs security checks" icon="warning">
+    Dependabot, code scanning and secret scanning alerts, repo hygiene, a workflow audit, and local trivy, gitleaks and osv-scanner scans.
+  </Card>
+  <Card title="Starts in dry run" icon="information">
+    Every change to GitHub is reported as an `action.would_*` event until you switch dry run off.
+  </Card>
+</CardGrid>
+
+## See everything live
+
+The status server streams every step of a run to a compact web widget and to a desktop tray app for Linux, macOS and Windows.
+
+![gh-maintainer web widget in dark mode, showing the approval queue, repository tiles, security finding counts and the live activity feed](../../assets/screenshots/widget-dark.png)
+
+Read the [overview](/gh-maintainer/overview/) to see how the parts fit together, or go straight to the [quick start](/gh-maintainer/quick-start/).

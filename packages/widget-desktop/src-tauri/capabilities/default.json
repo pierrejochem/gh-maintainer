@@ -1,6 +1,13 @@
 {
   "identifier": "default",
-  "description": "Local settings page only. The remote widget page gets no IPC access (no `remote` entry).",
+  "description": "Bundled settings page in the main window only. The remote widget page gets no IPC access (no `remote` entry).",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-get-settings",
+    "allow-test-connection",
+    "allow-save-settings",
+    "allow-cancel-settings",
+    "allow-forget-server"
+  ]
 }

@@ -1,0 +1,6 @@
+{
+  "identifier": "about",
+  "description": "Bundled About page: read version/server info and open the fixed project links (by key, never a URL).",
+  "windows": ["about"],
+  "permissions": ["allow-about-info", "allow-open-link"]
+}

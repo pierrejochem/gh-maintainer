@@ -9,7 +9,7 @@
 // with Chromium. Nothing here talks to a real cluster or a real repository.
 // If Chromium is missing: `corepack pnpm -F @ghm/docs-site exec playwright-core install chromium`.
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,20 @@ const TOKEN = 'demo-event-token';
 const ORG = 'acme';
 
 const tmp = mkdtempSync(join(tmpdir(), 'ghm-shots-'));
+// Demo agent config for the widget's "Agent config" tab (GET /info).
+writeFileSync(
+  join(tmp, 'config.yaml'),
+  [
+    `owner: ${'acme'}`,
+    'dryRun: false',
+    'repos: { include: [], exclude: [legacy-site, sandbox] }',
+    'dependabot: { autoMergeTypes: [patch, minor] }',
+    'branches: { staleDays: 60, keep: [main, develop, "release/*", "hotfix/*"] }',
+    'fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true, repos: [billing-api, web-shop] }',
+    'security: { localScanIntervalHours: 24 }',
+    '',
+  ].join('\n'),
+);
 const server = spawn(process.execPath, [join(root, 'packages/status-server/dist/main.js')], {
   env: {
     ...process.env,
@@ -36,6 +50,9 @@ const server = spawn(process.execPath, [join(root, 'packages/status-server/dist/
     DB_PATH: join(tmp, 'state.db'),
     STATIC_DIR: join(root, 'packages/widget-web/dist'),
     PORT: String(PORT),
+    AGENT_CONFIG_PATH: join(tmp, 'config.yaml'),
+    GHM_VERSION: '1.0.0',
+    GHM_COMMIT: '5c71786a9e0f4c2b8d3e1f6a7b9c0d2e4f6a8b1c',
   },
   stdio: ['ignore', 'ignore', 'inherit'],
 });
@@ -153,9 +170,9 @@ function runningRun(runId) {
 
 // ---- capture ---------------------------------------------------------------
 
-async function shoot(browser, name, { width, height, scheme, fullPage = false }) {
+async function shoot(browser, name, { width, height, scheme, fullPage = false, hash = '' }) {
   const page = await browser.newPage({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2 });
-  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.goto(`${BASE}/${hash}`, { waitUntil: 'networkidle' });
   await sleep(800);
   await page.screenshot({ path: join(out, `${name}.png`), fullPage });
   copyFileSync(join(out, `${name}.png`), join(mediaOut, `${name}.png`));
@@ -173,6 +190,7 @@ try {
   await shoot(browser, 'widget-dark', { width: 1100, height: 860, scheme: 'dark' });
   await shoot(browser, 'widget-light', { width: 1100, height: 860, scheme: 'light' });
   await shoot(browser, 'desktop-window', { width: 420, height: 640, scheme: 'dark' });
+  await shoot(browser, 'widget-config', { width: 1100, height: 860, scheme: 'dark', hash: '#/config' });
 
   await post(runningRun('2026-11-29T10:00:00.000Z'));
   await sleep(500);

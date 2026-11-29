@@ -31,15 +31,24 @@ fn icon(display: TrayDisplay) -> Image<'static> {
     Image::from_bytes(bytes).expect("embedded tray PNG is valid")
 }
 
+/// Keeps the "Always on top" check item so Settings can update it.
+struct TrayItems<R: Runtime> {
+    on_top: CheckMenuItem<R>,
+}
+
 /// Builds the tray icon (grey until the first successful `/state`) with its
-/// menu: Show, Always on top (checkable), Change server…, Quit.
+/// menu: Show, Always on top (checkable), Settings…, About gh-maintainer, Quit.
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
     let on_top = CheckMenuItem::with_id(app, "on_top", "Always on top", true, false, None::<&str>)?;
-    let change = MenuItem::with_id(app, "change_server", "Change server…", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let about = MenuItem::with_id(app, "about", "About gh-maintainer", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &on_top, &change, &separator, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &on_top, &settings, &about, &separator, &quit])?;
+    app.manage(TrayItems {
+        on_top: on_top.clone(),
+    });
 
     let on_top_item = on_top.clone();
     let initial = TrayState::default();
@@ -53,11 +62,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "on_top" => {
                 // The check item toggles itself before this handler runs.
                 let checked = on_top_item.is_checked().unwrap_or(false);
-                if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
-                    let _ = w.set_always_on_top(checked);
-                }
+                set_always_on_top(app, checked);
+                crate::settings::remember_always_on_top(app, checked);
             }
-            "change_server" => crate::change_server(app),
+            "settings" => crate::open_settings(app),
+            "about" => crate::about::open(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -74,6 +83,16 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// Applies "Always on top" to the main window and the tray check item.
+pub fn set_always_on_top<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.set_always_on_top(on);
+    }
+    if let Some(items) = app.try_state::<TrayItems<R>>() {
+        let _ = items.on_top.set_checked(on);
+    }
 }
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {

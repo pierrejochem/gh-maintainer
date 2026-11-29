@@ -59,7 +59,7 @@ The fixer's commits use the identity `gh-maintainer[bot]` with the email `gh-mai
 ## Web and API protection
 
 - **Basic auth at the ingress.** The UI routes are behind HTTP basic auth (bcrypt htpasswd), through the ingress-nginx annotations in the base or the Traefik Middleware of the `deploy/components/traefik` component, and served over TLS only.
-- **Allow-listed paths.** The Ingress routes only `/`, `/state`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` are not routed, and a new route stays unreachable until it is added to the list.
+- **Allow-listed paths.** The Ingress routes only `/`, `/state`, `/info`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` are not routed, and a new route stays unreachable until it is added to the list.
 - **Bearer token for ingest.** `/events` and the agent's meta routes require `Authorization: Bearer <EVENT_TOKEN>`, compared in constant time, before the request body is parsed.
 - **CSRF protection.** `/approve` and `/reject` require `Content-Type: application/json`. A cross-site form cannot send that without a CORS preflight, which the server never answers.
 - **No error details leak.** GitHub failures on approve and reject answer a generic `502` or `503`; details stay in the server log.

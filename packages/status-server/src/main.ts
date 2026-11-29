@@ -30,7 +30,14 @@ if (!Number.isInteger(port) || port <= 0 || port > 65535) {
 const db = openDb(dbPath);
 const gh = createGitHub(githubToken, owner);
 const hub = createSseHub();
-const app = buildServer({ db, eventToken, gh, hub, staticDir, logStream: process.stdout });
+const info = {
+  version: process.env.GHM_VERSION || 'dev',
+  commit: process.env.GHM_COMMIT || 'unknown',
+  owner,
+  configPath: process.env.AGENT_CONFIG_PATH || '/config/config.yaml',
+  startedAt: new Date().toISOString(),
+};
+const app = buildServer({ db, eventToken, gh, hub, info, staticDir, logStream: process.stdout });
 
 const prune = (): void => {
   try {

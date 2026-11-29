@@ -399,7 +399,7 @@ A healthy job ends with `gh-maintainer: run <runId> finished {...}` and the stat
 
 Delete manual jobs when you are done: `kubectl -n gh-maintainer delete job e2e-1`. Each manual job needs a new name.
 
-Only these paths are routed by the Ingress: `/`, `/state`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` and `/healthz` are not reachable from outside.
+Only these paths are routed by the Ingress: `/`, `/state`, `/info`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` and `/healthz` are not reachable from outside.
 
 ## Next steps
 

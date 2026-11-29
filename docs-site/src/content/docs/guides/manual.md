@@ -185,7 +185,7 @@ Every open approval shows a reason chip, the PR title, a link to the PR, and **A
 
 ### Repos
 
-One tile per repository, coloured by the status of its last run:
+Each repository is a block in a small isometric "city", coloured and raised by the status of its last run: low green blocks are healthy, taller amber ones pending, the tallest red ones failing. Point at a block (or focus it with the keyboard) to see its name and status below the city; the city tilts slightly with the mouse.
 
 | Status | Meaning |
 |---|---|
@@ -198,11 +198,21 @@ The heading counts failing and pending repositories.
 
 ### Security
 
-The total number of open findings and a count per severity (critical, high, medium, low). Select a count to list those findings, with links to the alert where one exists.
+The total number of open findings and a key per severity (critical, high, medium, low). Press a key to list those findings, with links to the alert where one exists; a critical key glows while it has findings.
 
 ### Activity
 
-The last events, newest first, with time, repository and a short description. Errors are highlighted, as are approvals, new findings, merges and fixes.
+The last events, newest first, drawn as a commit graph: time, repository and a short description. Errors are red, approvals and new findings amber, merges and fixes green.
+
+### Agent config
+
+The **Agent config** tab shows the configuration the agent runs with, read-only: owner, live or dry-run mode, which repositories are included or excluded, which Dependabot update types are merged automatically, the stale-branch rules, the fixer limits and the local scan interval. The status server reads it from the same `gh-maintainer-config` ConfigMap as the agent (via [`GET /info`](/gh-maintainer/reference/events/#get-info)), so it always matches what the next run uses. To change it, edit your overlay; see the [configuration reference](/gh-maintainer/reference/configuration/).
+
+![gh-maintainer widget Agent config tab showing owner, dry-run mode, repository filters, Dependabot auto-merge types, stale branch rules, fixer limits and scan interval](../../../assets/screenshots/widget-config.png)
+
+### About
+
+The **About** tab shows the server's version and commit, the owner, the server's uptime and links to the documentation and the GitHub repository.
 
 ## Approvals
 

@@ -3,7 +3,12 @@
 //! (including timeouts) it shows the grey "disconnected" icon, waits 2s and
 //! redoes the whole cycle (fresh /state, then resume the stream).
 //! Credentials are sent as a Basic auth header; logged URLs are redacted.
+//! Notifications are skipped while the settings toggle is off.
 
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -19,22 +24,25 @@ const RETRY: Duration = Duration::from_secs(2);
 /// Also bounds opening the stream.
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
 
-pub async fn run<R: Runtime>(app: AppHandle<R>, mut url_rx: watch::Receiver<Option<ServerUrl>>) {
-    let client = match Client::builder()
+/// The one HTTP client setup (rustls + system roots), shared by the stream
+/// task and the settings / about commands.
+pub fn http_client() -> reqwest::Result<Client> {
+    Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("gh-maintainer: cannot build HTTP client: {e}");
-            return;
-        }
-    };
+}
+
+pub async fn run<R: Runtime>(
+    app: AppHandle<R>,
+    client: Client,
+    mut url_rx: watch::Receiver<Option<ServerUrl>>,
+    notifications: Arc<AtomicBool>,
+) {
     let disconnected = || tray::update(&app, false, &TrayState::default());
     loop {
         let current = url_rx.borrow_and_update().clone();
         let Some(server) = current else {
-            // No URL configured (first launch or "Change server…"): wait for one.
+            // No URL configured (first launch or "Forget server"): wait for one.
             disconnected();
             if url_rx.changed().await.is_err() {
                 return;
@@ -42,7 +50,7 @@ pub async fn run<R: Runtime>(app: AppHandle<R>, mut url_rx: watch::Receiver<Opti
             continue;
         };
         tokio::select! {
-            res = cycle(&app, &client, &server) => {
+            res = cycle(&app, &client, &server, &notifications) => {
                 if let Err(e) = res {
                     eprintln!("gh-maintainer: connection to {} lost: {e}; retrying in 2s", server.redacted());
                 }
@@ -61,7 +69,7 @@ pub async fn run<R: Runtime>(app: AppHandle<R>, mut url_rx: watch::Receiver<Opti
     }
 }
 
-fn authed(req: RequestBuilder, server: &ServerUrl) -> RequestBuilder {
+pub fn authed(req: RequestBuilder, server: &ServerUrl) -> RequestBuilder {
     match server.credentials() {
         Some((user, pass)) => req.basic_auth(user, Some(pass)),
         None => req,
@@ -77,6 +85,7 @@ async fn cycle<R: Runtime>(
     app: &AppHandle<R>,
     client: &Client,
     server: &ServerUrl,
+    notifications: &AtomicBool,
 ) -> Result<(), String> {
     let body = authed(client.get(server.state_url()), server)
         .timeout(Duration::from_secs(15))
@@ -114,8 +123,11 @@ async fn cycle<R: Runtime>(
             };
             // Applies the event; notifies only for newly opened approvals and
             // critical/high findings (never for duplicates or re-requests).
+            // The event is applied either way; only the popup is optional.
             if let Some((title, body)) = state.process(&event) {
-                tray::notify(app, &title, &body);
+                if notifications.load(Ordering::Relaxed) {
+                    tray::notify(app, &title, &body);
+                }
             }
         }
         if state.last_event_id != before {

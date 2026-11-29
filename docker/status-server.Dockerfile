@@ -39,7 +39,13 @@ COPY --from=build /src/packages/widget-web/dist /app/public
 ENV NODE_ENV=production \
     PORT=8080 \
     DB_PATH=/data/state.db \
-    STATIC_DIR=/app/public
+    STATIC_DIR=/app/public \
+    AGENT_CONFIG_PATH=/config/config.yaml
+# Shown by GET /info (widget About view). Set by the Release workflow; last, so
+# a new commit does not invalidate the layers above.
+ARG GHM_VERSION=dev
+ARG GHM_COMMIT=unknown
+ENV GHM_VERSION=${GHM_VERSION} GHM_COMMIT=${GHM_COMMIT}
 WORKDIR /app
 USER 10001
 EXPOSE 8080

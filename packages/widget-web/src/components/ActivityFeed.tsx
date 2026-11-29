@@ -1,7 +1,8 @@
 import type { StoredEvent } from '@ghm/core';
 import { describeEvent, formatTime } from '../format.js';
 
-function tone(type: string): string {
+/** Node colour of a feed line. */
+export function tone(type: string): string {
   if (type === 'repo.error' || type === 'pr.fix_failed' || type === 'run.rate_limited') return 'bad';
   if (type === 'approval.requested' || type === 'finding.new') return 'warn';
   if (type === 'pr.merged' || type === 'pr.fix_pushed' || type === 'finding.resolved') return 'good';
@@ -20,6 +21,7 @@ export function ActivityFeed({ feed }: { feed: StoredEvent[] }) {
             const summary = describeEvent(e);
             return (
               <li key={e.id} className={`feed-line feed-${tone(e.type)}`} title={`${e.ts} ${e.repo ?? ''} ${e.type}: ${summary}`}>
+                <span className="feed-node" aria-hidden="true" />
                 <time dateTime={e.ts}>{formatTime(e.ts)}</time>
                 <span className="feed-repo">{e.repo ?? '—'}</span>
                 <span className="feed-text">{summary}</span>

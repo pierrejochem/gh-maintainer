@@ -1,5 +1,7 @@
 import type { RunRow } from '@ghm/core';
 import { lastRunLabel } from '../format.js';
+import { ROUTES, type Route } from '../route.js';
+import { Mark, Wordmark } from './Mark.js';
 
 export interface HeaderProps {
   run: RunRow | null;
@@ -9,6 +11,8 @@ export interface HeaderProps {
   /** undefined while the first connection is pending. */
   connected: boolean | undefined;
   now: number;
+  /** Current view; marks the matching tab. */
+  route?: Route;
 }
 
 function agentState(run: RunRow | null, reposDone: number | null): { text: string; tone: 'idle' | 'running' | 'error' } {
@@ -27,12 +31,16 @@ function agentState(run: RunRow | null, reposDone: number | null): { text: strin
   }
 }
 
-export function Header({ run, reposDone, dryRun, connected, now }: HeaderProps) {
+export function Header({ run, reposDone, dryRun, connected, now, route = 'dashboard' }: HeaderProps) {
   const state = agentState(run, reposDone);
+  const running = state.tone === 'running';
   return (
-    <header className="header">
+    <header className={`header header-${state.tone}`}>
       <div className="header-row">
-        <h1>gh-maintainer</h1>
+        <Mark running={running} />
+        <h1>
+          <Wordmark />
+        </h1>
         {dryRun && (
           <span className="badge badge-dry" title="Dry run: the agent only reports what it would do">
             DRY-RUN
@@ -52,6 +60,16 @@ export function Header({ run, reposDone, dryRun, connected, now }: HeaderProps) 
             {lastRunLabel(run.startedAt, now)}
           </span>
         )}
+      </div>
+      <nav className="tabs" aria-label="Views">
+        {ROUTES.map((r) => (
+          <a key={r.route} className="tab" href={r.hash} aria-current={route === r.route ? 'page' : undefined}>
+            {r.label}
+          </a>
+        ))}
+      </nav>
+      <div className="run-track" aria-hidden="true">
+        {running && <span className="run-train" />}
       </div>
     </header>
   );

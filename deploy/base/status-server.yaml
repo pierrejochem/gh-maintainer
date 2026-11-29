@@ -81,6 +81,8 @@ spec:
           volumeMounts:
             - { name: data, mountPath: /data }
             - { name: tmp, mountPath: /tmp }
+            # Same config the agent reads; shown read-only by GET /info.
+            - { name: config, mountPath: /config, readOnly: true }
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -88,6 +90,9 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+        - name: config
+          configMap:
+            name: gh-maintainer-config
 ---
 # In-cluster name used by the agent: STATUS_URL=http://status-server:8080
 apiVersion: v1

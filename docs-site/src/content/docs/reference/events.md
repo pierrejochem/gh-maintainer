@@ -119,6 +119,7 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 |---|---|---|---|
 | `GET /` and `/assets/*` | yes | basic auth | The web widget |
 | `GET /state` | yes | basic auth | Snapshot |
+| `GET /info` | yes | basic auth | Server version and commit, owner, and the live agent config (read-only) |
 | `GET /stream` | yes | basic auth | Live Server-Sent Events |
 | `POST /approve/:id` | yes | basic auth + JSON content type | Merge an approval |
 | `POST /reject/:id` | yes | basic auth + JSON content type | Reject an approval |
@@ -126,6 +127,22 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 | `GET /fix-attempts/:repo/:pr` | no | bearer `EVENT_TOKEN` | Last fix attempt for a PR (agent only) |
 | `GET /scan-meta/:repo` | no | bearer `EVENT_TOKEN` | Last local scan time (agent only) |
 | `GET /healthz` | no | none | Readiness and liveness probe: `{"ok": true}` |
+
+### GET /info
+
+Returns what the widget's **Agent config** and **About** views show:
+
+```json
+{
+  "version": "main",
+  "commit": "5c71786…",
+  "owner": "acme",
+  "startedAt": "2026-11-29T10:00:00.000Z",
+  "config": { "owner": "acme", "dryRun": false, "branches": { "staleDays": 90, "keep": ["main"] }, "…": "…" }
+}
+```
+
+`config` is the agent's `config.yaml` (the `gh-maintainer-config` ConfigMap, mounted read-only into the status server at `/config/config.yaml`), parsed with the same validation and defaults as the agent. The file is read on every request, so ConfigMap changes appear without a restart (after the kubelet syncs the volume, usually within a minute). When the file is missing or invalid, `config` is `null` and `configError` says why. `version` is the release version, the branch name for builds of `main`, or `dev` for local builds.
 
 ### POST /events
 

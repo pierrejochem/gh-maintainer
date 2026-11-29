@@ -89,6 +89,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
+          build-args: |
+            GHM_VERSION=${{ steps.meta.outputs.version }}
+            GHM_COMMIT=${{ github.sha }}
           provenance: true
           sbom: true
           cache-from: type=gha,scope=${{ matrix.image }}

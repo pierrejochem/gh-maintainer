@@ -3,6 +3,7 @@ import type { GitHub } from '@ghm/github';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { resolve } from 'node:path';
 import type { Db } from './db.js';
+import type { ServerInfo } from './info.js';
 import { registerRoutes } from './routes.js';
 import type { SseHub } from './sse.js';
 import { createSseHub } from './sse.js';
@@ -19,6 +20,8 @@ export interface BuildServerOptions {
   hub?: SseHub;
   /** SSE ping interval (default 15s). */
   pingIntervalMs?: number;
+  /** Version, owner and agent config path for GET /info (default: "dev", no config). */
+  info?: ServerInfo;
   /** Enables JSON logging to this stream (default: logging off). */
   logStream?: NodeJS.WritableStream;
 }
@@ -37,6 +40,7 @@ export function buildServer(opts: BuildServerOptions): FastifyInstance {
     hub: opts.hub ?? createSseHub(),
     eventToken: opts.eventToken,
     gh: opts.gh,
+    info: opts.info ?? { version: 'dev', commit: 'unknown', owner: '', startedAt: new Date().toISOString() },
     ...(opts.pingIntervalMs !== undefined ? { pingIntervalMs: opts.pingIntervalMs } : {}),
   });
   if (opts.staticDir !== undefined) {

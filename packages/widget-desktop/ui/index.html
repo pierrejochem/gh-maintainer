@@ -4,29 +4,95 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>gh-maintainer settings</title>
-    <style>
-      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-      body { margin: 0; padding: 24px; }
-      h1 { font-size: 18px; margin: 0 0 8px; }
-      p { font-size: 13px; opacity: 0.8; line-height: 1.4; }
-      label { display: block; font-size: 13px; margin: 16px 0 6px; }
-      input { box-sizing: border-box; width: 100%; padding: 8px; font-size: 14px; }
-      button { margin-top: 12px; padding: 8px 16px; font-size: 14px; }
-      #error { color: #dc2626; font-size: 13px; min-height: 1.2em; }
-      code { font-size: 12px; }
-    </style>
+    <link rel="stylesheet" href="app.css" />
   </head>
   <body>
-    <h1>gh-maintainer</h1>
-    <p>Enter the status-server URL. If it sits behind basic auth, include the
-      credentials: <code>https://user:pass@ghm.example.com</code>.
-      Percent-encode special characters in the password (<code>@</code> is <code>%40</code>).</p>
-    <form id="form">
-      <label for="url">Server URL</label>
-      <input id="url" type="url" required autocomplete="off" spellcheck="false"
-             placeholder="https://user:pass@ghm.example.com" />
-      <button type="submit">Save and connect</button>
-      <div id="error" role="alert"></div>
+    <header class="header">
+      <div class="header-row">
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="26" height="26">
+            <g fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M51.32 26.82A20 20 0 1 1 37.18 12.68" />
+              <path d="M32 32L40.66 27" />
+            </g>
+            <g fill="currentColor">
+              <circle cx="37.18" cy="12.68" r="6.5" />
+              <circle cx="46.14" cy="46.14" r="6.5" />
+              <circle cx="12.68" cy="37.18" r="6.5" />
+              <circle cx="32" cy="32" r="5.5" />
+            </g>
+          </svg>
+        </span>
+        <h1>gh<span class="wordmark-hyphen">-</span>maintainer</h1>
+        <span class="badge badge-muted">SETTINGS</span>
+      </div>
+    </header>
+
+    <form id="form" class="page" novalidate>
+      <section class="panel" aria-labelledby="server-h">
+        <h2 id="server-h">Server</h2>
+
+        <label class="field">
+          <span class="field-label">Server URL</span>
+          <input id="server" class="input" type="url" required autocomplete="off" spellcheck="false"
+                 placeholder="https://gh-maintainer.example.com" />
+        </label>
+        <p class="hint">The status-server root, without credentials.
+          <a href="https://pierrejochem.github.io/gh-maintainer/guides/desktop-app/">Desktop app guide</a></p>
+
+        <label class="field">
+          <span class="field-label">Username <span class="muted">(basic auth, optional)</span></span>
+          <input id="username" class="input" type="text" autocomplete="off" spellcheck="false" />
+        </label>
+
+        <div class="field">
+          <label class="field-label" for="password">Password</label>
+          <div class="input-group">
+            <input id="password" class="input" type="password" autocomplete="off" spellcheck="false" />
+            <button id="toggle-password" class="btn" type="button" aria-controls="password"
+                    aria-pressed="false">Show</button>
+          </div>
+        </div>
+
+        <div class="test-row">
+          <button id="test" class="btn" type="button">Test connection</button>
+          <span id="test-result" class="status" role="status" aria-live="polite"></span>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="behaviour-h">
+        <h2 id="behaviour-h">Behaviour</h2>
+        <label class="switch-row">
+          <span class="switch-text">
+            <strong>Notifications</strong>
+            <span class="muted">New approvals and critical/high findings</span>
+          </span>
+          <input id="notifications" class="switch" type="checkbox" role="switch" />
+        </label>
+        <label class="switch-row">
+          <span class="switch-text">
+            <strong>Start at login</strong>
+            <span class="muted">Starts hidden in the tray</span>
+          </span>
+          <input id="autostart" class="switch" type="checkbox" role="switch" />
+        </label>
+        <label class="switch-row">
+          <span class="switch-text">
+            <strong>Always on top</strong>
+            <span class="muted">Keep the widget window above other windows</span>
+          </span>
+          <input id="on-top" class="switch" type="checkbox" role="switch" />
+        </label>
+      </section>
+
+      <p id="error" class="form-error" role="alert"></p>
+
+      <div class="actions">
+        <button id="forget" class="link-btn" type="button" hidden>Forget server</button>
+        <span class="spacer"></span>
+        <button id="cancel" class="btn" type="button" hidden>Cancel</button>
+        <button id="save" class="btn btn-ok" type="submit">Save and connect</button>
+      </div>
     </form>
     <script src="settings.js"></script>
   </body>

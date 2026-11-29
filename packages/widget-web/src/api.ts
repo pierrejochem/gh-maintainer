@@ -1,4 +1,4 @@
-import type { StateSnapshot, StoredEvent } from '@ghm/core';
+import type { InfoResponse, StateSnapshot, StoredEvent } from '@ghm/core';
 import { applyEvent, fromSnapshot, type UiState } from './state.js';
 
 export type ActionResult = { ok: true } | { ok: false; reason: string };
@@ -25,6 +25,31 @@ async function post(path: string, body: unknown, opts: ApiOptions): Promise<Acti
     // not JSON
   }
   return { ok: false, reason: typeof reason === 'string' && reason !== '' ? reason : `HTTP ${res.status}` };
+}
+
+export type InfoResult = { ok: true; info: InfoResponse } | { ok: false; reason: string };
+
+/** GET /info: server version, owner and the agent config. Never throws. */
+export async function fetchInfo(baseUrl = '', opts: Pick<ApiOptions, 'fetch'> = {}): Promise<InfoResult> {
+  const fetchFn = opts.fetch ?? globalThis.fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(`${baseUrl}/info`);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+  if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    return { ok: false, reason: 'invalid response (not JSON)' };
+  }
+  const info = body as Partial<InfoResponse> | null;
+  if (!info || typeof info !== 'object' || typeof info.version !== 'string' || typeof info.commit !== 'string' || typeof info.owner !== 'string') {
+    return { ok: false, reason: 'invalid response' };
+  }
+  return { ok: true, info: { ...info, config: info.config ?? null } as InfoResponse };
 }
 
 /** POST /approve/:id (id = `${repo}#${pr}`, URL-encoded). */

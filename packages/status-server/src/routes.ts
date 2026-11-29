@@ -6,6 +6,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { ApprovalResult } from './approve.js';
 import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
+import { readInfo, type ServerInfo } from './info.js';
 import type { Db } from './db.js';
 import { getState, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
@@ -33,6 +34,8 @@ export interface RouteContext {
   eventToken: string;
   /** Real (non dry-run) client: /approve merges even in a dry run. */
   gh: GitHub;
+  /** Facts for GET /info. */
+  info: ServerInfo;
   pingIntervalMs?: number;
 }
 
@@ -126,6 +129,9 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   app.get('/healthz', async () => ({ ok: true }));
 
   app.get('/state', async () => getState(db));
+
+  // UI route (behind ingress basic auth): version, owner and the live agent config, read-only.
+  app.get('/info', async () => readInfo(ctx.info));
 
   app.post('/events', { onRequest: requireBearer, bodyLimit: EVENTS_BODY_LIMIT }, async (req, reply) => {
     const parsed = eventsBody.safeParse(req.body);

@@ -18,9 +18,18 @@ approval notifies only when it is newly opened: the agent re-requests pending
 PRs on every run, and those re-requests stay silent. An approval that was
 rejected or closed and is then requested again notifies again.
 
-The tray menu has **Show**, **Always on top** (checkable), **Change server…**
-and **Quit**. Closing the window hides it to the tray. On Linux, clicking the tray
-icon only opens the menu (AppIndicator limitation), so use **Show** there.
+Notifications can be switched off in Settings; the tray colour keeps updating.
+
+The tray menu has **Show**, **Always on top** (checkable, remembered as the
+startup default), **Settings…**, **About gh-maintainer** and **Quit**. Closing
+the window hides it to the tray. On Linux, clicking the tray icon only opens the
+menu (AppIndicator limitation), so use **Show** there.
+
+**About gh-maintainer** opens a small separate window (one instance; picking it
+again focuses it) with the app and Tauri versions, the configured server
+(address only, no credentials) and its version from `GET /info`. Older servers
+without `/info` show "version unknown". Its Documentation, GitHub and Desktop
+app guide links open in the system browser. Closing it only closes that window.
 
 ## Layout
 
@@ -30,27 +39,58 @@ icon only opens the menu (AppIndicator limitation), so use **Show** there.
   It builds and tests on any machine.
 - `src-tauri/` is the Tauri shell: window, tray, store, notifications and the
   background `/state` + `/stream` task (reqwest with rustls).
-- `ui/` is the bundled first-launch settings page that asks for the server URL.
+- `ui/` holds the bundled pages: `index.html` + `settings.js` (Settings),
+  `about.html` + `about.js` (About), the shared `app.css` (the web widget's
+  design tokens and components) and the Mona Sans fonts in `ui/fonts/`.
 
-## Server URL and basic auth
+## Settings
 
-On first launch the window shows the settings page. Enter the status-server
-base URL. It must point at the root (`https://ghm.example.com`, not
-`https://host/ghm`), because the widget uses root-absolute paths such as
-`/state`. The app stores it as `serverUrl` in `settings.json` (tauri-plugin-store,
-in the app data directory, e.g. `~/.local/share/dev.pierrejochem.gh-maintainer/`
-on Linux).
+On first launch the window shows the Settings screen. Later, open it from the
+tray with **Settings…**; this does not touch the stored server, and **Cancel**
+returns to the widget.
 
-The UI routes sit behind ingress basic auth, so put the credentials in the URL:
+| Field | Notes |
+|---|---|
+| Server URL | Status-server root, without credentials: `https://gh-maintainer.example.com`. Must point at the root (not `https://host/ghm`), because the widget uses root-absolute paths such as `/state`. |
+| Username / Password | Ingress basic auth, optional. Type them as they are: the app percent-encodes them. **Show** reveals the password while typing. |
+| Notifications | Native notifications for new approvals and critical/high findings. Off: no popups, the tray colour still updates. Default on. |
+| Start at login | Registers a login item (tauri-plugin-autostart: `~/.config/autostart/` on Linux, a LaunchAgent on macOS, the Run registry key on Windows). Started that way with a server configured, the app stays hidden in the tray. |
+| Always on top | Startup default for the main window; the tray toggle changes the same setting. |
 
-```
-https://user:pass@ghm.example.com
-```
+Buttons:
 
-Percent-encode special characters in the user or password (`@` → `%40`,
-`:` → `%3A`, `/` → `%2F`).
+- **Test connection** calls `GET <server>/state` with the entered credentials
+  and reports one of: connected, wrong username or password (401), not a
+  gh-maintainer server, TLS error (certificate not trusted), host not found,
+  connection refused, timeout. It stores nothing.
+- **Save and connect** stores everything and opens the widget. The background
+  stream reconnects only if the server or credentials changed.
+- **Cancel** (only when a server is configured) goes back to the widget
+  without saving.
+- **Forget server** (click twice) removes the stored server and credentials,
+  stops the background stream (the icon turns grey) and stays on Settings.
 
-How the credentials are used:
+When Settings opens with a stored password, the password field is empty with
+the placeholder "unchanged". Leave it empty to keep the stored password. The
+page never receives the stored password. The kept password is only reused for
+the same origin: if you change the server address, enter the password again.
+
+### Storage
+
+Everything lives in `settings.json` (tauri-plugin-store, in the app data
+directory, e.g. `~/.local/share/dev.pierrejochem.gh-maintainer/` on Linux):
+
+| Key | Value |
+|---|---|
+| `serverUrl` | Server URL with the credentials embedded, `https://user:pass@host/` (percent-encoded). Same format as before Settings existed, so existing installs keep working. |
+| `notifications` | `true` / `false` (missing = `true`) |
+| `autostart` | `true` / `false`; the OS login item is the source of truth when shown |
+| `alwaysOnTop` | `true` / `false` (missing = `false`) |
+
+A URL with credentials pasted into the Server URL field
+(`https://user:pass@host`) is still accepted when Username is empty.
+
+### How the credentials are used
 
 - **Background task (tray and notifications):** reqwest calls the clean URL
   and sends the credentials as an `Authorization: Basic` header.
@@ -66,10 +106,6 @@ How the credentials are used:
 - `settings.json` holds the password in plain text, readable by your user
   account. Use a dedicated basic-auth user for the widget.
 
-To change the URL, pick **Change server…** in the tray menu. This removes
-`serverUrl` from the store, stops the background stream (the icon turns grey)
-and shows the settings page again.
-
 ## Links and navigation
 
 The main window only ever shows the bundled settings page or the configured
@@ -78,6 +114,18 @@ navigation to another `http:`/`https:` origin open in the system browser
 (tauri-plugin-opener, called from Rust). Every other scheme (`javascript:`,
 `file:`, `data:`, …) is dropped. The opener plugin grants no JavaScript
 permission, and the remote widget page still has no IPC access.
+
+The About window only shows the bundled `about.html`; it cannot navigate or
+open new windows. Its links go through the `open_link` command, which accepts
+three fixed keys (`docs`, `github`, `guide`), never a URL.
+
+IPC is deny-by-default per command: `build.rs` declares the app commands, and
+each window gets only its own in `src-tauri/capabilities/`:
+
+| Window | Commands |
+|---|---|
+| `main` (bundled Settings page only) | `get_settings`, `test_connection`, `save_settings`, `cancel_settings`, `forget_server` |
+| `about` | `about_info`, `open_link` |
 
 ## Build
 
@@ -167,8 +215,7 @@ After `corepack pnpm tauri build`, the bundles are in
 - **Debian/Ubuntu:** `sudo apt install ./deb/gh-maintainer_0.1.0_amd64.deb`
 - **Any Linux:** `chmod +x appimage/gh-maintainer_0.1.0_amd64.AppImage` and run it.
 
-To start the app at login on Linux, add a desktop entry for `gh-maintainer`
-to `~/.config/autostart/`.
+To start the app at login, switch on **Start at login** in Settings.
 
 ## Icons
 

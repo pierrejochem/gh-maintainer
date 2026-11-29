@@ -1,4 +1,14 @@
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use url::Url;
+
+/// Everything but RFC 3986 unreserved characters. Stricter than the url
+/// crate's userinfo set, which leaves `%` alone: a literal `%` in a password
+/// would otherwise not survive a store/parse round trip.
+const USERINFO: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 /// The configured status-server URL, split into a clean base URL and optional
 /// basic-auth credentials (`https://user:pass@host`). The credentials never
@@ -91,10 +101,75 @@ impl ServerUrl {
 
     fn with_credentials(&self, mut u: Url) -> Url {
         if let Some((user, pass)) = &self.credentials {
-            let _ = u.set_username(user);
-            let _ = u.set_password(if pass.is_empty() { None } else { Some(pass) });
+            // Pre-encoded to ASCII alphanumerics, unreserved and `%XX`, which
+            // the url crate keeps verbatim.
+            let enc = |s: &str| utf8_percent_encode(s, USERINFO).to_string();
+            let _ = u.set_username(&enc(user));
+            let pass = enc(pass);
+            let _ = u.set_password(if pass.is_empty() { None } else { Some(&pass) });
         }
         u
+    }
+
+    /// Builds the server URL from the settings form: a plain server address
+    /// plus separate username / password fields (no hand-encoding needed).
+    ///
+    /// - Empty `username`: no credentials, unless the address itself carries
+    ///   them (`https://user:pass@host`, accepted for backward compatibility).
+    /// - `password` `None` or empty means "unchanged": the stored password is
+    ///   kept, but only for the same origin, so a changed address never
+    ///   silently receives the old password.
+    pub fn from_form(
+        server: &str,
+        username: &str,
+        password: Option<&str>,
+        stored: Option<&ServerUrl>,
+    ) -> Result<Self, String> {
+        if server.len() > 2048 || username.len() > 512 || password.is_some_and(|p| p.len() > 1024) {
+            return Err("input too long".into());
+        }
+        let parsed = Self::parse(server)?;
+        let user = username.trim();
+        let new_pass = password.filter(|p| !p.is_empty());
+        if user.is_empty() {
+            if new_pass.is_some() {
+                return Err("enter a username for the password".into());
+            }
+            return Ok(parsed);
+        }
+        if parsed.credentials.is_some() {
+            return Err(
+                "put the username and password in their own fields, not in the server URL".into(),
+            );
+        }
+        let pass = match new_pass {
+            Some(p) => p.to_owned(),
+            None => match stored.and_then(|s| s.credentials()) {
+                Some((_, "")) => String::new(),
+                Some((_, old)) => {
+                    let same = stored.is_some_and(|s| crate::same_origin(s.base(), parsed.base()));
+                    if !same {
+                        return Err("the server address changed: enter the password again".into());
+                    }
+                    old.to_owned()
+                }
+                None => String::new(),
+            },
+        };
+        Ok(ServerUrl {
+            base: parsed.base,
+            credentials: Some((user.to_owned(), pass)),
+        })
+    }
+
+    /// Base URL for display: no credentials and no trailing `/` on a bare host.
+    pub fn display_base(&self) -> String {
+        self.base.as_str().trim_end_matches('/').to_owned()
+    }
+
+    /// `GET /info` (server version; newer status servers only).
+    pub fn info_url(&self) -> Url {
+        self.endpoint("info")
     }
 
     /// `/state` with the credentials embedded: the webview loads it once so it
@@ -200,6 +275,106 @@ mod tests {
         assert!(ServerUrl::parse("not a url").is_err());
         assert!(ServerUrl::parse("ftp://h.example.com").is_err());
         assert!(ServerUrl::parse("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn special_characters_round_trip_through_the_stored_string() {
+        let pass = "a%41@:/ #?é\\";
+        let u = ServerUrl::from_form("https://h.example.com", "jo@corp", Some(pass), None).unwrap();
+        let stored = u.to_stored_string();
+        assert!(
+            stored
+                .starts_with("https://jo%40corp:a%2541%40%3A%2F%20%23%3F%C3%A9%5C@h.example.com/"),
+            "{stored}"
+        );
+        let back = ServerUrl::parse(&stored).unwrap();
+        assert_eq!(back.credentials(), Some(("jo@corp", pass)));
+        assert_eq!(back, u);
+        // The auth-prime URL decodes to the same credentials.
+        let prime = u.auth_prime_url().unwrap();
+        let dec = |s: &str| {
+            percent_encoding::percent_decode_str(s)
+                .decode_utf8_lossy()
+                .into_owned()
+        };
+        assert_eq!(dec(prime.username()), "jo@corp");
+        assert_eq!(dec(prime.password().unwrap()), pass);
+    }
+
+    #[test]
+    fn legacy_stored_strings_still_parse() {
+        let u = ServerUrl::parse("https://jo:p%40ss@ghm.example.com/").unwrap();
+        assert_eq!(u.credentials(), Some(("jo", "p@ss")));
+        assert_eq!(u.to_stored_string(), "https://jo:p%40ss@ghm.example.com/");
+    }
+
+    #[test]
+    fn from_form_without_username_has_no_credentials() {
+        let u = ServerUrl::from_form(" https://h.example.com ", "  ", None, None).unwrap();
+        assert_eq!(u.credentials(), None);
+        assert_eq!(u.base().as_str(), "https://h.example.com/");
+        let err = ServerUrl::from_form("https://h.example.com", "", Some("pw"), None).unwrap_err();
+        assert!(err.contains("username") && !err.contains("pw"), "{err}");
+    }
+
+    #[test]
+    fn from_form_accepts_legacy_credentials_in_the_url_only_without_fields() {
+        let u = ServerUrl::from_form("https://jo:pw@h.example.com", "", None, None).unwrap();
+        assert_eq!(u.credentials(), Some(("jo", "pw")));
+        let err =
+            ServerUrl::from_form("https://jo:pw@h.example.com", "jo", Some("x"), None).unwrap_err();
+        assert!(err.contains("own fields") && !err.contains("pw"), "{err}");
+    }
+
+    #[test]
+    fn from_form_keeps_the_stored_password_for_the_same_origin() {
+        let stored = ServerUrl::parse("https://old:secret@h.example.com").unwrap();
+        for pw in [None, Some("")] {
+            let u =
+                ServerUrl::from_form("https://h.example.com/", "new", pw, Some(&stored)).unwrap();
+            assert_eq!(u.credentials(), Some(("new", "secret")));
+        }
+        let u = ServerUrl::from_form("https://h.example.com", "new", Some("fresh"), Some(&stored))
+            .unwrap();
+        assert_eq!(u.credentials(), Some(("new", "fresh")));
+    }
+
+    #[test]
+    fn from_form_never_sends_the_stored_password_to_another_origin() {
+        let stored = ServerUrl::parse("https://jo:secret@h.example.com").unwrap();
+        for other in [
+            "https://evil.example.com",
+            "http://h.example.com",
+            "https://h.example.com:8443",
+        ] {
+            let err = ServerUrl::from_form(other, "jo", None, Some(&stored)).unwrap_err();
+            assert!(
+                err.contains("password again") && !err.contains("secret"),
+                "{err}"
+            );
+        }
+        // A user without password moves freely.
+        let stored = ServerUrl::parse("https://jo@h.example.com").unwrap();
+        let u =
+            ServerUrl::from_form("https://evil.example.com", "jo", None, Some(&stored)).unwrap();
+        assert_eq!(u.credentials(), Some(("jo", "")));
+    }
+
+    #[test]
+    fn from_form_rejects_bad_addresses() {
+        assert!(ServerUrl::from_form("", "jo", Some("pw"), None).is_err());
+        assert!(ServerUrl::from_form("https://h.example.com/sub", "jo", Some("pw"), None).is_err());
+        let long = "x".repeat(2000);
+        let err =
+            ServerUrl::from_form("https://h.example.com", "jo", Some(&long), None).unwrap_err();
+        assert_eq!(err, "input too long");
+    }
+
+    #[test]
+    fn display_base_and_info_url() {
+        let u = ServerUrl::parse("https://jo:pw@h.example.com:8443").unwrap();
+        assert_eq!(u.display_base(), "https://h.example.com:8443");
+        assert_eq!(u.info_url().as_str(), "https://h.example.com:8443/info");
     }
 
     #[test]

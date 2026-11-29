@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>About gh-maintainer</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <main class="about">
+      <span class="mark mark-lg" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="48" height="48">
+          <g fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M51.32 26.82A20 20 0 1 1 37.18 12.68" />
+            <path d="M32 32L40.66 27" />
+          </g>
+          <g fill="currentColor">
+            <circle cx="37.18" cy="12.68" r="6.5" />
+            <circle cx="46.14" cy="46.14" r="6.5" />
+            <circle cx="12.68" cy="37.18" r="6.5" />
+            <circle cx="32" cy="32" r="5.5" />
+          </g>
+        </svg>
+      </span>
+      <h1 class="wordmark">gh<span class="wordmark-hyphen">-</span>maintainer</h1>
+      <p id="version" class="about-version muted">Desktop app</p>
+
+      <section class="panel" aria-labelledby="server-h">
+        <h2 id="server-h">Server <span id="server-state" class="count" hidden></span></h2>
+        <p id="server" class="mono">…</p>
+        <p id="server-detail" class="muted"></p>
+      </section>
+
+      <nav class="links" aria-label="Links">
+        <a href="https://pierrejochem.github.io/gh-maintainer/" data-link="docs">Documentation</a>
+        <a href="https://github.com/pierrejochem/gh-maintainer" data-link="github">GitHub</a>
+        <a href="https://pierrejochem.github.io/gh-maintainer/guides/desktop-app/" data-link="guide">Desktop app guide</a>
+      </nav>
+
+      <p class="licence muted">Released under the MIT licence. © 2026 Pierre Jochem</p>
+    </main>
+    <script src="about.js"></script>
+  </body>
+</html>

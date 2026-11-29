@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/mona-sans": "^5",
     "react": "^19",
     "react-dom": "^19"
   },

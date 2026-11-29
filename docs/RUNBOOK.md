@@ -166,7 +166,7 @@ A healthy job ends with `gh-maintainer: run <runId> finished {...}` and `Complet
 
 Open the widget at **https://gh-maintainer.lan/** and log in with the htpasswd user. The cert is issued by a private CA (`ClusterIssuer gh-maintainer-ca`, itself bootstrapped by `gh-maintainer-selfsigned`), so the browser warns until you trust that CA once on each client (§8). The leaf is renewed automatically; the CA (10 years) stays the same.
 
-Only these UI paths are routed by the ingress: `/`, `/state`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` and `/healthz` are not reachable from outside.
+Only these UI paths are routed by the ingress: `/`, `/state`, `/info`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` and `/healthz` are not reachable from outside.
 
 ### Deploy from GHCR
 
@@ -380,8 +380,8 @@ See [`packages/widget-desktop/README.md`](../packages/widget-desktop/README.md) 
 
 - Install the Tauri system libraries (`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, ... listed in the README).
 - Build: `corepack pnpm install`, then in `packages/widget-desktop` run `corepack pnpm tauri build`. Install the bundle from `/tmp/cargo-target/release/bundle/` (the `.deb` or the AppImage). Don't set `CARGO_TARGET_DIR`.
-- On first launch, enter the server URL with the basic-auth user: `https://<user>:<pass>@gh-maintainer.lan`. Percent-encode special characters. Use a dedicated htpasswd user, because the app stores the password in plain text in `settings.json`.
-- Use **Change server…** in the tray menu to re-enter the URL.
+- On first launch, the Settings screen asks for the server URL (`https://gh-maintainer.lan`), username and password; **Test connection** checks them. Use a dedicated htpasswd user, because the app stores the password in plain text in `settings.json`.
+- **Settings…** in the tray menu reopens it (Cancel returns to the widget); **About gh-maintainer** shows app and server versions.
 
 **Trust the private CA** (once per client). The tray's background task uses reqwest with rustls and the **system** trust store (`rustls-tls-native-roots`), so it trusts `gh-maintainer.lan` once the CA is installed system-wide:
 

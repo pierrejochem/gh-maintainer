@@ -57,24 +57,35 @@ Run the `.msi` or the `-setup.exe` installer. The app is not code-signed, so Sma
 
 The app talks to the status server over HTTPS and uses the **system** trust store. If your installation uses the private CA (the `deploy/components/private-ca` component in the example overlay), install that CA system-wide before you start the app, as described in [Trust the private CA](/gh-maintainer/guides/installation/#trust-the-private-ca). Restart the app afterwards.
 
-## First start
+## First start and Settings
 
-On first start, the window shows a settings page that asks for the server URL. Enter the root URL of your status server, with the basic-auth credentials in it:
+On first start, the window shows the **Settings** screen. Later you open it from the tray menu with **Settings…**; **Cancel** takes you back to the widget without changing anything.
 
-```text
-https://<user>:<password>@gh-maintainer.example.com
-```
+![gh-maintainer desktop Settings screen with server URL, username, password, test connection and behaviour switches](../../../assets/screenshots/desktop-settings.png)
 
-- The URL must point at the root (`https://gh-maintainer.example.com`), not a sub-path, because the widget uses root-absolute paths such as `/state`.
-- Percent-encode special characters in the user or password: `@` becomes `%40`, `:` becomes `%3A`, `/` becomes `%2F`.
+- **Server URL:** the root of your status server, without credentials, for example `https://gh-maintainer.example.com`. Not a sub-path: the widget uses root-absolute paths such as `/state`.
+- **Username** and **Password:** the basic-auth user from your ingress. Special characters need no escaping. When you edit the settings later, an empty password field keeps the stored password, unless you change the server address: then the app asks for the password again, so it is never sent to a different host.
+- **Test connection** checks the address and credentials and says what is wrong: wrong username or password, not a gh-maintainer server, TLS certificate not trusted, host not found, connection refused, timeout or server error.
+- **Notifications** turns the native notifications on or off (the tray colour keeps updating either way).
+- **Start at login** registers the app as a login item on Linux, macOS and Windows. It then starts hidden in the tray.
+- **Always on top** keeps the window above others; the tray menu toggle is the same setting.
+- **Forget server** (two clicks) removes the stored address and credentials.
 
-The app stores the URL as `serverUrl` in `settings.json` in its app data directory (on Linux, `~/.local/share/dev.pierrejochem.gh-maintainer/`).
+The app stores its settings in `settings.json` in its app data directory (on Linux, `~/.local/share/dev.pierrejochem.gh-maintainer/`). Older versions stored the server as one URL with the credentials in it; those settings keep working.
 
 :::caution
 `settings.json` holds the password in plain text, readable by your user account. Create a dedicated htpasswd user for the desktop app.
 :::
 
-The background task sends the credentials as an `Authorization: Basic` header. The app never logs the URL with its credentials. To change the server later, choose **Change server…** in the tray menu.
+The background task sends the credentials as an `Authorization: Basic` header and never logs them. The settings page itself never receives the stored password.
+
+## About
+
+**About gh-maintainer** in the tray menu opens a small window with the app version, the connected server (without credentials), whether it is reachable, and the server's version and commit (from its `/info` endpoint). Its links open the documentation and GitHub in your browser.
+
+![gh-maintainer desktop About window with app version, connected server status and links](../../../assets/screenshots/desktop-about.png)
+
+The web widget has an **About** tab too, with the server version, commit, owner and uptime, and an **Agent config** tab that shows the live agent configuration read-only.
 
 ## Tray icon colours
 
@@ -99,13 +110,13 @@ The notification body is `repo: title`, trimmed to 200 characters.
 
 ## Window and tray behaviour
 
-- **Tray menu:** **Show**, **Always on top** (checkable), **Change server…** and **Quit**.
+- **Tray menu:** **Show**, **Always on top** (checkable), **Settings…**, **About gh-maintainer** and **Quit**.
 - **Close to tray:** closing the window hides it. The app keeps running in the tray. Use **Quit** to exit.
 - **Single instance:** starting the app a second time does not open a second copy. The running instance brings its window back.
 - **Linux:** clicking the tray icon only opens the menu (an AppIndicator limitation). Use **Show** to open the window.
 - **Links:** pull request and finding links open in your default browser. The window itself only ever shows the settings page or your server.
 
-To start the app at login on Linux, add a desktop entry for `gh-maintainer` to `~/.config/autostart/`.
+To start the app at login, turn on **Start at login** in Settings.
 
 ## Build from source
 

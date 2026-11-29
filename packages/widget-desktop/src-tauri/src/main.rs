@@ -1,22 +1,25 @@
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
+mod settings;
 mod stream;
 mod tray;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    AppHandle, Manager, Runtime, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_opener::OpenerExt;
-use tauri_plugin_store::StoreExt;
 use tokio::sync::watch;
 use tray_core::{external_link_action, same_origin, LinkAction, ServerUrl};
 
-const STORE_FILE: &str = "settings.json";
-const STORE_KEY: &str = "serverUrl";
+/// Passed by the login item; the app then starts hidden in the tray when a
+/// server is configured.
+const AUTOSTART_ARG: &str = "--autostart";
 
 /// Origin of the bundled settings page (tauri's custom protocol).
 #[cfg(windows)]
@@ -39,20 +42,35 @@ struct AppState {
     url_tx: watch::Sender<Option<ServerUrl>>,
     /// Clean widget URL to open once the credentialed auth-prime page has loaded.
     pending_clean: Mutex<Option<Url>>,
-    /// Shared with the webview's navigation handler.
+    /// Shared with the webview's navigation handlers.
     nav: Arc<Mutex<Nav>>,
+    /// Settings "Notifications" toggle, read by the stream task.
+    notifications: Arc<AtomicBool>,
+    /// Shared HTTP client (stream task, connection test, About).
+    client: reqwest::Client,
 }
 
 fn local_origin() -> Url {
     Url::parse(LOCAL_ORIGIN).expect("valid constant URL")
 }
 
+/// The bundled pages (settings, about), under the app's own origin.
+fn is_local_page(nav: &Nav, url: &Url) -> bool {
+    let local = nav.settings_page.clone().unwrap_or_else(local_origin);
+    same_origin(&local, url) || same_origin(&local_origin(), url)
+}
+
+fn settings_page_url(nav: &Nav) -> Url {
+    nav.settings_page
+        .clone()
+        .unwrap_or_else(|| local_origin().join("index.html").expect("valid path"))
+}
+
 /// Navigation / new-window policy for the main webview. Returns true when the
 /// webview itself may load `url`; http(s) links elsewhere open in the browser.
 fn allow_navigation<R: Runtime>(app: &AppHandle<R>, nav: &Mutex<Nav>, url: &Url) -> bool {
     let nav = nav.lock().unwrap();
-    let local = nav.settings_page.clone().unwrap_or_else(local_origin);
-    if same_origin(&local, url) || same_origin(&local_origin(), url) {
+    if is_local_page(&nav, url) {
         return true;
     }
     match external_link_action(nav.server.as_ref(), url) {
@@ -71,30 +89,15 @@ fn open_external<R: Runtime>(app: &AppHandle<R>, url: &Url) {
     }
 }
 
-/// Tray "Change server…": forget the stored URL, stop the stream and show the
-/// settings page again.
-pub fn change_server<R: Runtime>(app: &AppHandle<R>) {
-    match app.store(STORE_FILE) {
-        Ok(store) => {
-            store.delete(STORE_KEY);
-            if let Err(e) = store.save() {
-                eprintln!("gh-maintainer: cannot save settings: {e}");
-            }
-        }
-        Err(e) => eprintln!("gh-maintainer: cannot open settings: {e}"),
-    }
+/// Tray "Settings…": show the settings page. The stored server and the
+/// background stream stay as they are until the page saves or forgets them.
+pub fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<AppState>();
-    state.url_tx.send_replace(None);
+    // A pending auth-prime must not navigate away from the settings page.
     *state.pending_clean.lock().unwrap() = None;
-    let settings_page = {
-        let mut nav = state.nav.lock().unwrap();
-        nav.server = None;
-        nav.settings_page.clone()
-    };
-    let settings_page =
-        settings_page.unwrap_or_else(|| local_origin().join("index.html").expect("valid path"));
+    let page = settings_page_url(&state.nav.lock().unwrap());
     if let Some(w) = app.get_webview_window(tray::MAIN_WINDOW) {
-        let _ = w.navigate(settings_page);
+        let _ = w.navigate(page);
     }
     tray::show_main(app);
 }
@@ -121,36 +124,12 @@ fn open_server<R: Runtime>(app: &AppHandle<R>, server: &ServerUrl) -> Result<(),
     window.navigate(target).map_err(|e| e.to_string())
 }
 
-/// Called by the bundled settings page (ui/index.html).
-#[tauri::command]
-fn save_server_url(app: AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
-    let server = ServerUrl::parse(&url)?;
-    let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
-    store.set(
-        STORE_KEY,
-        serde_json::Value::String(server.to_stored_string()),
-    );
-    store.save().map_err(|e| e.to_string())?;
-    open_server(&app, &server)?;
-    state.url_tx.send_replace(Some(server));
-    Ok(())
-}
-
-fn stored_server_url<R: Runtime>(app: &AppHandle<R>) -> Option<ServerUrl> {
-    let store = app.store(STORE_FILE).ok()?;
-    let raw = store.get(STORE_KEY)?;
-    match ServerUrl::parse(raw.as_str()?) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            eprintln!("gh-maintainer: stored serverUrl is invalid ({e}); showing settings");
-            None
-        }
-    }
-}
-
 fn main() {
     let (url_tx, url_rx) = watch::channel(None);
     let nav = Arc::new(Mutex::new(Nav::default()));
+    let notifications = Arc::new(AtomicBool::new(true));
+    let client = stream::http_client().expect("cannot build the HTTP client");
+    let autostarted = std::env::args().any(|a| a == AUTOSTART_ARG);
     tauri::Builder::default()
         // Must be registered first: a second launch exits at once and the
         // running instance brings its window back instead.
@@ -161,14 +140,32 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         // Used from Rust only (no JS permission granted): opens external links.
         .plugin(tauri_plugin_opener::init())
+        // Used from Rust only: "Start at login" (the login item passes AUTOSTART_ARG).
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![AUTOSTART_ARG]),
+        ))
         .manage(AppState {
             url_tx,
             pending_clean: Mutex::new(None),
             nav: nav.clone(),
+            notifications: notifications.clone(),
+            client: client.clone(),
         })
-        .invoke_handler(tauri::generate_handler![save_server_url])
+        // Each command is granted per window in capabilities/*.json (build.rs
+        // generates the allow-* permissions); the remote widget page gets none.
+        .invoke_handler(tauri::generate_handler![
+            settings::get_settings,
+            settings::test_connection,
+            settings::save_settings,
+            settings::cancel_settings,
+            settings::forget_server,
+            about::about_info,
+            about::open_link,
+        ])
         .on_window_event(|window, event| {
             // Close to tray: hide instead of quitting. Quit lives in the tray menu.
+            // Other windows (About) close normally.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == tray::MAIN_WINDOW {
                     api.prevent_close();
@@ -177,6 +174,11 @@ fn main() {
             }
         })
         .setup(move |app| {
+            let stored = settings::stored_server_url(app.handle());
+            notifications.store(
+                settings::stored_bool(app.handle(), settings::KEY_NOTIFICATIONS, true),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let (nav_handle, nav_for_nav) = (app.handle().clone(), nav.clone());
             let (win_handle, nav_for_win) = (app.handle().clone(), nav.clone());
             // Starts on the local settings page; replaced by the widget if a URL is stored.
@@ -187,6 +189,8 @@ fn main() {
             )
             .title("gh-maintainer")
             .inner_size(420.0, 640.0)
+            // Started by the login item with a server configured: stay in the tray.
+            .visible(!(autostarted && stored.is_some()))
             // The main window never leaves the server origin (or the settings page).
             .on_navigation(move |url| allow_navigation(&nav_handle, &nav_for_nav, url))
             // target=_blank / window.open: never a new webview; http(s) goes to the browser.
@@ -226,14 +230,23 @@ fn main() {
                 }
             }
             tray::build(app.handle())?;
+            tray::set_always_on_top(
+                app.handle(),
+                settings::stored_bool(app.handle(), settings::KEY_ALWAYS_ON_TOP, false),
+            );
 
-            if let Some(server) = stored_server_url(app.handle()) {
+            if let Some(server) = stored {
                 if let Err(e) = open_server(app.handle(), &server) {
                     eprintln!("gh-maintainer: cannot open {}: {e}", server.redacted());
                 }
                 app.state::<AppState>().url_tx.send_replace(Some(server));
             }
-            tauri::async_runtime::spawn(stream::run(app.handle().clone(), url_rx));
+            tauri::async_runtime::spawn(stream::run(
+                app.handle().clone(),
+                client,
+                url_rx,
+                notifications,
+            ));
             Ok(())
         })
         .run(tauri::generate_context!())

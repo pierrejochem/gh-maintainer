@@ -11,8 +11,8 @@ resources:
   - ../ghcr
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: sha-b16e3e7
+    newTag: sha-0893c6b
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: sha-b16e3e7
+    newTag: sha-0893c6b
 patches:
   - path: config-live.yaml

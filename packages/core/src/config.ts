@@ -25,6 +25,8 @@ export const ConfigSchema = z.object({
     .object({
       autoMergeTypes: z.array(z.enum(['patch', 'minor'])).default(['patch', 'minor']),
       mergeMethod: z.enum(['squash', 'merge', 'rebase']).default('squash'),
+      /** Dependencies whose git-commit bumps (`from `abc1234` to `def5678``) auto-merge when green. Default: none. */
+      commitBumps: z.array(z.string().min(1)).default([]),
     })
     .strict()
     .prefault({}),

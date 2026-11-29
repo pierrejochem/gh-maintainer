@@ -71,6 +71,10 @@ function ConfigPanels({ config }: { config: Config }) {
         <Row label="Auto-merged updates" hint="Merged once checks pass. Major bumps and AI fixes always need your approval.">
           <Chips items={dependabot.autoMergeTypes} empty="None: every update needs approval" />
         </Row>
+        <Row label="Git-commit bumps" hint="Dependencies whose commit bumps (from `abc1234` to `def5678`) are merged once checks pass, like a patch.">
+          {/* Older agents do not send commitBumps. */}
+          <Chips items={dependabot.commitBumps ?? []} mono empty="None: commit bumps need approval" />
+        </Row>
         <Row label="Merge method" hint="Dependabot PRs are always squash-merged.">
           <span className="val">Squash</span>
         </Row>

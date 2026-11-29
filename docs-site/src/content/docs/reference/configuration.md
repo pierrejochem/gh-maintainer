@@ -41,10 +41,13 @@ Use repository names (`my-repo`), not `owner/name`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `dependabot.autoMergeTypes` | list of `patch`, `minor` | `[patch, minor]` | Bump types that are merged automatically when green. A bump type not in the list goes to the approval queue with reason `major`. Major bumps are never auto-merged. |
+| `dependabot.autoMergeTypes` | list of `patch`, `minor` | `[patch, minor]` | Bump types that are merged automatically when green. A bump type not in the list goes to the approval queue with reason `major`. Major bumps are never auto-merged. Versions with identical build metadata on both sides (`1.2.1+spec-1.1.0` to `1.2.3+spec-1.1.0`) are classified without it; a change in build metadata counts as `major`. |
+| `dependabot.commitBumps` | list of dependency names | `[]` | Dependencies whose git-commit bumps (``Bump kiosk-kit from `ef323d4` to `76052bf` ``) are merged automatically when green, like a patch. The name must match exactly. Any other commit bump goes to the approval queue with reason `major`. A commit bump can contain anything, so list only dependencies you control. |
 | `dependabot.mergeMethod` | `squash`, `merge` or `rebase` | `squash` | Accepted by the schema. In the current code, both the agent and the **Approve** button always squash-merge, whatever this is set to. |
 
 To merge only patch bumps automatically, set `autoMergeTypes: [patch]`; minor bumps then go to the approval queue. With `autoMergeTypes: []`, every Dependabot bump needs your approval.
+
+To auto-merge commit bumps of your own git dependency, set `commitBumps: [kiosk-kit]`.
 
 ### `branches`
 

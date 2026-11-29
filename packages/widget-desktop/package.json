@@ -7,6 +7,6 @@
     "test": "cargo test --manifest-path tray-core/Cargo.toml"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@tauri-apps/cli": "^2.13.0"
   }
 }

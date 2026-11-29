@@ -308,6 +308,23 @@ test('a 429 with retry-after is retried once', async () => {
   await expect(gh().listWorkflowFiles('r')).resolves.toEqual([]);
 });
 
+test('a GET that fails with 5xx is retried once', async () => {
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(502, { message: 'Server Error' });
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).reply(200, []);
+  await expect(gh().listWorkflowFiles('r')).resolves.toEqual([]);
+});
+
+test('a GET that fails with 5xx twice throws', async () => {
+  nock(API).get(`${R}/contents/.github%2Fworkflows`).times(2).reply(500, { message: 'Server Error' });
+  await expect(gh().listWorkflowFiles('r')).rejects.toMatchObject({ status: 500 });
+});
+
+test('a non-idempotent request that fails with 5xx is not retried', async () => {
+  nock(API).post(`${R}/issues/1/comments`).reply(502, { message: 'Server Error' });
+  await expect(gh().comment('r', 1, 'hi')).rejects.toMatchObject({ status: 502 });
+  expect(nock.isDone()).toBe(true);
+});
+
 test('rateRemaining starts at Infinity and reflects the last x-ratelimit-remaining', async () => {
   const g = gh();
   expect(g.rateRemaining()).toBe(Infinity);

@@ -4,8 +4,8 @@
 #
 #   kubectl kustomize deploy/overlays/pjo-vpn | ssh pjo-vpn microk8s kubectl apply -f -
 #
-# To roll out a new build, change both newTag values to the sha-<short> tag the
-# Release workflow pushed for that commit.
+# To upgrade, change both newTag values to a release version ("1.0.1") or to the
+# sha-<short> tag the Release workflow pushed for a commit.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -15,9 +15,9 @@ components:
   - ../../components/private-ca
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: sha-d2c6885
+    newTag: "1.0.0"
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: sha-d2c6885
+    newTag: "1.0.0"
 patches:
   # Full agent config: owner pierrejochem, dryRun false.
   - path: config-live.yaml

@@ -156,6 +156,7 @@ jobs:
             -v ghm-data:/data \
             -e EVENT_TOKEN=ci-dummy-event-token \
             -e GITHUB_TOKEN=ci-dummy-github-token \
+            -e OWNER=octocat \
             -p 127.0.0.1:8080:8080 \
             ghm-status-server:ci
           for _ in $(seq 1 30); do

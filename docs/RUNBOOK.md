@@ -177,18 +177,18 @@ Instead of building locally, you can use the images that `.github/workflows/rele
 kubectl apply -k deploy/overlays/ghcr
 
 # Or a release: every vX.Y.Z GitHub release carries the rendered manifests.
-gh release download v1.2.3 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.2.3.yaml'
-kubectl apply -f gh-maintainer-1.2.3.yaml
+gh release download v1.0.0 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.0.0.yaml'
+kubectl apply -f gh-maintainer-1.0.0.yaml
 ```
 
 To pin another tag in the overlay, use `kustomize edit set image` if kustomize is installed, otherwise sed the tag:
 
 ```sh
 (cd deploy/overlays/ghcr && kustomize edit set image \
-  gh-maintainer/agent=ghcr.io/pierrejochem/gh-maintainer-agent:1.2.3 \
-  gh-maintainer/status-server=ghcr.io/pierrejochem/gh-maintainer-status-server:1.2.3)
+  gh-maintainer/agent=ghcr.io/pierrejochem/gh-maintainer-agent:1.0.0 \
+  gh-maintainer/status-server=ghcr.io/pierrejochem/gh-maintainer-status-server:1.0.0)
 # or
-sed -i 's/^    newTag: .*/    newTag: "1.2.3"/' deploy/overlays/ghcr/kustomization.yaml
+sed -i 's/^    newTag: .*/    newTag: "1.0.0"/' deploy/overlays/ghcr/kustomization.yaml
 kubectl kustomize deploy/overlays/ghcr | grep image:   # check, then apply -k
 ```
 

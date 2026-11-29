@@ -212,8 +212,8 @@ The packages are not code-signed:
 After `corepack pnpm tauri build`, the bundles are in
 `/tmp/cargo-target/release/bundle/` (the tmpfs target dir):
 
-- **Debian/Ubuntu:** `sudo apt install ./deb/gh-maintainer_0.1.0_amd64.deb`
-- **Any Linux:** `chmod +x appimage/gh-maintainer_0.1.0_amd64.AppImage` and run it.
+- **Debian/Ubuntu:** `sudo apt install ./deb/gh-maintainer_1.0.0_amd64.deb`
+- **Any Linux:** `chmod +x appimage/gh-maintainer_1.0.0_amd64.AppImage` and run it.
 
 To start the app at login, switch on **Start at login** in Settings.
 

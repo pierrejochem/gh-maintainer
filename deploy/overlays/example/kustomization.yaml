@@ -20,12 +20,14 @@ components:
   # TLS from a private CA via cert-manager. Remove it if you bring your own
   # certificate in Secret gh-maintainer-tls (or use your issuer/ACME).
   - ../../components/private-ca
-# Pin the images to a release ("1.2.3") or a build ("sha-abc1234") instead of `main`.
+# Pinned to a release. Upgrade by changing both tags (releases:
+# https://github.com/pierrejochem/gh-maintainer/releases), or use a build tag
+# such as "sha-abc1234". Avoid `main`: nodes keep an already-pulled image.
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: main
+    newTag: "1.0.0"
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: main
+    newTag: "1.0.0"
 patches:
   # Agent config: owner, dry run, repo filters, ... (see config.yaml).
   - path: config.yaml

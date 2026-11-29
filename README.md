@@ -2,7 +2,7 @@
   <img src="media/banner.png" alt="gh-maintainer: autonomous maintenance for your repositories, every two hours" width="100%">
 </p>
 
-[![CI](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml) [![Release](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml) [![Docs](https://img.shields.io/badge/docs-pierrejochem.github.io-0E6670.svg)](https://pierrejochem.github.io/gh-maintainer/) [![License: MIT](https://img.shields.io/badge/license-MIT-0E6670.svg)](LICENSE)
+[![CI](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/ci.yml) [![Release](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml) [![Release](https://img.shields.io/github/v/release/pierrejochem/gh-maintainer?color=0E6670)](https://github.com/pierrejochem/gh-maintainer/releases/latest) [![Docs](https://img.shields.io/badge/docs-pierrejochem.github.io-0E6670.svg)](https://pierrejochem.github.io/gh-maintainer/) [![License: MIT](https://img.shields.io/badge/license-MIT-0E6670.svg)](LICENSE)
 
 **gh-maintainer** is a self-hosted GitHub maintenance bot. It auto-merges green Dependabot pull requests, repairs failing ones with Claude Code, deletes stale branches and runs security scans across all your repositories. It runs as a Kubernetes CronJob every 2 hours and streams its work live to a web widget and a desktop tray app for Linux, macOS and Windows.
 
@@ -62,6 +62,8 @@ The agent does one pass over your repositories per run and posts every step as a
 Read the known risks in [docs/RUNBOOK.md §9](docs/RUNBOOK.md#9-known-risks-and-limitations) before you turn the fixer on.
 
 ## Quick start
+
+**Download:** the [latest release](https://github.com/pierrejochem/gh-maintainer/releases/latest) has the Kubernetes manifest and the desktop app for Linux (`.deb`, AppImage), macOS (`.dmg`) and Windows (`.msi`, `.exe`). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 Follow the **[quick start](https://pierrejochem.github.io/gh-maintainer/quick-start/)** on the documentation site. Details: [installation](https://pierrejochem.github.io/gh-maintainer/guides/installation/), [desktop app downloads](https://pierrejochem.github.io/gh-maintainer/guides/desktop-app/), [configuration reference](https://pierrejochem.github.io/gh-maintainer/reference/configuration/) and [troubleshooting](https://pierrejochem.github.io/gh-maintainer/guides/troubleshooting/).
 

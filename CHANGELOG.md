@@ -1,0 +1,62 @@
+# Changelog
+
+All notable changes to gh-maintainer. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [1.0.0] - 2026-11-29
+
+First stable release.
+
+### Agent (Kubernetes CronJob, every 2 hours)
+
+- Auto-merges green patch and minor Dependabot pull requests with a squash
+  merge pinned to the checked head commit.
+- Repairs failing Dependabot pull requests with headless Claude Code in a
+  sandbox (no `.github/` changes, no secrets in the diff, time, turn and
+  cooldown limits, optional repository allow-list). AI fixes are never merged
+  automatically.
+- Queues major bumps, AI fixes and PRs with foreign commits as approvals.
+- Requests a Dependabot rebase for PRs with merge conflicts.
+- Deletes stale branches (no open PR, older than `staleDays`) and branches
+  whose PR was merged; protected and `keep` patterns are never touched.
+- Security checks: Dependabot, code scanning and secret scanning alerts,
+  repository hygiene and a GitHub Actions workflow audit on every run; local
+  trivy, gitleaks and osv-scanner scans at most once per `localScanIntervalHours`.
+- Dry-run mode that turns every write into an `action.would_*` event.
+
+### Status server and web widget
+
+- Event ingest, SQLite store, live Server-Sent Events stream, approve and
+  reject with re-checks (green, mergeable, branch protection).
+- Approvals whose PR was merged or closed elsewhere close automatically after
+  every run and at server start.
+- `GET /info`: server version and commit, owner and the live agent config.
+- Web widget: approval queue, isometric repository city, severity keys with
+  finding lists, commit-graph activity feed, and the Agent config and About
+  views. Light and dark theme.
+
+### Desktop app (Linux, macOS, Windows)
+
+- Tray app with five states (idle, running, approvals waiting,
+  critical/error, disconnected) and native notifications.
+- Settings screen with connection test, notifications, start at login and
+  always on top; About window; single instance; close to tray.
+- Packages: `.deb`, AppImage, universal `.dmg`, `.msi` and NSIS installer.
+
+### Deployment
+
+- Install-neutral kustomize base, opt-in components for Traefik basic auth
+  and a cert-manager private CA, and a copyable example overlay. The owner has
+  no default and must be a valid GitHub login.
+- linux/amd64 images on GHCR with SBOM and build provenance:
+  `ghcr.io/pierrejochem/gh-maintainer-agent` and
+  `ghcr.io/pierrejochem/gh-maintainer-status-server`.
+
+### Documentation
+
+- Documentation site with quick start, installation guide, user manual,
+  desktop guide, operations, troubleshooting, configuration, events and
+  security reference: https://pierrejochem.github.io/gh-maintainer/
+
+[1.0.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.0.0

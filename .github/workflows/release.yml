@@ -100,9 +100,99 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
+  desktop:
+    name: Desktop ${{ matrix.name }}
+    needs: ci
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04: older glibc, so the .deb/AppImage also run on older distros.
+          - name: linux
+            os: ubuntu-22.04
+            bundles: deb,appimage
+            args: ""
+          - name: macos
+            os: macos-latest
+            bundles: dmg
+            args: --target universal-apple-darwin
+          - name: windows
+            os: windows-latest
+            bundles: msi,nsis
+            args: ""
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install GTK/WebKit system libraries
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev file xdg-utils
+
+      - name: Install stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [ "${{ matrix.name }}" = macos ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/widget-desktop/src-tauri -> target
+          key: ${{ matrix.name }}
+
+      # Only the tauri CLI is needed (the UI is static files in ../ui).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: corepack enable && pnpm install --frozen-lockfile --filter @ghm/widget-desktop
+
+      # On a tag the packages carry the tag's version instead of tauri.conf.json's.
+      - name: Version override
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: echo "{\"version\":\"${GITHUB_REF_NAME#v}\"}" > packages/widget-desktop/version.json
+
+      - name: Build bundles
+        working-directory: packages/widget-desktop
+        run: |
+          set -euo pipefail
+          # Plain string, not an array: macOS runners ship bash 3.2 (empty "${a[@]}" + set -u fails).
+          config=""
+          if [ -f version.json ]; then config="--config version.json"; fi
+          # shellcheck disable=SC2086
+          pnpm tauri build --ci --bundles "${{ matrix.bundles }}" ${{ matrix.args }} $config
+
+      - name: Collect packages
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find packages/widget-desktop/src-tauri/target -path '*/release/bundle/*' -type f \
+            \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' \) \
+            -exec cp {} dist/ \;
+          ls -la dist
+          [ -n "$(ls dist)" ]
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: GitHub release
-    needs: images
+    needs: [images, desktop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -130,12 +220,18 @@ jobs:
           grep -q "image: $IMAGE_PREFIX-status-server:$version\$" "$out"
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: desktop
+          merge-multiple: true
+
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           FILE: ${{ steps.render.outputs.file }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$FILE" \
+          gh release create "$GITHUB_REF_NAME" "$FILE" desktop/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
             --verify-tag \

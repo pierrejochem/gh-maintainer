@@ -131,15 +131,41 @@ Install the packages listed above. pkg-config names that must resolve:
 
 ## Install
 
+### Prebuilt packages
+
+The Release workflow builds the app on Linux, macOS and Windows:
+
+| OS | Package |
+|---|---|
+| Debian/Ubuntu | `gh-maintainer_<version>_amd64.deb` |
+| Any Linux | `gh-maintainer_<version>_amd64.AppImage` |
+| macOS (Intel + Apple Silicon) | `gh-maintainer_<version>_universal.dmg` |
+| Windows | `gh-maintainer_<version>_x64_en-US.msi` or `gh-maintainer_<version>_x64-setup.exe` |
+
+- **Tagged releases (`vX.Y.Z`):** attached to the
+  [GitHub release](https://github.com/pierrejochem/gh-maintainer/releases), with the
+  tag's version.
+- **Every push to main:** the `desktop-linux`, `desktop-macos` and
+  `desktop-windows` artifacts of the
+  [Release run](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml)
+  (kept 30 days, version from `tauri.conf.json`).
+
+The packages are not code-signed:
+
+- **macOS:** Gatekeeper reports the app as damaged or from an unidentified
+  developer. After copying it to Applications, run
+  `xattr -dr com.apple.quarantine /Applications/gh-maintainer.app`.
+- **Windows:** SmartScreen warns on first start; choose *More info → Run anyway*.
+- **Debian/Ubuntu:** `apt` reads the `.deb` as root when it sits in your home
+  directory (harmless notice); copy it to `/tmp` first to avoid that.
+
+### Local build
+
 After `corepack pnpm tauri build`, the bundles are in
 `/tmp/cargo-target/release/bundle/` (the tmpfs target dir):
 
 - **Debian/Ubuntu:** `sudo apt install ./deb/gh-maintainer_0.1.0_amd64.deb`
 - **Any Linux:** `chmod +x appimage/gh-maintainer_0.1.0_amd64.AppImage` and run it.
-- **Windows / macOS:** build on that OS; use the `.msi`/`.exe` or `.dmg`.
-  Only `icon.png` and `icon.ico` are committed. Run
-  `corepack pnpm tauri icon src-tauri/icons/icon.png` to generate the full
-  icon set (including `.icns`) before building for macOS.
 
 To start the app at login on Linux, add a desktop entry for `gh-maintainer`
 to `~/.config/autostart/`.

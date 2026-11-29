@@ -82,7 +82,7 @@ GitHub keeps unreferenced commits for a while, but not forever, so restore soon 
 
 ### With a pinned overlay
 
-Read the [changelog](https://github.com/pierrejochem/gh-maintainer/blob/main/CHANGELOG.md) for the new version first. Then change both `newTag` values in your overlay to the new release version (for example `"1.0.0"`), or to the `sha-<short>` tag the Release workflow pushed for a specific commit:
+Read the [changelog](https://github.com/pierrejochem/gh-maintainer/blob/main/CHANGELOG.md) for the new version first. Then change both `newTag` values in your overlay to the new release version (for example `"1.1.0"`), or to the `sha-<short>` tag the Release workflow pushed for a specific commit:
 
 ```yaml
 images:
@@ -105,8 +105,8 @@ The next agent job uses the new agent image automatically.
 ### With a release manifest
 
 ```sh
-gh release download v1.0.0 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.0.0.yaml'
-kubectl apply -f gh-maintainer-1.0.0.yaml
+gh release download v1.1.0 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.1.0.yaml'
+kubectl apply -f gh-maintainer-1.1.0.yaml
 ```
 
 The release manifest contains the base placeholders (`owner: CHANGE_ME`, `OWNER=CHANGE_ME`, host `gh-maintainer.example.com`, `dryRun: true`) and no Traefik or private CA component. Applying it unedited resets your settings, and the status server and the agent refuse to start until the owner is set again. Edit the file before applying it, or upgrade with a pinned overlay instead.

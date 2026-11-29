@@ -4,6 +4,19 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-11-29
+
+### Changed
+
+- Widget Activity panel redesigned: activity is grouped by run (start time,
+  duration, totals, live pulse; older runs collapsible) and by repository
+  (result, age, events with icons). Messages wrap instead of being cut off,
+  approval PR numbers link to GitHub, and scan bookkeeping is folded into a
+  single "nothing to do" line.
+- Filter chips with counts: All, Changes, Approvals, Findings, Errors.
+- The Activity layout follows the panel's own width, so it reads well in the
+  narrow desktop window and on phones.
+
 ## [1.0.0] - 2026-11-29
 
 First stable release.
@@ -59,4 +72,5 @@ First stable release.
   desktop guide, operations, troubleshooting, configuration, events and
   security reference: https://pierrejochem.github.io/gh-maintainer/
 
+[1.1.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.0.0

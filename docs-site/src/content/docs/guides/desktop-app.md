@@ -20,7 +20,7 @@ The Release workflow builds the app for Linux, macOS and Windows:
 
 Get them from either place:
 
-- **Releases (recommended):** attached to each [GitHub release](https://github.com/pierrejochem/gh-maintainer/releases), with the release version in the file name, for example `gh-maintainer_1.0.0_amd64.deb` in [v1.0.0](https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.0.0).
+- **Releases (recommended):** attached to each [GitHub release](https://github.com/pierrejochem/gh-maintainer/releases), with the release version in the file name, for example `gh-maintainer_1.1.0_amd64.deb` in [v1.1.0](https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.1.0).
 - **Every push to main:** the `desktop-linux`, `desktop-macos` and `desktop-windows` artifacts of the [Release workflow run](https://github.com/pierrejochem/gh-maintainer/actions/workflows/release.yml). Artifacts are kept for 30 days and you must be signed in to GitHub to download them.
 
 ## Install

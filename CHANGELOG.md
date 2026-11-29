@@ -4,6 +4,26 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-11-29
+
+### Added
+
+- `dependabot.commitBumps`: dependencies whose git-commit bumps
+  (``Bump kiosk-kit from `ef323d4` to `76052bf` ``) are merged automatically
+  when green, like a patch. Default: none, so every other commit bump still
+  needs approval. The widget's config view lists them.
+
+### Changed
+
+- Versions with identical SemVer build metadata on both sides
+  (`1.2.1+spec-1.1.0` to `1.2.3+spec-1.1.0`) are classified without it, so such
+  a patch bump is auto-merged. A change in build metadata still needs approval.
+
+### Security
+
+- Desktop app: Tauri 2.13 (gtk 0.19, glib 0.22) replaces glib 0.18, which had
+  an unsoundness in `VariantStrIter` (fixed in glib 0.20.0).
+
 ## [1.1.1] - 2026-11-29
 
 ### Fixed
@@ -81,6 +101,7 @@ First stable release.
   desktop guide, operations, troubleshooting, configuration, events and
   security reference: https://pierrejochem.github.io/gh-maintainer/
 
+[1.2.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.2.0
 [1.1.1]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.1.1
 [1.1.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.0.0

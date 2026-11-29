@@ -10,7 +10,7 @@ data:
     owner: pierrejochem
     dryRun: false
     repos: { include: [], exclude: [] }
-    dependabot: { autoMergeTypes: [patch, minor], mergeMethod: squash }
+    dependabot: { autoMergeTypes: [patch, minor], mergeMethod: squash, commitBumps: [kiosk-kit] }
     branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
     # A fixer push runs the PR's CI with the owner's Actions secrets (RUNBOOK §9).
     # Prefer an allow-list of repos without Actions secrets: add `repos: [name, ...]`.

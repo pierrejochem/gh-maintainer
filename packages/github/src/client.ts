@@ -54,12 +54,14 @@ export class RateLimitedError extends Error {
 export interface CreateGitHubOptions {
   /** API base URL (default https://api.github.com). */
   baseUrl?: string;
-  /** Sleep used before the single retry-after retry (injectable for tests). */
+  /** Sleep used before a retry (retry-after or 5xx; injectable for tests). */
   sleep?: (ms: number) => Promise<void>;
   /** A retry-after longer than this (seconds) is not waited for; RateLimitedError is thrown instead. Default 60. */
   maxRetryAfterSeconds?: number;
 }
 
+/** Wait before retrying a GET/HEAD that failed with 5xx. */
+const SERVER_ERROR_RETRY_MS = 2000;
 const DEPENDABOT = 'dependabot[bot]';
 /** Dependabot's git email (`<id>+dependabot[bot]@users.noreply.github.com`). */
 const DEPENDABOT_EMAIL = /^(\d+\+)?dependabot\[bot\]@users\.noreply\.github\.com$/i;
@@ -208,9 +210,12 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
     if (Number.isFinite(n)) remaining = n;
   };
 
-  // Rate tracking plus a single retry on retry-after for 403/429.
+  // Rate tracking, a single retry on retry-after for 403/429, and a single
+  // retry of a GET/HEAD that fails with 5xx (GitHub blips). Writes are not
+  // retried on 5xx: the first attempt may have taken effect.
   octokit.hook.wrap('request', async (request, options) => {
     let retried = false;
+    let retried5xx = false;
     for (;;) {
       try {
         const res = await request(options);
@@ -220,6 +225,12 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
         const status = statusOf(e);
         const headers = headersOf(e);
         track(headers);
+        const method = String(options.method).toUpperCase();
+        if (status !== undefined && status >= 500 && !retried5xx && (method === 'GET' || method === 'HEAD')) {
+          retried5xx = true;
+          await sleep(SERVER_ERROR_RETRY_MS);
+          continue;
+        }
         if (status === 403 || status === 429) {
           const ra = headers?.['retry-after'];
           const retryAfter = ra === undefined ? undefined : Number(ra);

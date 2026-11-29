@@ -15,9 +15,9 @@ components:
   - ../../components/private-ca
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: sha-5c71786
+    newTag: sha-d2c6885
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: sha-5c71786
+    newTag: sha-d2c6885
 patches:
   # Full agent config: owner pierrejochem, dryRun false.
   - path: config-live.yaml

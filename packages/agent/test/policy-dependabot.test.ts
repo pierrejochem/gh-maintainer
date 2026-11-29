@@ -1,5 +1,5 @@
 import type { PrSnapshot } from '@ghm/core';
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { decidePr } from '../src/policy/dependabot.js';
 import { classifyUpdate } from '../src/policy/semver.js';
 
@@ -29,6 +29,11 @@ test.each([
   ['Bump actions/x from a1b2c3d to a1f9e8d', 'major'],
   ['Bump foo from 1.2.3-rc.1 to 1.2.3', 'major'],
   ['Bump foo from 1.2.3 to 1.2.3', 'major'],
+  ['Bump toml from 1.2.1+spec-1.1.0 to 1.2.3+spec-1.1.0 in /apps/weather', 'patch'],
+  ['Bump toml from 1.2.1+spec-1.0.0 to 1.2.3+spec-1.1.0', 'major'],
+  ['Bump foo from 1.2.1 to 1.2.3+build.5', 'major'],
+  ['Bump foo from 1.2.1-rc.1+b to 1.2.3+b', 'major'],
+  ['Bump kiosk-kit from `ef323d4` to `76052bf` in /apps/hello', 'major'],
 ])('classify %s', (t, e) => expect(classifyUpdate(t, '')).toBe(e));
 test('conflict wins over checks', () => expect(decidePr(pr({ conflict: true, checks: 'success' }), ['patch', 'minor'])).toEqual({ kind: 'rebase' }));
 test('green minor merges', () => expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 1.1.0' }), ['patch', 'minor'])).toEqual({ kind: 'merge' }));
@@ -84,3 +89,23 @@ test('green minor not in autoMergeTypes, blocked → approve as today', () =>
 test('failing checks with mergeable false (no conflict) → fix', () =>
   expect(decidePr(pr({ checks: 'failure', mergeable: false, mergeableState: 'blocked' }), both)).toEqual({ kind: 'fix' }),
 );
+
+describe('commitBumps', () => {
+  const kk = (over: Partial<PrSnapshot> = {}) => pr({ title: 'Bump kiosk-kit from `ef323d4` to `76052bf` in /apps/hello', ...over });
+  test('allow-listed git-commit bump merges', () => expect(decidePr(kk(), both, ['kiosk-kit'])).toEqual({ kind: 'merge' }));
+  test('conventional-commit prefix still matches', () =>
+    expect(decidePr(kk({ title: 'build(deps): bump kiosk-kit from `ef323d4` to `76052bf`' }), both, ['kiosk-kit'])).toEqual({ kind: 'merge' }));
+  test('not allow-listed → approve', () => expect(decidePr(kk(), both, ['other'])).toEqual({ kind: 'approve', reason: 'major' }));
+  test('default (no list) → approve', () => expect(decidePr(kk(), both)).toEqual({ kind: 'approve', reason: 'major' }));
+  test('allow-listed but blocked → pending blocked', () =>
+    expect(decidePr(kk({ mergeableState: 'blocked' }), both, ['kiosk-kit'])).toEqual({ kind: 'pending', reason: 'blocked' }));
+  test('allow-listed with foreign commits → approve ai-fix', () =>
+    expect(decidePr(kk({ foreignCommits: true }), both, ['kiosk-kit'])).toEqual({ kind: 'approve', reason: 'ai-fix' }));
+  test('allow-listed with failing checks → fix', () => expect(decidePr(kk({ checks: 'failure' }), both, ['kiosk-kit']).kind).toBe('fix'));
+  test('allow-listed name in a version bump uses semver', () =>
+    expect(decidePr(pr({ title: 'Bump kiosk-kit from 1.0.0 to 2.0.0' }), both, ['kiosk-kit'])).toEqual({ kind: 'approve', reason: 'major' }));
+  test('name must match exactly', () =>
+    expect(decidePr(kk({ title: 'Bump kiosk-kit-extra from `ef323d4` to `76052bf`' }), both, ['kiosk-kit'])).toEqual({ kind: 'approve', reason: 'major' }));
+  test('grouped PR never matches', () =>
+    expect(decidePr(pr({ title: 'Bump the cargo group with 2 updates' }), both, ['kiosk-kit'])).toEqual({ kind: 'approve', reason: 'major' }));
+});

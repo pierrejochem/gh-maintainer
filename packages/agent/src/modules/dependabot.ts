@@ -90,7 +90,7 @@ async function mergePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
 }
 
 async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
-  const d = decidePr(pr, ctx.cfg.dependabot.autoMergeTypes);
+  const d = decidePr(pr, ctx.cfg.dependabot.autoMergeTypes, ctx.cfg.dependabot.commitBumps);
   switch (d.kind) {
     case 'merge':
       return mergePr(ctx, pr);

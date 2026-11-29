@@ -6,6 +6,7 @@ test('loadConfig applies spec defaults', () => {
   expect(c.dryRun).toBe(true);
   expect(c.branches.staleDays).toBe(90);
   expect(c.dependabot.autoMergeTypes).toEqual(['patch', 'minor']);
+  expect(c.dependabot.commitBumps).toEqual([]);
   expect(c.fixer).toEqual({ timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true });
   expect(c.fixer.repos).toBeUndefined();
   expect(c.branches.keep).toEqual(['main', 'master', 'develop', 'release/*']);

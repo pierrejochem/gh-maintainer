@@ -1,9 +1,15 @@
-# Shared manifests. Not applied directly: use deploy/ (local images, imported
+# Shared, cluster-neutral manifests. Not applied directly: use deploy/ (local images, imported
 # into microk8s by scripts/build-images.sh --import) or deploy/overlays/ghcr
 # (images pulled from GHCR). Both set the image tags.
 #
 # No top-level `namespace:` field: it would also stamp a namespace onto the
 # cluster-scoped ClusterIssuer CRD. Each namespaced manifest sets it itself.
+#
+# Install-specific values are placeholders here and must be set by an overlay
+# (see deploy/overlays/example): the GitHub owner (ConfigMap + OWNER env; the
+# agent and the status server refuse to start with the CHANGE_ME placeholder),
+# the ingress host, and optionally IngressClass, StorageClass, TLS and the
+# components in deploy/components (traefik basic auth, private CA).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -11,7 +17,5 @@ resources:
   - configmap.yaml
   - cronjob.yaml
   - status-server.yaml
-  - certificate.yaml
   - ingress.yaml
-  - middleware.yaml
   - networkpolicy.yaml

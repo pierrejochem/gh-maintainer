@@ -10,12 +10,8 @@ metadata:
   name: status-server
   namespace: gh-maintainer
   annotations:
-    # Traefik (the microk8s `ingress` addon): basic auth via the Middleware in
-    # middleware.yaml, served on the HTTPS entrypoint only.
-    traefik.ingress.kubernetes.io/router.middlewares: gh-maintainer-basic-auth@kubernetescrd
-    traefik.ingress.kubernetes.io/router.entrypoints: websecure
-    traefik.ingress.kubernetes.io/router.tls: "true"
-    # ingress-nginx equivalents (ignored by Traefik):
+    # ingress-nginx basic auth (Traefik ignores these: add the
+    # deploy/components/traefik component instead).
     nginx.ingress.kubernetes.io/auth-type: basic
     nginx.ingress.kubernetes.io/auth-secret: gh-maintainer-auth
     nginx.ingress.kubernetes.io/auth-realm: "gh-maintainer"
@@ -24,12 +20,12 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
 spec:
-  ingressClassName: public
+  # No ingressClassName: the cluster's default IngressClass. Overlays may set one.
   tls:
-    - hosts: [gh-maintainer.lan]
+    - hosts: [gh-maintainer.example.com]   # set your host in the overlay
       secretName: gh-maintainer-tls
   rules:
-    - host: gh-maintainer.lan
+    - host: gh-maintainer.example.com
       http:
         paths:
           - path: /

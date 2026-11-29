@@ -5,6 +5,12 @@ Namespace `gh-maintainer`. Main objects: CronJob `gh-maintainer-agent`,
 Deployment and Service `status-server`, PVC `status-server-data`, ConfigMap
 `gh-maintainer-config`, Ingress `status-server` (host `gh-maintainer.lan`).
 
+The manifests in `deploy/base` are install-neutral (owner `CHANGE_ME`, host
+`gh-maintainer.example.com`, default Ingress/StorageClass). This cluster's values
+(owner, host, `public` IngressClass, `microk8s-hostpath`, private CA, Traefik auth)
+live in `deploy/overlays/pjo-vpn`; other installs copy `deploy/overlays/example`.
+The agent and the status server refuse to start while the owner is `CHANGE_ME`.
+
 Contents: [1 Prerequisites](#1-prerequisites) · [2 Secrets](#2-secrets) ·
 [3 Build and deploy](#3-build-and-deploy) · [4 First-run checks](#4-first-run-checks) ·
 [5 Dry-run week](#5-dry-run-week) · [6 Operations](#6-operations) ·
@@ -105,7 +111,7 @@ kubectl -n gh-maintainer create secret generic gh-maintainer-auth --from-file=au
 kubectl -n gh-maintainer create secret generic gh-maintainer-traefik-auth --from-file=users=deploy/auth.htpasswd # Traefik
 ```
 
-Current microk8s ships **Traefik** as its `ingress` addon. Traefik ignores the `nginx.ingress.kubernetes.io/*` annotations and uses the `basic-auth` Middleware (`deploy/base/middleware.yaml`), which reads its own single-key secret `gh-maintainer-traefik-auth`. Traefik rejects a secret with more than one key. Create both secrets so either controller works. After deploying, check that auth is enforced: `curl -sk -o /dev/null -w "%{http_code}\n" https://gh-maintainer.lan/state` must print `401`.
+Current microk8s ships **Traefik** as its `ingress` addon. Traefik ignores the `nginx.ingress.kubernetes.io/*` annotations and uses the `basic-auth` Middleware from the component `deploy/components/traefik`, which reads its own single-key secret `gh-maintainer-traefik-auth`. Traefik rejects a secret with more than one key. Create both secrets so either controller works. After deploying, check that auth is enforced: `curl -sk -o /dev/null -w "%{http_code}\n" https://gh-maintainer.lan/state` must print `401`.
 
 Check the keys without printing the values:
 
@@ -131,6 +137,13 @@ This builds `gh-maintainer/agent:<git short sha>` and `gh-maintainer/status-serv
 kubectl kustomize deploy | less      # optional: review the rendered manifests
 kubectl apply -k deploy
 ```
+
+The `deploy/` root renders the neutral base (owner `CHANGE_ME`, no Traefik auth,
+no private CA), so the agent and the status server refuse to start until the
+owner is set. It is meant for development with locally built images; patch the
+owner in a kustomization outside `deploy/` (one inside `deploy/overlays/` that
+builds on `deploy/` makes kustomize stop with "cycle detected"). The home
+cluster is deployed from GHCR with `deploy/overlays/pjo-vpn` (§5).
 
 The ConfigMap ships with `dryRun: true`. Keep it that way for the first week (§5).
 
@@ -259,12 +272,12 @@ Use `repos.include` / `repos.exclude` (repo names, not `owner/name`) to narrow t
 **Flip to live:**
 
 ```sh
-$EDITOR deploy/base/configmap.yaml        # dryRun: true  ->  dryRun: false
-kubectl apply -k deploy
+$EDITOR deploy/overlays/<yours>/config.yaml   # dryRun: true  ->  dryRun: false
+kubectl apply -k deploy/overlays/<yours>
 kubectl -n gh-maintainer get configmap gh-maintainer-config -o jsonpath='{.data.config\.yaml}' | grep dryRun
 ```
 
-The base keeps `dryRun: true` as the safe default. A cluster that runs live is better served by its own overlay that patches the ConfigMap; `deploy/overlays/pjo-vpn` is an example (GHCR images pinned to a `sha-<short>` tag, `dryRun: false`):
+The base keeps `dryRun: true` as the safe default; never edit it for one install. `deploy/overlays/pjo-vpn` is this cluster's overlay (GHCR images pinned to a `sha-<short>` tag, `dryRun: false`, owner, host, classes, Traefik auth and private CA):
 
 ```sh
 kubectl kustomize deploy/overlays/pjo-vpn | ssh pjo-vpn microk8s kubectl apply -f -
@@ -320,7 +333,7 @@ kubectl -n gh-maintainer delete job <job-name>
 
 ## 7. Sandbox e2e
 
-`scripts/seed-sandbox.sh` creates and seeds the **private** repo `pierrejochem/gh-maintainer-sandbox` (override with `OWNER=...`). It asks `Create/seed <repo>? [y/N]` before any write; pass `--yes` to skip the prompt. It is idempotent: an existing repo is not recreated, and only missing branches or PRs are added. A `merged-feature` branch deleted by a live run is restored at the merged PR's head. It works in a `mktemp -d` clone. It needs an authenticated `gh` with the `workflow` scope (`gh auth refresh -s workflow`, used to push `ci.yml`), plus `git` and `npm`. Safety checks: `OWNER` must match `^[A-Za-z0-9-]+$`, and an existing repo is only seeded when `gh repo view --json isPrivate` says it is private. `bash scripts/seed-sandbox.test.sh` tests those checks and `test.js` without contacting GitHub.
+`scripts/seed-sandbox.sh` creates and seeds the **private** repo `<you>/gh-maintainer-sandbox`, where `<you>` is the account `gh` is logged in as (override with `OWNER=...`). It asks `Create/seed <repo>? [y/N]` before any write; pass `--yes` to skip the prompt. It is idempotent: an existing repo is not recreated, and only missing branches or PRs are added. A `merged-feature` branch deleted by a live run is restored at the merged PR's head. It works in a `mktemp -d` clone. It needs an authenticated `gh` with the `workflow` scope (`gh auth refresh -s workflow`, used to push `ci.yml`), plus `git` and `npm`. Safety checks: `OWNER` must match `^[A-Za-z0-9-]+$`, and an existing repo is only seeded when `gh repo view --json isPrivate` says it is private. `bash scripts/seed-sandbox.test.sh` tests those checks and `test.js` without contacting GitHub.
 
 ```sh
 scripts/seed-sandbox.sh

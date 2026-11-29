@@ -1,5 +1,6 @@
 # The owner's own cluster (microk8s on pjo-vpn, Traefik ingress), live mode.
-# Builds on the GHCR overlay; pins the image tag and turns dry run off.
+# Builds on the GHCR overlay; pins the image tag, sets this install's values
+# (owner, host, classes, private CA, Traefik auth) and turns dry run off.
 #
 #   kubectl kustomize deploy/overlays/pjo-vpn | ssh pjo-vpn microk8s kubectl apply -f -
 #
@@ -9,10 +10,55 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../ghcr
+components:
+  - ../../components/traefik
+  - ../../components/private-ca
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
     newTag: sha-0893c6b
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
     newTag: sha-0893c6b
 patches:
+  # Full agent config: owner pierrejochem, dryRun false.
   - path: config-live.yaml
+  # `test` makes the render fail if the base ever moves OWNER away from env[1].
+  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/env/1/name
+        value: OWNER
+      - op: replace
+        path: /spec/template/spec/containers/0/env/1/value
+        value: pierrejochem
+  - target: { version: v1, kind: PersistentVolumeClaim, name: status-server-data }
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: microk8s-hostpath
+  - target: { group: networking.k8s.io, version: v1, kind: Ingress, name: status-server }
+    patch: |-
+      - op: add
+        path: /spec/ingressClassName
+        value: public
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: gh-maintainer.lan
+      - op: replace
+        path: /spec/rules/0/host
+        value: gh-maintainer.lan
+  - target: { group: cert-manager.io, version: v1, kind: Certificate, name: gh-maintainer-tls }
+    patch: |-
+      - op: replace
+        path: /spec/commonName
+        value: gh-maintainer.lan
+      - op: replace
+        path: /spec/dnsNames
+        value: [gh-maintainer.lan]
+  # microk8s runs its ingress controller in namespace `ingress`.
+  - target: { group: networking.k8s.io, version: v1, kind: NetworkPolicy, name: status-server-ingress }
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector
+        value:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress

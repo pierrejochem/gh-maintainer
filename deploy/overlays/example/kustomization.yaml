@@ -1,0 +1,76 @@
+# Template for your own install. Copy this directory, then replace every
+# CHANGE_ME / example.com value. Until you do, the agent and the status server
+# refuse to start (owner must be a real GitHub user or organization name).
+#
+#   cp -r deploy/overlays/example deploy/overlays/mine
+#   $EDITOR deploy/overlays/mine/kustomization.yaml deploy/overlays/mine/config.yaml
+#   kubectl kustomize deploy/overlays/mine          # review
+#   kubectl apply -k deploy/overlays/mine           # secrets first: docs/RUNBOOK.md §2
+#
+# Full guide: https://pierrejochem.github.io/gh-maintainer/guides/installation/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../ghcr
+# Optional building blocks; delete the ones you don't need.
+components:
+  # Traefik ingress (k3s, microk8s `ingress` addon): basic auth via Middleware.
+  # ingress-nginx users: remove this line; the base already carries nginx auth.
+  - ../../components/traefik
+  # TLS from a private CA via cert-manager. Remove it if you bring your own
+  # certificate in Secret gh-maintainer-tls (or use your issuer/ACME).
+  - ../../components/private-ca
+# Pin the images to a release ("1.2.3") or a build ("sha-abc1234") instead of `main`.
+images:
+  - name: ghcr.io/pierrejochem/gh-maintainer-agent
+    newTag: main
+  - name: ghcr.io/pierrejochem/gh-maintainer-status-server
+    newTag: main
+patches:
+  # Agent config: owner, dry run, repo filters, ... (see config.yaml).
+  - path: config.yaml
+  # The status server needs the same owner (it re-checks PRs on approve).
+  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/env/1/name
+        value: OWNER
+      - op: replace
+        path: /spec/template/spec/containers/0/env/1/value
+        value: CHANGE_ME
+  # Your hostname (DNS must point at the ingress controller).
+  - target: { group: networking.k8s.io, version: v1, kind: Ingress, name: status-server }
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: gh-maintainer.example.com
+      - op: replace
+        path: /spec/rules/0/host
+        value: gh-maintainer.example.com
+      # Uncomment if your cluster has no default IngressClass:
+      # - op: add
+      #   path: /spec/ingressClassName
+      #   value: traefik
+  # Only with the private-ca component: same host as above.
+  - target: { group: cert-manager.io, version: v1, kind: Certificate, name: gh-maintainer-tls }
+    patch: |-
+      - op: replace
+        path: /spec/commonName
+        value: gh-maintainer.example.com
+      - op: replace
+        path: /spec/dnsNames
+        value: [gh-maintainer.example.com]
+  # Uncomment if your cluster has no default StorageClass:
+  # - target: { version: v1, kind: PersistentVolumeClaim, name: status-server-data }
+  #   patch: |-
+  #     - op: add
+  #       path: /spec/storageClassName
+  #       value: local-path
+  # Optional: allow only your ingress controller's namespace to reach the server.
+  # - target: { group: networking.k8s.io, version: v1, kind: NetworkPolicy, name: status-server-ingress }
+  #   patch: |-
+  #     - op: replace
+  #       path: /spec/ingress/0/from/0/namespaceSelector
+  #       value:
+  #         matchLabels:
+  #           kubernetes.io/metadata.name: ingress-nginx

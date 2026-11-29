@@ -8,8 +8,10 @@ spec:
   podSelector: {}
   policyTypes: [Ingress]
 ---
-# status-server: reachable only from the ingress controller (microk8s `ingress`
-# namespace) and from agent pods. Egress stays open everywhere (the agent needs
+# status-server: reachable only from the ingress controller and from agent pods.
+# The controller namespace differs per distribution; the base allows the common
+# ones (microk8s `ingress`, `ingress-nginx`, `traefik`, `kube-system` for k3s).
+# Narrow it to yours in an overlay. Egress stays open everywhere (the agent needs
 # GitHub, Anthropic and the status server; the server needs GitHub for /approve).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -24,8 +26,10 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: ingress
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [ingress, ingress-nginx, traefik, kube-system]
         - podSelector:
             matchLabels:
               app: gh-maintainer-agent

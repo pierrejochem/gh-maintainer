@@ -55,7 +55,7 @@ Run the `.msi` or the `-setup.exe` installer. The app is not code-signed, so Sma
 
 ## Trust the private CA
 
-The app talks to the status server over HTTPS and uses the **system** trust store. If your installation uses the default private CA, install that CA system-wide before you start the app, as described in [Trust the private CA](/gh-maintainer/guides/installation/#trust-the-private-ca). Restart the app afterwards.
+The app talks to the status server over HTTPS and uses the **system** trust store. If your installation uses the private CA (the `deploy/components/private-ca` component in the example overlay), install that CA system-wide before you start the app, as described in [Trust the private CA](/gh-maintainer/guides/installation/#trust-the-private-ca). Restart the app afterwards.
 
 ## First start
 

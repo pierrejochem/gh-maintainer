@@ -1,0 +1,7 @@
+# Optional: a small private CA (cert-manager) that issues the ingress TLS cert
+# into Secret gh-maintainer-tls. Clients trust the CA once (RUNBOOK §8).
+# Requires cert-manager. Patch the Certificate's host in your overlay.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - certificate.yaml

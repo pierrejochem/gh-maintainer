@@ -5,7 +5,7 @@ metadata:
   namespace: gh-maintainer
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: microk8s-hostpath
+  # No storageClassName: the cluster's default StorageClass. Overlays may set one.
   resources:
     requests:
       storage: 1Gi
@@ -55,7 +55,8 @@ spec:
             - { name: http, containerPort: 8080 }
           env:
             - { name: PORT, value: "8080" }
-            - { name: OWNER, value: pierrejochem }
+            # Same account as `owner` in the ConfigMap; set it in your overlay.
+            - { name: OWNER, value: CHANGE_ME }
             - { name: DB_PATH, value: /data/state.db }
             - { name: STATIC_DIR, value: /app/public }
             - name: EVENT_TOKEN

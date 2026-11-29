@@ -77,7 +77,7 @@ packages/
   status-server/   event ingest, SQLite store, SSE stream, approve/reject
   widget-web/      the compact web widget (React, Vite)
   widget-desktop/  Tauri tray app (tray-core in Rust, src-tauri shell)
-deploy/            Kubernetes manifests (kustomize: base/, overlays/ghcr)
+deploy/            Kubernetes manifests (kustomize: neutral base/, components/, overlays/example to copy)
 docker/            Dockerfiles for the agent and the status server
 scripts/           image build and sandbox seeding
 docs/              runbook

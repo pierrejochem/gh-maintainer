@@ -1,0 +1,23 @@
+# Optional: basic auth and HTTPS routing for Traefik (e.g. the microk8s
+# `ingress` addon, k3s). Traefik ignores the nginx auth annotations in the base.
+# Needs Secret gh-maintainer-traefik-auth with exactly one key `users` (RUNBOOK §2).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - middleware.yaml
+patches:
+  - target:
+      group: networking.k8s.io
+      version: v1
+      kind: Ingress
+      name: status-server
+    patch: |-
+      - op: add
+        path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.middlewares
+        value: gh-maintainer-basic-auth@kubernetescrd
+      - op: add
+        path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.entrypoints
+        value: websecure
+      - op: add
+        path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.tls
+        value: "true"

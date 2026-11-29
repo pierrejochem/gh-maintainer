@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: "Fix common gh-maintainer problems: Traefik basic auth, 404 and 503 errors, untrusted private CA, scanner errors, stuck dry run, rate limits and the fixer."
+description: "Fix common gh-maintainer problems: unset owner, Traefik basic auth, 404 and 503 errors, untrusted private CA, scanner errors, stuck dry run and rate limits."
 ---
 
 Each entry lists the symptom, the cause, how to confirm it and the fix. Replace `gh-maintainer.example.com` with your host and `<user>` with your basic-auth user.
@@ -9,7 +9,7 @@ Each entry lists the symptom, the cause, how to confirm it and the fix. Replace 
 
 ### The widget opens without a password on Traefik
 
-**Cause:** Traefik ignores the `nginx.ingress.kubernetes.io/auth-*` annotations. On Traefik, basic auth comes only from the `basic-auth` Middleware in `deploy/base/middleware.yaml`. If the Middleware is missing, or the Ingress does not reference it, the widget is open to anyone who can reach the ingress.
+**Cause:** Traefik ignores the `nginx.ingress.kubernetes.io/auth-*` annotations in the base. On Traefik, basic auth comes only from the `basic-auth` Middleware in the component `deploy/components/traefik`. If your overlay doesn't include the component, the Middleware is missing and the Ingress does not reference it, so the widget is open to anyone who can reach the ingress.
 
 **Confirm:** a request without credentials must answer `401`:
 
@@ -20,11 +20,11 @@ kubectl -n gh-maintainer get ingress status-server \
   -o jsonpath='{.metadata.annotations.traefik\.ingress\.kubernetes\.io/router\.middlewares}'; echo
 ```
 
-**Fix:** deploy the full base (it includes the Middleware) and create the Traefik secret, see [Traefik basic auth](/gh-maintainer/guides/installation/#traefik). The annotation must read `gh-maintainer-basic-auth@kubernetescrd`.
+**Fix:** add the `deploy/components/traefik` component to your overlay (`components: [../../components/traefik]`, as in `deploy/overlays/example`), apply the overlay and create the Traefik secret, see [Traefik basic auth](/gh-maintainer/guides/installation/#traefik). The annotation must read `gh-maintainer-basic-auth@kubernetescrd`.
 
 ### Traefik answers 404, or logs "must be single element exactly"
 
-**Cause:** the Middleware cannot load its secret. `gh-maintainer-traefik-auth` must exist and hold **exactly one key, `users`**. Traefik rejects a secret with more keys, and it does not use the nginx secret `gh-maintainer-auth` (key `auth`).
+**Cause:** the Middleware from the `deploy/components/traefik` component cannot load its secret. `gh-maintainer-traefik-auth` must exist and hold **exactly one key, `users`**. Traefik rejects a secret with more keys, and it does not use the nginx secret `gh-maintainer-auth` (key `auth`).
 
 **Confirm:**
 
@@ -57,9 +57,34 @@ kubectl -n gh-maintainer get pods -l app=status-server
 
 **Fix:** wait. The widget and the tray reconnect on their own once the new pod is ready. If the pod does not become ready, see the next entry.
 
+### The status server crash-loops or the job fails with "OWNER/owner must be your GitHub user or organization name"
+
+**Cause:** the GitHub owner is still the placeholder `CHANGE_ME` from the base (or another invalid name). This happens when you apply `deploy/overlays/ghcr`, a release manifest or an unedited copy of `deploy/overlays/example`. Both components refuse to start on purpose, so they never act on someone else's account:
+
+- The status server exits at start and goes into `CrashLoopBackOff` with `status-server: OWNER must be your GitHub user or organization name (got "CHANGE_ME")`.
+- Every agent job ends with `gh-maintainer: startup failed: ...` and a message that contains `owner must be your GitHub user or organization name`.
+
+**Confirm:**
+
+```sh
+kubectl -n gh-maintainer logs deployment/status-server --previous | tail -5
+kubectl -n gh-maintainer get configmap gh-maintainer-config -o jsonpath='{.data.config\.yaml}' | grep owner
+kubectl -n gh-maintainer get deployment status-server \
+  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="OWNER")].value}'; echo
+```
+
+**Fix:** set your GitHub user or organization name in **both** places of your overlay: `owner:` in `config.yaml` and the `OWNER` value in the status-server patch of `kustomization.yaml`. Then apply the overlay:
+
+```sh
+kubectl kustomize deploy/overlays/mine | grep -E 'owner:|OWNER' -A1   # no CHANGE_ME left
+kubectl apply -k deploy/overlays/mine
+```
+
+See [Use your own overlay](/gh-maintainer/guides/installation/#use-your-own-overlay-recommended) and [Set the owner in both places](/gh-maintainer/reference/configuration/#set-the-owner-in-both-places).
+
 ### The status server crash-loops
 
-**Cause:** usually the data volume is not writable by uid 10001. Hostpath provisioners ignore `fsGroup`, so the server fails to open `/data/state.db`. A missing `EVENT_TOKEN` or `GITHUB_TOKEN` also stops it at start.
+**Cause:** if the log names `OWNER`, see the previous entry. Otherwise, usually the data volume is not writable by uid 10001. Hostpath provisioners ignore `fsGroup`, so the server fails to open `/data/state.db`. A missing `EVENT_TOKEN` or `GITHUB_TOKEN` also stops it at start.
 
 **Confirm:**
 
@@ -80,28 +105,28 @@ For `EVENT_TOKEN and GITHUB_TOKEN must be set`, check the keys of the Secret `gh
 
 ### The widget answers 502 or 504
 
-**Cause:** the NetworkPolicy `status-server-ingress` only admits traffic from the namespace labelled `kubernetes.io/metadata.name=ingress` (and from agent pods). If your ingress controller runs in another namespace, its requests are dropped.
+**Cause:** the NetworkPolicy `status-server-ingress` only admits traffic from agent pods and from the namespaces `ingress`, `ingress-nginx`, `traefik` and `kube-system` (or the one your overlay sets). If your ingress controller runs in another namespace, its requests are dropped.
 
 **Confirm:**
 
 ```sh
 kubectl get pods -A | grep -Ei 'traefik|ingress'
-kubectl -n gh-maintainer get networkpolicy status-server-ingress -o yaml | grep -A2 namespaceSelector
+kubectl -n gh-maintainer get networkpolicy status-server-ingress -o yaml | grep -A6 namespaceSelector
 ```
 
 **Fix:** patch the namespace selector in your overlay, see [Adapt to your cluster](/gh-maintainer/guides/installation/#adapt-to-your-cluster).
 
 ### The browser warns about the certificate
 
-**Cause:** the TLS certificate is issued by gh-maintainer's private CA, which your client does not trust yet.
+**Cause:** with the `deploy/components/private-ca` component, the TLS certificate is issued by gh-maintainer's private CA, which your client does not trust yet.
 
-**Fix:** [trust the private CA](/gh-maintainer/guides/installation/#trust-the-private-ca) once per client, or patch the Certificate to use a public issuer in your overlay.
+**Fix:** [trust the private CA](/gh-maintainer/guides/installation/#trust-the-private-ca) once per client, or remove the component from your overlay and bring a publicly trusted certificate, see [TLS and the private CA](/gh-maintainer/guides/installation/#tls-and-the-private-ca).
 
 ## Agent runs
 
 ### The job fails with "startup failed"
 
-**Cause:** a secret file under `/secrets` is missing, empty or unreadable, or the config is invalid. The pod exits with code 1.
+**Cause:** a secret file under `/secrets` is missing, empty or unreadable, or the config is invalid (including `owner: CHANGE_ME`, see [the owner entry](#the-status-server-crash-loops-or-the-job-fails-with-ownerowner-must-be-your-github-user-or-organization-name)). The pod exits with code 1.
 
 **Confirm:**
 
@@ -113,7 +138,7 @@ kubectl -n gh-maintainer logs job/<job-name> -c agent | grep -E 'startup failed|
 
 ### The widget still shows DRY-RUN
 
-**Cause:** the latest run ran with `dryRun: true`. The base ConfigMap in `deploy/base/configmap.yaml` always keeps `dryRun: true` as the safe default. Applying `deploy/overlays/ghcr` or a release manifest restores it.
+**Cause:** the latest run ran with `dryRun: true`. The base ConfigMap in `deploy/base/configmap.yaml` and the template `deploy/overlays/example` keep `dryRun: true` as the safe default. Applying the base, `deploy/overlays/ghcr` or a release manifest restores it.
 
 **Confirm:**
 

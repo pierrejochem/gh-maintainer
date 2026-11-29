@@ -17,7 +17,7 @@ All repositories of the configured `owner` that are not archived and not forks. 
 
 ## Does it work for GitHub organizations?
 
-Yes. Set `owner` to the organization name and create the fine-grained token with the organization as its resource owner. The organization may need to approve fine-grained tokens first. Also set the status server's `OWNER` environment variable to the same name, see [Use your own overlay](/gh-maintainer/guides/installation/#use-your-own-overlay-recommended). One installation maintains one owner.
+Yes. Set `owner` to the organization name and create the fine-grained token with the organization as its resource owner. The organization may need to approve fine-grained tokens first. Also set the status server's `OWNER` environment variable to the same name in your overlay, see [Set the owner in both places](/gh-maintainer/reference/configuration/#set-the-owner-in-both-places). One installation maintains one owner.
 
 ## How do I exclude a repository?
 
@@ -33,7 +33,7 @@ To keep a repository in the scans but stop the fixer there, use a `fixer.repos` 
 
 ## Can it run without Kubernetes?
 
-Not out of the box. The project ships Kubernetes manifests only, and relies on them for the schedule, secret files, NetworkPolicies, TLS and basic auth. The agent and status server are plain Node.js programs in container images, so other setups are possible in principle, but they are not documented or tested. A single-node [microk8s](https://microk8s.io/) is the reference setup.
+Not out of the box. The project ships Kubernetes manifests only, and relies on them for the schedule, secret files, NetworkPolicies, TLS and basic auth. The agent and status server are plain Node.js programs in container images, so other setups are possible in principle, but they are not documented or tested. The manifests use the cluster's default IngressClass and StorageClass, so most conformant clusters work; a single-node [microk8s](https://microk8s.io/) with Traefik is the setup the maintainer runs (`deploy/overlays/pjo-vpn`).
 
 ## Why not use GitHub Actions instead?
 
@@ -83,7 +83,7 @@ Delete the namespace, which removes the CronJob, the status server, the secrets 
 kubectl delete namespace gh-maintainer
 ```
 
-Then remove the cluster-wide and cert-manager objects of the private CA:
+If your overlay used the `deploy/components/private-ca` component, also remove its cluster-wide and cert-manager objects:
 
 ```sh
 kubectl delete clusterissuer gh-maintainer-ca gh-maintainer-selfsigned
@@ -91,4 +91,4 @@ kubectl -n cert-manager delete certificate gh-maintainer-ca
 kubectl -n cert-manager delete secret gh-maintainer-ca
 ```
 
-Finally, revoke the fine-grained GitHub token in your GitHub settings, remove the private CA from your clients (`sudo update-ca-certificates --fresh` after deleting the file) and uninstall the desktop app. Depending on the storage class's reclaim policy, the database volume may outlive the claim; check with `kubectl get pv`.
+Finally, revoke the fine-grained GitHub token in your GitHub settings, remove the private CA from your clients if you trusted it (`sudo update-ca-certificates --fresh` after deleting the file) and uninstall the desktop app. Depending on the storage class's reclaim policy, the database volume may outlive the claim; check with `kubectl get pv`.

@@ -1,6 +1,6 @@
 ---
 title: Quick start
-description: "Deploy gh-maintainer on Kubernetes in about 15 minutes. Create a GitHub token and secrets, apply the kustomize overlay, trigger a dry run and open the widget."
+description: "Deploy gh-maintainer on Kubernetes in about 15 minutes. Create a GitHub token and secrets, copy the example overlay, trigger a dry run and open the widget."
 ---
 
 This page takes you from zero to a running gh-maintainer instance in **dry-run mode**: it reads your repositories and reports what it would do, but changes nothing on GitHub. Each step links to the [installation guide](/gh-maintainer/guides/installation/) for the details.
@@ -9,7 +9,7 @@ This page takes you from zero to a running gh-maintainer instance in **dry-run m
 
 You need:
 
-- A Kubernetes cluster with an ingress controller (Traefik or ingress-nginx), cert-manager and a default storage class. The manifests are written for [microk8s](https://microk8s.io/) (`microk8s enable dns ingress cert-manager hostpath-storage`). Other clusters need a few extra patches, see [Installation](/gh-maintainer/guides/installation/#adapt-to-your-cluster).
+- A Kubernetes cluster with an ingress controller (Traefik or ingress-nginx) and cert-manager for the default private-CA certificate. The base uses the cluster's default IngressClass and StorageClass; if your cluster has none, set them in your overlay. On [microk8s](https://microk8s.io/), for example: `microk8s enable dns ingress cert-manager hostpath-storage`. See [Installation](/gh-maintainer/guides/installation/#prerequisites).
 - A linux/amd64 node. The images are built for amd64 only.
 - `kubectl`, `git`, `openssl`, `htpasswd` (Debian/Ubuntu: `apache2-utils`) and the `claude` CLI on your workstation.
 - A Claude subscription. The fixer runs Claude Code with your subscription's OAuth token.
@@ -56,7 +56,7 @@ kubectl apply -f deploy/secret.yaml
 rm -f deploy/secret.yaml
 ```
 
-Create the basic-auth secrets that protect the widget. Create both, so either ingress controller works:
+Create the basic-auth secret that protects the widget, for the ingress controller you run (creating both does no harm):
 
 ```sh
 htpasswd -cB deploy/auth.htpasswd <user>
@@ -68,72 +68,34 @@ kubectl -n gh-maintainer create secret generic gh-maintainer-traefik-auth \
 
 ## 3. Create your overlay
 
-The base manifests use the project owner's account name and a placeholder hostname. Create your own overlay so that you never edit the base:
+The base manifests contain only placeholders. Copy the template overlay so that you never edit the base:
 
 ```sh
-mkdir -p deploy/overlays/my-cluster
+cp -r deploy/overlays/example deploy/overlays/mine
 ```
 
-`deploy/overlays/my-cluster/kustomization.yaml` (replace `acme` and the hostname):
+Then edit two files and replace every `CHANGE_ME` and `gh-maintainer.example.com`:
 
-```yaml
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../ghcr
-patches:
-  - path: config.yaml
-  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
-    patch: |-
-      - op: replace
-        path: /spec/template/spec/containers/0/env/1
-        value: { name: OWNER, value: acme }
-  - target: { group: networking.k8s.io, version: v1, kind: Ingress, name: status-server }
-    patch: |-
-      - op: replace
-        path: /spec/rules/0/host
-        value: gh-maintainer.example.com
-      - op: replace
-        path: /spec/tls/0/hosts/0
-        value: gh-maintainer.example.com
-  - target: { group: cert-manager.io, version: v1, kind: Certificate, name: gh-maintainer-tls }
-    patch: |-
-      - op: replace
-        path: /spec/commonName
-        value: gh-maintainer.example.com
-      - op: replace
-        path: /spec/dnsNames/0
-        value: gh-maintainer.example.com
-```
+- `deploy/overlays/mine/config.yaml`: set `owner:` to your GitHub user or organization name. Leave `dryRun: true`.
+- `deploy/overlays/mine/kustomization.yaml`: set the **same** owner in the status-server patch (`value: CHANGE_ME`), and your hostname in the Ingress and Certificate patches.
 
-`deploy/overlays/my-cluster/config.yaml`:
+Under `components:`, keep `../../components/traefik` for Traefik or remove it for ingress-nginx. Keep `../../components/private-ca` unless you bring your own certificate. If your cluster has no default IngressClass or StorageClass, uncomment the matching patch. The [installation guide](/gh-maintainer/guides/installation/#use-your-own-overlay-recommended) explains each value.
 
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: gh-maintainer-config
-  namespace: gh-maintainer
-data:
-  config.yaml: |
-    owner: acme
-    dryRun: true
-    repos: { include: [], exclude: [] }
-    dependabot: { autoMergeTypes: [patch, minor], mergeMethod: squash }
-    branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
-    fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true }
-    security: { localScanIntervalHours: 24 }
-```
+:::caution
+If you skip the owner, nothing runs: the agent rejects `owner: CHANGE_ME`, and the status server exits with `OWNER must be your GitHub user or organization name`.
+:::
 
 ## 4. Deploy
 
+Review the render, then apply:
+
 ```sh
-kubectl kustomize deploy/overlays/my-cluster | less    # optional: review
-kubectl apply -k deploy/overlays/my-cluster
+kubectl kustomize deploy/overlays/mine | grep -E 'host:|owner:|OWNER' -A1   # no CHANGE_ME left
+kubectl apply -k deploy/overlays/mine
 kubectl -n gh-maintainer rollout status deployment/status-server
 ```
 
-The overlay builds on `deploy/overlays/ghcr`, which pulls the `main` images from `ghcr.io/pierrejochem/gh-maintainer-agent` and `ghcr.io/pierrejochem/gh-maintainer-status-server`. To pin a version, see [Deploy from GHCR](/gh-maintainer/guides/installation/#deploy-from-ghcr).
+The overlay builds on `deploy/overlays/ghcr`, which pulls the `main` images from `ghcr.io/pierrejochem/gh-maintainer-agent` and `ghcr.io/pierrejochem/gh-maintainer-status-server`. To pin a version, set `newTag:` in your overlay, see [Deploy from GHCR](/gh-maintainer/guides/installation/#deploy-from-ghcr).
 
 ## 5. Trigger the first run
 
@@ -148,7 +110,7 @@ A healthy run ends with `gh-maintainer: run <runId> finished {...}`.
 
 ## 6. Open the widget
 
-Point `gh-maintainer.example.com` at your ingress, then open `https://gh-maintainer.example.com/` and log in with the htpasswd user. The certificate comes from a private CA, so your browser warns until you [trust the CA](/gh-maintainer/guides/installation/#trust-the-private-ca).
+Point your hostname at your ingress, then open `https://<your-host>/` and log in with the htpasswd user. With the private CA component, the certificate comes from a private CA, so your browser warns until you [trust the CA](/gh-maintainer/guides/installation/#trust-the-private-ca).
 
 You see a **DRY-RUN** badge, your repositories, open security findings and the activity feed of the run.
 

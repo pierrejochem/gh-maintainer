@@ -13,7 +13,7 @@ The file is validated strictly:
 
 - An **unknown key** at any level is an error. Check the spelling.
 - A **wrong type** or an out-of-range value is an error.
-- A **missing key** takes its default.
+- A **missing key** takes its default. `owner` has no default: a missing or invalid `owner` is an error.
 
 An invalid config makes the job exit with `gh-maintainer: startup failed: <reason>` and exit code 1.
 
@@ -23,7 +23,7 @@ An invalid config makes the job exit with `gh-maintainer: startup failed: <reaso
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `owner` | string, not empty | `pierrejochem` | The GitHub user or organization whose repositories are maintained. Always set it to your own account. |
+| `owner` | GitHub login | none, **required** | The GitHub user or organization whose repositories are maintained. Must be a valid GitHub login: 1 to 39 letters, digits or single hyphens, not starting or ending with a hyphen. The placeholder `CHANGE_ME` in the base fails this check on purpose. |
 | `dryRun` | boolean | `true` | When `true`, every write to GitHub is replaced by an `action.would_*` event. See [Dry-run mode](/gh-maintainer/guides/manual/#dry-run-mode). |
 
 For a user, the agent lists the repositories that user owns, including private ones. For an organization, it lists all of the organization's repositories. Archived repositories and forks are always skipped.
@@ -142,20 +142,13 @@ security:
 
 ## Override the config per cluster
 
-Don't edit `deploy/base/configmap.yaml` for your installation: it keeps `dryRun: true` as the safe default, and an update of the base resets it. Instead, patch the ConfigMap in your own kustomize overlay, as the example overlay `deploy/overlays/pjo-vpn` does.
+Don't edit `deploy/base/configmap.yaml` for your installation: it holds only placeholders (`owner: CHANGE_ME`, `dryRun: true`), an update of the base resets it, and CI rejects install-specific values in the shared base. Instead, copy the template overlay `deploy/overlays/example` and set your values there:
 
-`deploy/overlays/my-cluster/kustomization.yaml`:
-
-```yaml
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../ghcr
-patches:
-  - path: config.yaml
+```sh
+cp -r deploy/overlays/example deploy/overlays/mine
 ```
 
-`deploy/overlays/my-cluster/config.yaml`:
+`deploy/overlays/mine/config.yaml` replaces the base ConfigMap:
 
 ```yaml
 apiVersion: v1
@@ -165,27 +158,47 @@ metadata:
   namespace: gh-maintainer
 data:
   config.yaml: |
-    owner: acme
-    dryRun: false
+    owner: acme            # your GitHub user or organization
+    dryRun: true
     repos: { include: [], exclude: [] }
-    dependabot: { autoMergeTypes: [patch, minor], mergeMethod: squash }
+    dependabot: { autoMergeTypes: [patch, minor] }
     branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
     fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true }
     security: { localScanIntervalHours: 24 }
 ```
 
-The patch replaces the whole `config.yaml` value, so include every setting you want to keep. Apply and verify:
+The patch replaces the whole `config.yaml` value, so include every setting you want to keep.
+
+### Set the owner in both places
+
+The status server has its own `OWNER` environment variable, which it uses to merge and comment on approvals. It must name the same account as `owner`. In `deploy/overlays/mine/kustomization.yaml`, the template patches it with a guarded JSON patch:
+
+```yaml
+patches:
+  - path: config.yaml
+  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/env/1/name
+        value: OWNER
+      - op: replace
+        path: /spec/template/spec/containers/0/env/1/value
+        value: acme        # same as owner in config.yaml
+```
+
+The `test` operation makes the render fail if the base ever moves `OWNER` away from the second environment variable. Render, check and apply:
 
 ```sh
-kubectl apply -k deploy/overlays/my-cluster
+kubectl kustomize deploy/overlays/mine | grep -E 'owner:|OWNER' -A1   # no CHANGE_ME left
+kubectl apply -k deploy/overlays/mine
 kubectl -n gh-maintainer get configmap gh-maintainer-config -o jsonpath='{.data.config\.yaml}'
 ```
 
-The status server has its own `OWNER` environment variable, which it uses to merge and comment on approvals. Keep it in step with `owner`; the [installation guide](/gh-maintainer/guides/installation/#use-your-own-overlay-recommended) shows the patch.
+The [installation guide](/gh-maintainer/guides/installation/#use-your-own-overlay-recommended) covers the other placeholders in the template (host, components, classes). For a real-world overlay, see `deploy/overlays/pjo-vpn`.
 
 ## Environment variables
 
-These are set by the manifests. You normally don't change them.
+These are set by the manifests. Apart from `OWNER`, you normally don't change them.
 
 **Agent (CronJob):**
 
@@ -201,7 +214,7 @@ These are set by the manifests. You normally don't change them.
 | Variable | Value in the manifests | Meaning |
 |---|---|---|
 | `PORT` | `8080` | Listen port |
-| `OWNER` | `pierrejochem` | GitHub owner for approve and reject. Patch it to your `owner`. |
+| `OWNER` | `CHANGE_ME` (placeholder) | GitHub owner for approve and reject. Required: set it to your `owner` in your overlay, see [Set the owner in both places](#set-the-owner-in-both-places). Without a valid GitHub login the server exits at start with `status-server: OWNER must be your GitHub user or organization name (got "CHANGE_ME")`. |
 | `DB_PATH` | `/data/state.db` | SQLite database path |
 | `STATIC_DIR` | `/app/public` | Web widget files |
 | `EVENT_TOKEN`, `GITHUB_TOKEN` | from the Secret `gh-maintainer` | Required at start |

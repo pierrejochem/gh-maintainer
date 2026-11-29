@@ -1,4 +1,4 @@
-# Basic auth for the UI on Traefik (the microk8s `ingress` addon ships Traefik;
+# Basic auth for the UI on Traefik (component deploy/components/traefik; the microk8s `ingress` addon ships Traefik;
 # it ignores the nginx.ingress.kubernetes.io/* annotations). The Middleware reads
 # htpasswd lines from Secret gh-maintainer-traefik-auth, which must hold exactly
 # one key (`users`); Traefik rejects a secret with more keys.

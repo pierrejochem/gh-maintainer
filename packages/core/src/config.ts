@@ -1,9 +1,18 @@
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-// Shape and defaults follow spec §5.
+/** GitHub user/org login: 1–39 alphanumerics or single hyphens, no leading/trailing hyphen. */
+const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+
+/** True for a syntactically valid GitHub user or organization name. */
+export function isGitHubLogin(value: unknown): value is string {
+  return typeof value === 'string' && GITHUB_LOGIN.test(value);
+}
+
+// Shape and defaults follow spec §5. `owner` has no default: every install names
+// its own account, and a placeholder such as CHANGE_ME fails validation.
 export const ConfigSchema = z.object({
-  owner: z.string().min(1).default('pierrejochem'),
+  owner: z.string().regex(GITHUB_LOGIN, 'owner must be your GitHub user or organization name'),
   dryRun: z.boolean().default(true),
   repos: z
     .object({

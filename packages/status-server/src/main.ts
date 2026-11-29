@@ -1,3 +1,4 @@
+import { isGitHubLogin } from '@ghm/core';
 import { createGitHub } from '@ghm/github';
 import { reconcileApprovals } from './approve.js';
 import { openDb, pruneEvents } from './db.js';
@@ -15,7 +16,11 @@ if (!eventToken || !githubToken) {
 
 const dbPath = process.env.DB_PATH || '/data/state.db';
 const staticDir = process.env.STATIC_DIR || '/app/public';
-const owner = process.env.OWNER || 'pierrejochem';
+const owner = process.env.OWNER;
+if (!isGitHubLogin(owner)) {
+  console.error(`status-server: OWNER must be your GitHub user or organization name (got ${JSON.stringify(owner ?? '')})`);
+  process.exit(1);
+}
 const port = Number(process.env.PORT || 8080);
 if (!Number.isInteger(port) || port <= 0 || port > 65535) {
   console.error(`status-server: invalid PORT ${process.env.PORT}`);

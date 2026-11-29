@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Creates and seeds the PRIVATE sandbox repo ${OWNER:-pierrejochem}/gh-maintainer-sandbox
+# Creates and seeds the PRIVATE sandbox repo $OWNER/gh-maintainer-sandbox
 # for the gh-maintainer end-to-end dry run (docs/RUNBOOK.md, "Sandbox e2e").
 #
 # Idempotent: if the repo exists it is not recreated, and only missing pieces
@@ -32,7 +32,7 @@
 #
 # Usage: scripts/seed-sandbox.sh [--yes]
 #   --yes   skip the confirmation prompt
-#   OWNER   env, defaults to pierrejochem
+#   OWNER   env, defaults to the account `gh` is logged in as
 set -euo pipefail
 
 # shellcheck source=scripts/lib/seed-checks.sh
@@ -49,7 +49,7 @@ for arg in "$@"; do
   esac
 done
 
-OWNER="${OWNER:-pierrejochem}"
+OWNER="${OWNER:-$(gh api user --jq .login)}"
 valid_owner "$OWNER" || { echo "invalid OWNER (want letters, digits and '-' only): $OWNER" >&2; exit 2; }
 REPO="$OWNER/gh-maintainer-sandbox"
 BASE=main

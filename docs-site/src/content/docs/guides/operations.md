@@ -95,8 +95,8 @@ images:
 Then render, check and apply:
 
 ```sh
-kubectl kustomize deploy/overlays/my-cluster | grep image:
-kubectl apply -k deploy/overlays/my-cluster
+kubectl kustomize deploy/overlays/mine | grep image:
+kubectl apply -k deploy/overlays/mine
 kubectl -n gh-maintainer rollout status deployment/status-server
 ```
 
@@ -108,6 +108,8 @@ The next agent job uses the new agent image automatically.
 gh release download v1.2.3 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.2.3.yaml'
 kubectl apply -f gh-maintainer-1.2.3.yaml
 ```
+
+The release manifest contains the base placeholders (`owner: CHANGE_ME`, `OWNER=CHANGE_ME`, host `gh-maintainer.example.com`, `dryRun: true`) and no Traefik or private CA component. Applying it unedited resets your settings, and the status server and the agent refuse to start until the owner is set again. Edit the file before applying it, or upgrade with a pinned overlay instead.
 
 ### What to expect during a rollout
 
@@ -157,7 +159,7 @@ If you lose the database, gh-maintainer still works: the next run rebuilds repos
 
 The next agent job reads the new secret files by itself.
 
-To change the widget password, recreate the htpasswd file and replace both basic-auth secrets:
+To change the widget password, recreate the htpasswd file and replace the basic-auth secret of your ingress controller (`gh-maintainer-auth` for ingress-nginx, `gh-maintainer-traefik-auth` for the Traefik component):
 
 ```sh
 htpasswd -cB deploy/auth.htpasswd <user>
@@ -197,7 +199,7 @@ The widget and the approval queue keep working while the CronJob is suspended. A
 Edit `config.yaml` in your overlay and apply it. The next job reads the new config; no restart is needed:
 
 ```sh
-kubectl apply -k deploy/overlays/my-cluster
+kubectl apply -k deploy/overlays/mine
 kubectl -n gh-maintainer get configmap gh-maintainer-config -o jsonpath='{.data.config\.yaml}'
 ```
 

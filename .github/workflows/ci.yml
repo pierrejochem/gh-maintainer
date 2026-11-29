@@ -215,9 +215,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/render"
           kubectl kustomize deploy > "$RUNNER_TEMP/render/local.yaml"
           kubectl kustomize deploy/overlays/ghcr > "$RUNNER_TEMP/render/ghcr.yaml"
+          kubectl kustomize deploy/overlays/example > "$RUNNER_TEMP/render/example.yaml"
+          kubectl kustomize deploy/overlays/pjo-vpn > "$RUNNER_TEMP/render/pjo-vpn.yaml"
+          # The shared base must stay install-neutral: no personal owner or host.
+          if grep -nE 'pierrejochem|gh-maintainer\.lan|microk8s-hostpath' "$RUNNER_TEMP/render/ghcr.yaml" \
+              | grep -vE '(ghcr\.io|github\.com)/pierrejochem/'; then
+            echo "::error::install-specific value in the shared base (move it to an overlay)"; exit 1
+          fi
           # cert-manager CRDs (ClusterIssuer, Certificate) have no built-in schema.
           kubeconform -strict -ignore-missing-schemas -summary \
-            "$RUNNER_TEMP/render/local.yaml" "$RUNNER_TEMP/render/ghcr.yaml"
+            "$RUNNER_TEMP/render/local.yaml" "$RUNNER_TEMP/render/ghcr.yaml" \
+            "$RUNNER_TEMP/render/example.yaml" "$RUNNER_TEMP/render/pjo-vpn.yaml"
 
   shell:
     name: Shell scripts (shellcheck)

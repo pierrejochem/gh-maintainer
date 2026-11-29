@@ -171,7 +171,7 @@ interface Setup {
 function setup(fixtures: RepoFixture[], s: Setup = {}) {
   const { gh, reads, writes } = fakeGitHub(fixtures, s.rate);
   const { emit, events } = fakeEmitter();
-  const cfg = typeof s.cfg === 'string' ? loadConfig(s.cfg) : { ...loadConfig('dryRun: false'), ...s.cfg };
+  const cfg = typeof s.cfg === 'string' ? loadConfig(`owner: pierrejochem\n${s.cfg}`) : { ...loadConfig('owner: pierrejochem\ndryRun: false'), ...s.cfg };
   const meta: ServerMeta = {
     lastFixAttempt: vi.fn(async () => null),
     lastLocalScan: vi.fn(async () => ago(1 * HOUR)),

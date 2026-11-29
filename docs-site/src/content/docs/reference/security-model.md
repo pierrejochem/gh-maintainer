@@ -49,6 +49,7 @@ The fixer's commits use the identity `gh-maintainer[bot]` with the email `gh-mai
 
 ## Merge safety
 
+- **No default owner.** `owner` and the status server's `OWNER` have no usable default. The shared manifests carry the placeholder `CHANGE_ME`, which fails validation, so an unedited install stops at start instead of acting on someone else's account.
 - **Only Dependabot's own PRs** are considered: the author must be `dependabot[bot]`.
 - **Foreign-commit detection.** Every commit must be authored by `dependabot[bot]` and committed by `dependabot[bot]` or GitHub itself. Any other commit sends the PR to the approval queue.
 - **Conservative classification.** Only plain numeric versions in the PR title are parsed. Grouped updates and anything unparseable count as major.
@@ -57,7 +58,7 @@ The fixer's commits use the identity `gh-maintainer[bot]` with the email `gh-mai
 
 ## Web and API protection
 
-- **Basic auth at the ingress.** The UI routes are behind HTTP basic auth (bcrypt htpasswd), through the Traefik Middleware or the ingress-nginx annotations, and served over TLS only.
+- **Basic auth at the ingress.** The UI routes are behind HTTP basic auth (bcrypt htpasswd), through the ingress-nginx annotations in the base or the Traefik Middleware of the `deploy/components/traefik` component, and served over TLS only.
 - **Allow-listed paths.** The Ingress routes only `/`, `/state`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` are not routed, and a new route stays unreachable until it is added to the list.
 - **Bearer token for ingest.** `/events` and the agent's meta routes require `Authorization: Bearer <EVENT_TOKEN>`, compared in constant time, before the request body is parsed.
 - **CSRF protection.** `/approve` and `/reject` require `Content-Type: application/json`. A cross-site form cannot send that without a CORS preflight, which the server never answers.

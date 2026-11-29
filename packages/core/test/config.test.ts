@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { loadConfig } from '../src/index.js';
+import { isGitHubLogin, loadConfig } from '../src/index.js';
 
 test('loadConfig applies spec defaults', () => {
   const c = loadConfig('owner: pierrejochem');
@@ -15,8 +15,27 @@ test('loadConfig rejects unknown merge type', () =>
   expect(() => loadConfig('owner: x\ndependabot: {autoMergeTypes: [huge]}')).toThrow());
 
 test('fixer.enabled and fixer.repos allow-list parse', () => {
-  const c = loadConfig('fixer: {enabled: false, repos: [a, b]}');
+  const c = loadConfig('owner: octocat\nfixer: {enabled: false, repos: [a, b]}');
   expect(c.fixer.enabled).toBe(false);
   expect(c.fixer.repos).toEqual(['a', 'b']);
   expect(() => loadConfig('fixer: {repos: a}')).toThrow();
+});
+
+test('owner is required: no built-in default account', () => {
+  expect(() => loadConfig('dryRun: true')).toThrow(/owner/);
+  expect(() => loadConfig('')).toThrow(/owner/);
+});
+
+test.each(['CHANGE_ME', '-leading-dash', 'has space', 'a'.repeat(40), ''])('owner %j is not a valid GitHub login', (owner) => {
+  expect(() => loadConfig(`owner: "${owner}"`)).toThrow(/owner/);
+});
+
+test.each(['octocat', 'my-org', 'A1', 'a'.repeat(39)])('owner %j is accepted', (owner) => {
+  expect(loadConfig(`owner: ${owner}`).owner).toBe(owner);
+});
+
+test('isGitHubLogin()', () => {
+  expect(isGitHubLogin('octocat')).toBe(true);
+  expect(isGitHubLogin('CHANGE_ME')).toBe(false);
+  expect(isGitHubLogin(undefined)).toBe(false);
 });

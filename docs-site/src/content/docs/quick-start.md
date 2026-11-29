@@ -95,7 +95,7 @@ kubectl apply -k deploy/overlays/mine
 kubectl -n gh-maintainer rollout status deployment/status-server
 ```
 
-The overlay builds on `deploy/overlays/ghcr` and pins the release images `ghcr.io/pierrejochem/gh-maintainer-agent:1.1.0` and `ghcr.io/pierrejochem/gh-maintainer-status-server:1.1.0`. To use a newer release later, change both `newTag:` values; see [Deploy from GHCR](/gh-maintainer/guides/installation/#deploy-from-ghcr) and the [releases](https://github.com/pierrejochem/gh-maintainer/releases).
+The overlay builds on `deploy/overlays/ghcr` and pins the release images `ghcr.io/pierrejochem/gh-maintainer-agent:1.1.1` and `ghcr.io/pierrejochem/gh-maintainer-status-server:1.1.1`. To use a newer release later, change both `newTag:` values; see [Deploy from GHCR](/gh-maintainer/guides/installation/#deploy-from-ghcr) and the [releases](https://github.com/pierrejochem/gh-maintainer/releases).
 
 ## 5. Trigger the first run
 

@@ -4,6 +4,15 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-11-29
+
+### Fixed
+
+- A GitHub API read (GET/HEAD) that fails with a 5xx ("Server Error") is
+  retried once after 2 seconds, so a single GitHub blip no longer fails a
+  repository for the whole run. Writes are not retried on 5xx, because the
+  first attempt may have taken effect.
+
 ## [1.1.0] - 2026-11-29
 
 ### Changed
@@ -72,5 +81,6 @@ First stable release.
   desktop guide, operations, troubleshooting, configuration, events and
   security reference: https://pierrejochem.github.io/gh-maintainer/
 
+[1.1.1]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.1.1
 [1.1.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.0.0

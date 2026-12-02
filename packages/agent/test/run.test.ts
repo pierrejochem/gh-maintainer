@@ -147,6 +147,7 @@ const pr = (number: number, over: Partial<PrSnapshot> = {}): PrSnapshot => ({
   mergeableState: 'clean',
   headSha: `head-${number}`,
   foreignCommits: false,
+  createdAt: '2026-01-01T00:00:00Z',
   ...over,
 });
 

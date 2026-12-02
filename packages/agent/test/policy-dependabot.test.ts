@@ -14,6 +14,7 @@ function pr(over: Partial<PrSnapshot> = {}): PrSnapshot {
     mergeableState: 'clean',
     headSha: 'sha1',
     foreignCommits: false,
+    createdAt: '2026-01-01T00:00:00Z',
     ...over,
   };
 }

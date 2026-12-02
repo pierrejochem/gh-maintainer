@@ -290,6 +290,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       conflict: p.mergeable_state === 'dirty',
       mergeableState: p.mergeable_state ?? null,
       foreignCommits: await hasForeignCommits(repo, pr),
+      createdAt: p.created_at,
       state: p.state === 'closed' ? 'closed' : 'open',
       merged: p.merged === true,
       headRef: p.head.ref,
@@ -350,6 +351,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
           mergeableState: d.mergeableState,
           headSha: d.headSha,
           foreignCommits: d.foreignCommits,
+          createdAt: d.createdAt,
         });
       }
       return out;

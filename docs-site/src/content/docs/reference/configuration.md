@@ -41,13 +41,27 @@ Use repository names (`my-repo`), not `owner/name`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `dependabot.autoMergeTypes` | list of `patch`, `minor` | `[patch, minor]` | Bump types that are merged automatically when green. A bump type not in the list goes to the approval queue with reason `major`. Major bumps are never auto-merged. Versions with identical build metadata on both sides (`1.2.1+spec-1.1.0` to `1.2.3+spec-1.1.0`) are classified without it; a change in build metadata counts as `major`. |
+| `dependabot.autoMergeTypes` | list of `patch`, `minor` | `[patch, minor]` | Bump types that are merged automatically when green. A bump type not in the list goes to the approval queue with reason `major`. Major bumps are never auto-merged. Below 1.0.0 a minor bump (`0.1.0` to `0.2.0`) and any `0.0.x` change count as `major`, and so does a downgrade. Versions with identical build metadata on both sides (`1.2.1+spec-1.1.0` to `1.2.3+spec-1.1.0`) are classified without it; a change in build metadata counts as `major`. |
 | `dependabot.commitBumps` | list of dependency names | `[]` | Dependencies whose git-commit bumps (``Bump kiosk-kit from `ef323d4` to `76052bf` ``) are merged automatically when green, like a patch. The name must match exactly. Any other commit bump goes to the approval queue with reason `major`. A commit bump can contain anything, so list only dependencies you control. |
-| `dependabot.mergeMethod` | `squash`, `merge` or `rebase` | `squash` | Accepted by the schema. In the current code, both the agent and the **Approve** button always squash-merge, whatever this is set to. |
+| `dependabot.mergeMethod` | `squash`, `merge` or `rebase` | `squash` | How the agent merges green Dependabot PRs. The **Approve** button still always squash-merges. |
+| `dependabot.minReleaseAgeHours` | number, 0 or more | `0` | An update that would be auto-merged waits until its PR is at least this many hours old, counted from when Dependabot opened it. Until then it is pending with reason `too-new` (the widget shows "waiting for release age"). Updates that need approval are not delayed. `0` turns the wait off. |
+| `dependabot.overrides` | list of overrides | `[]` | Per-repository or per-dependency rules; see below. |
 
 To merge only patch bumps automatically, set `autoMergeTypes: [patch]`; minor bumps then go to the approval queue. With `autoMergeTypes: []`, every Dependabot bump needs your approval.
 
 To auto-merge commit bumps of your own git dependency, set `commitBumps: [kiosk-kit]`.
+
+Each override has `repo` and/or `dependency` (at least one), and may set `autoMergeTypes` and `minReleaseAgeHours`. A pattern is an exact name, or a prefix when it ends in `*` (`tauri*`, `@types/*`). The dependency is read from the PR title (`Bump <dependency> from …`); grouped updates have none, so they match only overrides without `dependency`. The first override whose given fields all match wins, and fields it leaves out use the global values. `commitBumps` is always global.
+
+```yaml
+dependabot:
+  minReleaseAgeHours: 72
+  overrides:
+    - dependency: "tauri*"     # Tauri updates always need approval
+      autoMergeTypes: []
+    - repo: "pikiosk-*"        # wait a week in kiosk repos
+      minReleaseAgeHours: 168
+```
 
 ### `branches`
 

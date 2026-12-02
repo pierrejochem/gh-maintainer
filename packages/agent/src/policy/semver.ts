@@ -12,6 +12,14 @@ const BUILD_METADATA = /\+([0-9A-Za-z.-]+)$/;
 /** A git-commit bump: `Bump <dep> from `<sha>` to `<sha>``, optionally `in <dir>`. */
 const COMMIT_BUMP = /\bbump (\S+) from `?([0-9a-f]{7,40})`? to `?([0-9a-f]{7,40})`?(?: in \S+)?$/i;
 
+/** `Bump <dep> from …` (any prefix such as `chore(deps): `); grouped titles have no `from`. */
+const BUMP_DEPENDENCY = /\bbump (\S+) from /i;
+
+/** The dependency named by a `Bump <dep> from …` title, or null (e.g. grouped updates). */
+export function bumpDependency(title: string): string | null {
+  return BUMP_DEPENDENCY.exec(title.trim())?.[1] ?? null;
+}
+
 /** The dependency name of a git-commit bump title, or null when the title is not one. */
 export function commitBumpDependency(title: string): string | null {
   const m = COMMIT_BUMP.exec(title.trim());

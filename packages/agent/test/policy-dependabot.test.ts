@@ -35,6 +35,14 @@ test.each([
   ['Bump foo from 1.2.1 to 1.2.3+build.5', 'major'],
   ['Bump foo from 1.2.1-rc.1+b to 1.2.3+b', 'major'],
   ['Bump kiosk-kit from `ef323d4` to `76052bf` in /apps/hello', 'major'],
+  ['Bump foo from 0.1.0 to 0.2.0', 'major'],
+  ['Bump foo from 0.1.0 to 0.1.1', 'patch'],
+  ['Bump foo from 0.0.1 to 0.0.2', 'major'],
+  ['Bump foo from 0.0.1 to 0.1.0', 'major'],
+  ['Bump foo from 1.3.0 to 1.2.0', 'major'],
+  ['Bump foo from 1.2.4 to 1.2.3', 'major'],
+  ['Bump foo from 1.2.3 to 1.2.4', 'patch'],
+  ['Bump foo from 1.2.0 to 1.3.0', 'minor'],
 ])('classify %s', (t, e) => expect(classifyUpdate(t, '')).toBe(e));
 test('conflict wins over checks', () => expect(decidePr(pr({ conflict: true, checks: 'success' }), ['patch', 'minor'])).toEqual({ kind: 'rebase' }));
 test('green minor merges', () => expect(decidePr(pr({ title: 'Bump a from 1.0.0 to 1.1.0' }), ['patch', 'minor'])).toEqual({ kind: 'merge' }));

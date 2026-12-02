@@ -1,6 +1,6 @@
 import type { ApprovalReason, PrSnapshot } from '@ghm/core';
 import { RateLimitedError } from '@ghm/github';
-import { decidePr } from '../policy/dependabot.js';
+import { decidePr, resolvePolicy } from '../policy/dependabot.js';
 import type { ModuleContext } from './context.js';
 
 const HOUR_MS = 3_600_000;
@@ -77,7 +77,7 @@ async function fixPr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
 async function mergePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
   try {
     // Pinned to the head the checks were read for: a push since then makes GitHub answer 409.
-    await ctx.gh.mergePr(ctx.repo, pr.number, 'squash', pr.headSha);
+    await ctx.gh.mergePr(ctx.repo, pr.number, ctx.cfg.dependabot.mergeMethod, pr.headSha);
   } catch (e) {
     if (statusOf(e) === 409) return pending(ctx, pr, 'head moved');
     throw e;
@@ -90,7 +90,7 @@ async function mergePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
 }
 
 async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
-  const d = decidePr(pr, ctx.cfg.dependabot.autoMergeTypes, ctx.cfg.dependabot.commitBumps);
+  const d = decidePr(pr, resolvePolicy(ctx.cfg.dependabot, ctx.repo, pr.title), ctx.now());
   switch (d.kind) {
     case 'merge':
       return mergePr(ctx, pr);

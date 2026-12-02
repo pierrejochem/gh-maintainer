@@ -331,6 +331,28 @@ describe('runAll: errors and rate limits', () => {
 });
 
 describe('runAll: dependabot module', () => {
+  test('the configured mergeMethod is used', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1)] }], { cfg: 'dryRun: false\ndependabot: {mergeMethod: rebase}' });
+    await runAll(t.deps);
+    expect(t.writes).toEqual([{ op: 'mergePr', args: ['a', 1, 'rebase', 'head-1'] }]);
+  });
+
+  test('a PR younger than minReleaseAgeHours is pending too-new, not merged', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { createdAt: ago(HOUR) })] }], { cfg: 'dryRun: false\ndependabot: {minReleaseAgeHours: 72}' });
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 1, reason: 'too-new' });
+  });
+
+  test('a dependency override with no autoMergeTypes sends a green minor to approval', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { title: 'Bump vite from 5.1.0 to 5.4.2' })] }], {
+      cfg: 'dryRun: false\ndependabot: {overrides: [{dependency: vite, autoMergeTypes: []}]}',
+    });
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'approval.requested')[0]?.data).toMatchObject({ pr: 1, reason: 'major' });
+  });
+
   test('green patch PR is squash-merged (pinned to the head sha) and pr.merged emitted', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [pr(1)] }]);
     const res = await runAll(t.deps);

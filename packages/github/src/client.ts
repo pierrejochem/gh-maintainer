@@ -34,7 +34,7 @@ export interface GitHub {
   rateRemaining(): number;
   // writes
   /** With `sha`, GitHub merges only if the head is still that commit (409 otherwise). */
-  mergePr(repo: string, pr: number, method: 'squash', sha?: string): Promise<void>;
+  mergePr(repo: string, pr: number, method: 'squash' | 'merge' | 'rebase', sha?: string): Promise<void>;
   comment(repo: string, pr: number, body: string): Promise<void>;
   closeApprovalComment(repo: string, pr: number, reason: string): Promise<void>;
   deleteBranch(repo: string, name: string): Promise<void>;

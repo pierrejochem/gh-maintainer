@@ -40,3 +40,23 @@ test('isGitHubLogin()', () => {
   expect(isGitHubLogin('CHANGE_ME')).toBe(false);
   expect(isGitHubLogin(undefined)).toBe(false);
 });
+
+test('dependabot release age and overrides default to no-op', () => {
+  const c = loadConfig('owner: me');
+  expect(c.dependabot.minReleaseAgeHours).toBe(0);
+  expect(c.dependabot.overrides).toEqual([]);
+});
+
+test('dependabot overrides parse', () => {
+  const c = loadConfig('owner: me\ndependabot: {overrides: [{repo: "pikiosk-*", dependency: "tauri*", autoMergeTypes: [], minReleaseAgeHours: 168}]}');
+  expect(c.dependabot.overrides).toEqual([{ repo: 'pikiosk-*', dependency: 'tauri*', autoMergeTypes: [], minReleaseAgeHours: 168 }]);
+});
+
+test('an override needs repo or dependency', () =>
+  expect(() => loadConfig('owner: me\ndependabot: {overrides: [{autoMergeTypes: []}]}')).toThrow(/repo or dependency/));
+
+test('override keys are strict and release age is non-negative', () => {
+  expect(() => loadConfig('owner: me\ndependabot: {overrides: [{repo: a, typo: 1}]}')).toThrow();
+  expect(() => loadConfig('owner: me\ndependabot: {minReleaseAgeHours: -1}')).toThrow();
+  expect(() => loadConfig('owner: me\ndependabot: {overrides: [{repo: a, minReleaseAgeHours: -1}]}')).toThrow();
+});

@@ -15,6 +15,8 @@ export interface PrSnapshot {
   headSha: string;
   /** Some commit on the PR is not Dependabot's (e.g. pushed by the fixer or a human). Such a PR is never auto-merged. */
   foreignCommits: boolean;
+  /** ISO-8601 time the PR was opened; the proxy for release age. */
+  createdAt: string;
 }
 
 export type BranchPrState = 'open' | 'merged' | 'closed' | 'none';

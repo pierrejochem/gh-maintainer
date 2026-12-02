@@ -4,6 +4,27 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `dependabot.minReleaseAgeHours`: an update that would be auto-merged waits
+  until its PR is this many hours old (pending reason `too-new`). Default `0`,
+  no wait.
+- `dependabot.overrides`: per-repository and per-dependency `autoMergeTypes`
+  and `minReleaseAgeHours`. Each setting comes from the first matching
+  override that sets it; patterns ignore case. An override with
+  `autoMergeTypes: []` also holds allow-listed commit bumps for approval.
+- The widget's config view shows the release age, the overrides and the
+  configured merge method.
+
+### Fixed
+
+- Below 1.0.0, a minor bump (`0.1.0` to `0.2.0`) and any `0.0.x` change are now
+  classified as `major` and need approval; so does a downgrade.
+- The agent ignored `dependabot.mergeMethod` and always squash-merged. The
+  **Approve** button still squash-merges.
+
 ## [1.2.0] - 2026-11-29
 
 ### Added

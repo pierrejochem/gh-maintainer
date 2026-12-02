@@ -16,7 +16,7 @@ let published: StoredEvent[];
 const publish = (e: StoredEvent): void => void published.push(e);
 
 function pr(over: Partial<PrDetails> = {}): PrDetails {
-  return { number: 7, title: 'Bump x', body: '', checks: 'success', mergeable: true, conflict: false, mergeableState: 'clean', foreignCommits: false, state: 'open', merged: false, headRef: 'dependabot/x', headSha: 'sha-checked', ...over };
+  return { number: 7, title: 'Bump x', body: '', checks: 'success', mergeable: true, conflict: false, mergeableState: 'clean', foreignCommits: false, createdAt: '2026-01-01T00:00:00Z', state: 'open', merged: false, headRef: 'dependabot/x', headSha: 'sha-checked', ...over };
 }
 
 type Fake = GitHub & { getPr: ReturnType<typeof vi.fn>; mergePr: ReturnType<typeof vi.fn>; closeApprovalComment: ReturnType<typeof vi.fn>; comment: ReturnType<typeof vi.fn> };

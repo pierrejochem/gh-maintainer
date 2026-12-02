@@ -34,7 +34,7 @@ export interface GitHub {
   rateRemaining(): number;
   // writes
   /** With `sha`, GitHub merges only if the head is still that commit (409 otherwise). */
-  mergePr(repo: string, pr: number, method: 'squash', sha?: string): Promise<void>;
+  mergePr(repo: string, pr: number, method: 'squash' | 'merge' | 'rebase', sha?: string): Promise<void>;
   comment(repo: string, pr: number, body: string): Promise<void>;
   closeApprovalComment(repo: string, pr: number, reason: string): Promise<void>;
   deleteBranch(repo: string, name: string): Promise<void>;
@@ -290,6 +290,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       conflict: p.mergeable_state === 'dirty',
       mergeableState: p.mergeable_state ?? null,
       foreignCommits: await hasForeignCommits(repo, pr),
+      createdAt: p.created_at,
       state: p.state === 'closed' ? 'closed' : 'open',
       merged: p.merged === true,
       headRef: p.head.ref,
@@ -350,6 +351,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
           mergeableState: d.mergeableState,
           headSha: d.headSha,
           foreignCommits: d.foreignCommits,
+          createdAt: d.createdAt,
         });
       }
       return out;

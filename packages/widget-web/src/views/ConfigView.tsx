@@ -3,6 +3,20 @@ import type { ReactNode } from 'react';
 import { useInfo } from '../useInfo.js';
 import { InfoStatus } from './InfoStatus.js';
 
+const MERGE_METHODS: Record<string, string> = { squash: 'Squash', merge: 'Merge commit', rebase: 'Rebase' };
+
+type Override = Config['dependabot']['overrides'][number];
+
+/** `repo · dependency → patch, minor · 72h`; omitted fields are left out. */
+function describeOverride(o: Override): string {
+  const match = [o.repo, o.dependency].filter((x) => x !== undefined).join(' · ');
+  const rules = [
+    o.autoMergeTypes === undefined ? null : o.autoMergeTypes.length === 0 ? 'approve all' : o.autoMergeTypes.join(', '),
+    o.minReleaseAgeHours === undefined ? null : `${o.minReleaseAgeHours}h`,
+  ].filter((x) => x !== null);
+  return rules.length > 0 ? `${match} → ${rules.join(' · ')}` : match;
+}
+
 export const CONFIG_DOCS_URL = 'https://pierrejochem.github.io/gh-maintainer/reference/configuration/';
 
 const plural = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? '' : 's'}`;
@@ -75,8 +89,15 @@ function ConfigPanels({ config }: { config: Config }) {
           {/* Older agents do not send commitBumps. */}
           <Chips items={dependabot.commitBumps ?? []} mono empty="None: commit bumps need approval" />
         </Row>
-        <Row label="Merge method" hint="Dependabot PRs are always squash-merged.">
-          <span className="val">Squash</span>
+        <Row label="Minimum release age" hint="An update younger than this (counted from when Dependabot opened the PR) waits before it is merged.">
+          {/* Older agents do not send minReleaseAgeHours. */}
+          <span className="val">{dependabot.minReleaseAgeHours ? plural(dependabot.minReleaseAgeHours, 'hour') : 'No wait'}</span>
+        </Row>
+        <Row label="Overrides" hint="Per-repository or per-dependency rules. Each setting comes from the first matching entry that sets it; unset settings use the rules above.">
+          <Chips items={(dependabot.overrides ?? []).map(describeOverride)} mono empty="None: global rules apply everywhere" />
+        </Row>
+        <Row label="Merge method" hint="How auto-merged Dependabot PRs are merged.">
+          <span className="val">{MERGE_METHODS[dependabot.mergeMethod] ?? 'Squash'}</span>
         </Row>
       </Group>
 

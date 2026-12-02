@@ -9,6 +9,23 @@ export function isGitHubLogin(value: unknown): value is string {
   return typeof value === 'string' && GITHUB_LOGIN.test(value);
 }
 
+const AutoMergeTypes = z.array(z.enum(['patch', 'minor']));
+
+/** Per-repo / per-dependency policy. First matching entry wins; omitted fields fall back to the global values. */
+const DependabotOverrideSchema = z
+  .object({
+    /** Repository name pattern (exact, or prefix with a trailing `*`). */
+    repo: z.string().min(1).optional(),
+    /** Dependency name pattern, matched against `Bump <dep> from …`. */
+    dependency: z.string().min(1).optional(),
+    autoMergeTypes: AutoMergeTypes.optional(),
+    minReleaseAgeHours: z.number().nonnegative().optional(),
+  })
+  .strict()
+  .refine((o) => o.repo !== undefined || o.dependency !== undefined, 'override needs repo or dependency');
+
+export type DependabotOverride = z.infer<typeof DependabotOverrideSchema>;
+
 // Shape and defaults follow spec §5. `owner` has no default: every install names
 // its own account, and a placeholder such as CHANGE_ME fails validation.
 export const ConfigSchema = z.object({
@@ -23,10 +40,13 @@ export const ConfigSchema = z.object({
     .prefault({}),
   dependabot: z
     .object({
-      autoMergeTypes: z.array(z.enum(['patch', 'minor'])).default(['patch', 'minor']),
+      autoMergeTypes: AutoMergeTypes.default(['patch', 'minor']),
       mergeMethod: z.enum(['squash', 'merge', 'rebase']).default('squash'),
       /** Dependencies whose git-commit bumps (`from `abc1234` to `def5678``) auto-merge when green. Default: none. */
       commitBumps: z.array(z.string().min(1)).default([]),
+      /** A PR younger than this (by created_at) is not auto-merged yet. 0 = no wait. */
+      minReleaseAgeHours: z.number().nonnegative().default(0),
+      overrides: z.array(DependabotOverrideSchema).default([]),
     })
     .strict()
     .prefault({}),

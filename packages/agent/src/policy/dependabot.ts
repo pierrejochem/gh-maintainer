@@ -1,7 +1,51 @@
-import type { ApprovalReason, PrSnapshot } from '@ghm/core';
-import { classifyUpdate, commitBumpDependency, type UpdateType } from './semver.js';
+import { matchesPattern, type ApprovalReason, type Config, type PrSnapshot } from '@ghm/core';
+import { bumpDependency, classifyUpdate, commitBumpDependency, type UpdateType } from './semver.js';
 
-export type PendingReason = 'checks' | 'blocked';
+export type PendingReason = 'checks' | 'blocked' | 'too-new';
+
+/** The merge rules that apply to one PR, after overrides are resolved. */
+export interface MergePolicy {
+  autoMergeTypes: readonly UpdateType[];
+  commitBumps: readonly string[];
+  minReleaseAgeHours: number;
+}
+
+const HOUR_MS = 3_600_000;
+
+/** Pattern match ignoring case: GitHub repo names and most registry package names are case-insensitive. */
+const matchesNoCase = (value: string, pattern: string) => matchesPattern(value.toLowerCase(), pattern.toLowerCase());
+
+/**
+ * The policy for a PR in `repo` titled `title`. Every override whose given
+ * fields (repo, dependency) all match applies; each setting comes from the first
+ * matching override that sets it, else the global value. So a restricting entry
+ * is never shadowed by an earlier entry that sets a different field. A title
+ * with no dependency (grouped update) matches only overrides without
+ * `dependency`. An override with `autoMergeTypes: []` also turns off the
+ * commit-bump allow-list, so "approve everything" holds for commit bumps too.
+ */
+export function resolvePolicy(dependabot: Config['dependabot'], repo: string, title: string): MergePolicy {
+  const dep = bumpDependency(title);
+  const matching = dependabot.overrides.filter(
+    (x) =>
+      (x.repo === undefined || matchesNoCase(repo, x.repo)) &&
+      (x.dependency === undefined || (dep !== null && matchesNoCase(dep, x.dependency))),
+  );
+  const overrideTypes = matching.find((x) => x.autoMergeTypes !== undefined)?.autoMergeTypes;
+  const minReleaseAgeHours = matching.find((x) => x.minReleaseAgeHours !== undefined)?.minReleaseAgeHours ?? dependabot.minReleaseAgeHours;
+  return {
+    autoMergeTypes: overrideTypes ?? dependabot.autoMergeTypes,
+    commitBumps: overrideTypes?.length === 0 ? [] : dependabot.commitBumps,
+    minReleaseAgeHours,
+  };
+}
+
+/** Too young to auto-merge; an unparseable or future createdAt counts as too young. Age 0 skips the check. */
+function tooNew(createdAt: string, minReleaseAgeHours: number, now: Date): boolean {
+  if (minReleaseAgeHours === 0) return false;
+  const age = now.getTime() - Date.parse(createdAt);
+  return Number.isNaN(age) || age < minReleaseAgeHours * HOUR_MS;
+}
 
 export type PrDecision =
   | { kind: 'merge' }
@@ -15,7 +59,7 @@ const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hook
 
 /**
  * Decision order: foreign commits → conflict → checks pending / mergeable
- * unknown → failure → classify.
+ * unknown → failure → classify → release age → mergeable state.
  * - A PR with any non-Dependabot commit (e.g. an AI fix) always goes to the
  *   approval queue, whatever its checks or conflict state.
  * - Major or unparseable bumps go to the approval queue whatever the
@@ -26,8 +70,11 @@ const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hook
  * - Patch/minor bumps not in autoMergeTypes go to the approval queue.
  * - A git-commit bump (`from `abc1234` to `def5678``) of a dependency named in
  *   commitBumps is treated like an auto-mergeable bump; any other is 'major'.
+ * - An auto-mergeable PR younger than minReleaseAgeHours (by createdAt) is
+ *   pending 'too-new'; approvals are not delayed.
  */
-export function decidePr(pr: PrSnapshot, autoMergeTypes: readonly UpdateType[], commitBumps: readonly string[] = []): PrDecision {
+export function decidePr(pr: PrSnapshot, policy: MergePolicy, now: Date): PrDecision {
+  const { autoMergeTypes, commitBumps } = policy;
   if (pr.foreignCommits) return { kind: 'approve', reason: 'ai-fix' };
   if (pr.conflict) return { kind: 'rebase' };
   if (pr.checks === 'pending' || pr.mergeable === null) return { kind: 'pending', reason: 'checks' };
@@ -38,6 +85,7 @@ export function decidePr(pr: PrSnapshot, autoMergeTypes: readonly UpdateType[], 
     const type = classifyUpdate(pr.title, pr.body);
     if (type === 'major' || !autoMergeTypes.includes(type)) return { kind: 'approve', reason: 'major' };
   }
+  if (tooNew(pr.createdAt, policy.minReleaseAgeHours, now)) return { kind: 'pending', reason: 'too-new' };
   if (pr.mergeable === true && MERGEABLE_STATES.has(pr.mergeableState)) return { kind: 'merge' };
   return { kind: 'pending', reason: 'blocked' };
 }

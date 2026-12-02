@@ -32,6 +32,9 @@ const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): string => (typeof v === 'number' ? String(v) : '?');
 
 /** One-line human summary of an event (repo shown separately). */
+/** Friendlier wording for some pr.pending reasons; others are shown as sent. */
+const PENDING_LABELS: Record<string, string> = { 'too-new': 'waiting for release age' };
+
 export function describeEvent(e: StoredEvent): string {
   const d = (e.data ?? {}) as Record<string, unknown>;
   const type: string = e.type;
@@ -53,7 +56,7 @@ export function describeEvent(e: StoredEvent): string {
     case 'pr.merged':
       return `merged ${pr(d)} ${text(d.title)}`;
     case 'pr.pending':
-      return `pending ${pr(d)}${d.reason ? ` (${text(d.reason)})` : ''} ${text(d.title)}`;
+      return `pending ${pr(d)}${d.reason ? ` (${PENDING_LABELS[text(d.reason)] ?? text(d.reason)})` : ''} ${text(d.title)}`;
     case 'pr.rebase_requested':
       return `rebase requested ${pr(d)}`;
     case 'pr.fix_pushed':

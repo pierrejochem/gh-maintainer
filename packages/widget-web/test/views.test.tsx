@@ -109,6 +109,25 @@ describe('ConfigView', () => {
     expect(within(screen.getByRole('region', { name: 'Fixer' })).getByText('web-shop')).toBeTruthy();
   });
 
+  test('release age, overrides and merge method', async () => {
+    const dependabot = { ...info.config!.dependabot, mergeMethod: 'rebase' as const, minReleaseAgeHours: 72, overrides: [{ dependency: 'tauri*', autoMergeTypes: [] }] };
+    stubFetch(() => json(200, { ...info, config: { ...info.config!, dependabot } }));
+    render(<ConfigView />);
+    const dep = await screen.findByRole('region', { name: 'Dependabot' });
+    expect(within(dep).getByText('72 hours')).toBeTruthy();
+    expect(within(dep).getByText(/tauri\*/)).toBeTruthy();
+    expect(within(dep).getByText('Rebase')).toBeTruthy();
+  });
+
+  test('older agent config without release age or overrides renders', async () => {
+    const { minReleaseAgeHours: _a, overrides: _o, ...old } = info.config!.dependabot;
+    stubFetch(() => json(200, { ...info, config: { ...info.config!, dependabot: old } }));
+    render(<ConfigView />);
+    const dep = await screen.findByRole('region', { name: 'Dependabot' });
+    expect(within(dep).getByText('No wait')).toBeTruthy();
+    expect(within(dep).getByText('None: global rules apply everywhere')).toBeTruthy();
+  });
+
   test('config null shows configError', async () => {
     stubFetch(() => json(200, { ...info, config: null, configError: 'agent config not mounted' }));
     render(<ConfigView />);

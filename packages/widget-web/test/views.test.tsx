@@ -120,7 +120,9 @@ describe('ConfigView', () => {
   });
 
   test('older agent config without release age or overrides renders', async () => {
-    const { minReleaseAgeHours: _a, overrides: _o, ...old } = info.config!.dependabot;
+    const old: Partial<NonNullable<InfoResponse['config']>['dependabot']> = { ...info.config!.dependabot };
+    delete old.minReleaseAgeHours;
+    delete old.overrides;
     stubFetch(() => json(200, { ...info, config: { ...info.config!, dependabot: old } }));
     render(<ConfigView />);
     const dep = await screen.findByRole('region', { name: 'Dependabot' });

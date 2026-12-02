@@ -12,7 +12,9 @@ All notable changes to gh-maintainer. The format follows
   until its PR is this many hours old (pending reason `too-new`). Default `0`,
   no wait.
 - `dependabot.overrides`: per-repository and per-dependency `autoMergeTypes`
-  and `minReleaseAgeHours`. The first match wins.
+  and `minReleaseAgeHours`. Each setting comes from the first matching
+  override that sets it; patterns ignore case. An override with
+  `autoMergeTypes: []` also holds allow-listed commit bumps for approval.
 - The widget's config view shows the release age, the overrides and the
   configured merge method.
 

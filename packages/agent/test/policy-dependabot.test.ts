@@ -162,9 +162,11 @@ describe('resolvePolicy', () => {
   const tauri = 'Bump tauri from 2.1.0 to 2.1.1';
   test('no overrides → global values', () =>
     expect(resolvePolicy(global(), 'app', tauri)).toEqual({ autoMergeTypes: ['patch', 'minor'], commitBumps: ['kiosk-kit'], minReleaseAgeHours: 0 }));
-  test('first match wins', () =>
-    expect(resolvePolicy(global([{ dependency: 'tauri*', autoMergeTypes: [] }, { repo: 'app', minReleaseAgeHours: 5 }]), 'app', tauri))
-      .toEqual({ autoMergeTypes: [], commitBumps: ['kiosk-kit'], minReleaseAgeHours: 0 }));
+  test('per field, the first matching override that sets it wins', () =>
+    expect(resolvePolicy(global([{ dependency: 'tauri*', autoMergeTypes: [] }, { repo: 'app', autoMergeTypes: ['patch'], minReleaseAgeHours: 5 }]), 'app', tauri))
+      .toEqual({ autoMergeTypes: [], commitBumps: [], minReleaseAgeHours: 5 }));
+  test('global autoMergeTypes: [] keeps the commit-bump allow-list', () =>
+    expect(resolvePolicy({ ...global(), autoMergeTypes: [] }, 'app', tauri).commitBumps).toEqual(['kiosk-kit']));
   test('repo and dependency must both match', () =>
     expect(resolvePolicy(global([{ repo: 'x', dependency: 'tauri*', autoMergeTypes: [] }]), 'y', tauri).autoMergeTypes).toEqual(['patch', 'minor']));
   test('age-only override keeps global autoMergeTypes', () =>
@@ -176,5 +178,23 @@ describe('resolvePolicy', () => {
     const grouped = 'Bump the npm group with 5 updates';
     expect(resolvePolicy(global([{ dependency: '*', minReleaseAgeHours: 9 }]), 'app', grouped).minReleaseAgeHours).toBe(0);
     expect(resolvePolicy(global([{ repo: 'app', minReleaseAgeHours: 9 }]), 'app', grouped).minReleaseAgeHours).toBe(9);
+  });
+});
+
+describe('resolvePolicy review fixes', () => {
+  const g = (overrides: Config['dependabot']['overrides']): Config['dependabot'] => ({
+    autoMergeTypes: ['patch', 'minor'], mergeMethod: 'squash', commitBumps: ['kiosk-kit'], minReleaseAgeHours: 0, overrides,
+  });
+  const kk = 'Bump kiosk-kit from `ef323d4` to `76052bf`';
+  test('an override with autoMergeTypes: [] also blocks allow-listed commit bumps', () => {
+    const p = resolvePolicy(g([{ repo: 'pikiosk-*', autoMergeTypes: [] }]), 'pikiosk-app', kk);
+    expect(decidePr(pr({ title: kk }), p, NOW)).toEqual({ kind: 'approve', reason: 'major' });
+  });
+  test('each field comes from the first matching override that sets it', () =>
+    expect(resolvePolicy(g([{ repo: 'pikiosk-*', minReleaseAgeHours: 168 }, { dependency: 'tauri*', autoMergeTypes: [] }]), 'pikiosk-x', 'Bump tauri from 2.1.0 to 2.1.1'))
+      .toEqual({ autoMergeTypes: [], commitBumps: [], minReleaseAgeHours: 168 }));
+  test('dependency and repo patterns ignore case', () => {
+    expect(resolvePolicy(g([{ dependency: 'django', autoMergeTypes: [] }]), 'app', 'Bump Django from 4.2.0 to 4.2.1').autoMergeTypes).toEqual([]);
+    expect(resolvePolicy(g([{ repo: 'PiKiosk-*', autoMergeTypes: [] }]), 'pikiosk-app', 'Bump a from 1.0.0 to 1.0.1').autoMergeTypes).toEqual([]);
   });
 });

@@ -12,23 +12,31 @@ export interface MergePolicy {
 
 const HOUR_MS = 3_600_000;
 
+/** Pattern match ignoring case: GitHub repo names and most registry package names are case-insensitive. */
+const matchesNoCase = (value: string, pattern: string) => matchesPattern(value.toLowerCase(), pattern.toLowerCase());
+
 /**
- * The policy for a PR in `repo` titled `title`: the first override whose given
- * fields (repo, dependency) all match wins; fields it omits fall back to the
- * global values. A title with no dependency (grouped update) matches only
- * overrides without `dependency`. `commitBumps` is always global.
+ * The policy for a PR in `repo` titled `title`. Every override whose given
+ * fields (repo, dependency) all match applies; each setting comes from the first
+ * matching override that sets it, else the global value. So a restricting entry
+ * is never shadowed by an earlier entry that sets a different field. A title
+ * with no dependency (grouped update) matches only overrides without
+ * `dependency`. An override with `autoMergeTypes: []` also turns off the
+ * commit-bump allow-list, so "approve everything" holds for commit bumps too.
  */
 export function resolvePolicy(dependabot: Config['dependabot'], repo: string, title: string): MergePolicy {
   const dep = bumpDependency(title);
-  const o = dependabot.overrides.find(
+  const matching = dependabot.overrides.filter(
     (x) =>
-      (x.repo === undefined || matchesPattern(repo, x.repo)) &&
-      (x.dependency === undefined || (dep !== null && matchesPattern(dep, x.dependency))),
+      (x.repo === undefined || matchesNoCase(repo, x.repo)) &&
+      (x.dependency === undefined || (dep !== null && matchesNoCase(dep, x.dependency))),
   );
+  const overrideTypes = matching.find((x) => x.autoMergeTypes !== undefined)?.autoMergeTypes;
+  const minReleaseAgeHours = matching.find((x) => x.minReleaseAgeHours !== undefined)?.minReleaseAgeHours ?? dependabot.minReleaseAgeHours;
   return {
-    autoMergeTypes: o?.autoMergeTypes ?? dependabot.autoMergeTypes,
-    commitBumps: dependabot.commitBumps,
-    minReleaseAgeHours: o?.minReleaseAgeHours ?? dependabot.minReleaseAgeHours,
+    autoMergeTypes: overrideTypes ?? dependabot.autoMergeTypes,
+    commitBumps: overrideTypes?.length === 0 ? [] : dependabot.commitBumps,
+    minReleaseAgeHours,
   };
 }
 

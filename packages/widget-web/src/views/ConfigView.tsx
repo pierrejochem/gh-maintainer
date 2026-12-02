@@ -93,7 +93,7 @@ function ConfigPanels({ config }: { config: Config }) {
           {/* Older agents do not send minReleaseAgeHours. */}
           <span className="val">{dependabot.minReleaseAgeHours ? plural(dependabot.minReleaseAgeHours, 'hour') : 'No wait'}</span>
         </Row>
-        <Row label="Overrides" hint="Per-repository or per-dependency rules. The first matching entry wins; unset fields use the rules above.">
+        <Row label="Overrides" hint="Per-repository or per-dependency rules. Each setting comes from the first matching entry that sets it; unset settings use the rules above.">
           <Chips items={(dependabot.overrides ?? []).map(describeOverride)} mono empty="None: global rules apply everywhere" />
         </Row>
         <Row label="Merge method" hint="How auto-merged Dependabot PRs are merged.">

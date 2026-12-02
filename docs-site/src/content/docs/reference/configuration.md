@@ -51,13 +51,15 @@ To merge only patch bumps automatically, set `autoMergeTypes: [patch]`; minor bu
 
 To auto-merge commit bumps of your own git dependency, set `commitBumps: [kiosk-kit]`.
 
-Each override has `repo` and/or `dependency` (at least one), and may set `autoMergeTypes` and `minReleaseAgeHours`. A pattern is an exact name, or a prefix when it ends in `*` (`tauri*`, `@types/*`). The dependency is read from the PR title (`Bump <dependency> from …`); grouped updates have none, so they match only overrides without `dependency`. The first override whose given fields all match wins, and fields it leaves out use the global values. `commitBumps` is always global.
+Each override has `repo` and/or `dependency` (at least one), and may set `autoMergeTypes` and `minReleaseAgeHours`. A pattern is an exact name, or a prefix when it ends in `*` (`tauri*`, `@types/*`); case is ignored. The dependency is read from the PR title (`Bump <dependency> from …`); grouped updates have none, so they match only overrides without `dependency`. Every override whose given fields all match applies: each setting comes from the first matching override that sets it, and settings no matching override sets use the global values. An override with `autoMergeTypes: []` also sends allow-listed commit bumps to the approval queue.
 
 ```yaml
 dependabot:
   minReleaseAgeHours: 72
   overrides:
-    - dependency: "tauri*"     # Tauri updates always need approval
+    - dependency: "tauri*"     # Tauri crates always need approval
+      autoMergeTypes: []
+    - dependency: "@tauri-apps/*"  # and the Tauri npm packages
       autoMergeTypes: []
     - repo: "pikiosk-*"        # wait a week in kiosk repos
       minReleaseAgeHours: 168

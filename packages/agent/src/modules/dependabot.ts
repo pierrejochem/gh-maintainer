@@ -192,6 +192,8 @@ async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
  */
 export async function runDependabot(ctx: ModuleContext): Promise<void> {
   const prs = await ctx.gh.listDependabotPrs(ctx.repo);
+  // The server drops stuck-PR rows of PRs not in this list (closed or merged elsewhere).
+  ctx.emit('repo.dependabot_prs', { prs: prs.map((p) => p.number) });
   for (const pr of prs) {
     try {
       await handlePr(ctx, pr);

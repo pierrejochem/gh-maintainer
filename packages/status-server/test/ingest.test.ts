@@ -395,10 +395,21 @@ describe('conflicts', () => {
     expect(conflicts()).toEqual([]);
   });
 
-  test('repo.done prunes rows of that repo not reported in this run', () => {
+  test('repo.dependabot_prs prunes rows of PRs that are no longer open', () => {
     run([ev('pr.conflict', conflict(), 'r'), ev('pr.conflict', conflict({ pr: 5 }), 'r'), ev('pr.conflict', conflict(), 'other')]);
-    run([ev('pr.conflict', conflict({ pr: 5 }), 'r', { runId: RUN2 }), ev('repo.done', { status: 'pending' }, 'r', { runId: RUN2 })]);
+    run([ev('repo.dependabot_prs', { prs: [5, 9] }, 'r', { runId: RUN2 })]);
     expect(conflicts().map((c) => c.id).sort()).toEqual(['other#4', 'r#5']);
+  });
+
+  test('a stuck PR not re-reported in a run keeps its row (mergeable null, rate limit, error)', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.rebase_requested', { pr: 4, command: 'rebase' }, 'r')]);
+    run([ev('repo.dependabot_prs', { prs: [4] }, 'r', { runId: RUN2 }), ev('repo.done', { status: 'pending' }, 'r', { runId: RUN2 })]);
+    expect(conflicts()[0]).toMatchObject({ id: 'r#4', step: 1, stuckSince: T0 });
+  });
+
+  test('malformed repo.dependabot_prs prunes nothing', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('repo.dependabot_prs', { prs: 'x' }, 'r')]);
+    expect(conflicts()).toHaveLength(1);
   });
 
   test('conflicts are ordered by stuckSince', () => {

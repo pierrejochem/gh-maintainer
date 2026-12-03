@@ -759,6 +759,7 @@ describe('runAll: event order', () => {
     }
     expect(ev.filter((e) => e.repo === 'a').map((e) => e.type)).toEqual([
       'repo.started',
+      'repo.dependabot_prs',
       'pr.merged',
       'branch.deleted',
       'repo.findings',
@@ -940,6 +941,14 @@ describe('runAll: conflict ladder', () => {
   });
   const withState = (st: ConflictState | null | 'unavailable') => ({ meta: { conflictState: vi.fn(async () => st) } });
   const URL4 = 'https://github.com/pierrejochem/a/pull/4';
+
+  test('the open Dependabot PR numbers are reported before any PR is handled', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4), pr(7)] }]);
+    await runAll(t.deps);
+    expect(ofType(t.events, 'repo.dependabot_prs')[0]?.data).toEqual({ prs: [4, 7] });
+    const types = t.events.map((e) => e.type);
+    expect(types.indexOf('repo.dependabot_prs')).toBeLessThan(types.indexOf('pr.conflict'));
+  });
 
   test('newly dirty PR: pr.conflict with files first, then @dependabot rebase once', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }]);

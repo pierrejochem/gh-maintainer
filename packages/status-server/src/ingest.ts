@@ -98,8 +98,6 @@ function apply(db: Db, e: AgentEvent): Derived[] {
         `INSERT INTO repos (name, status, lastRunId, message) VALUES (?, ?, ?, NULL)
          ON CONFLICT (name) DO UPDATE SET status = excluded.status, lastRunId = excluded.lastRunId, message = NULL`,
       ).run(repo, e.data.status, e.runId);
-      // A stuck PR not reported in this run was closed or merged elsewhere.
-      db.prepare('DELETE FROM conflicts WHERE repo = ? AND runId <> ?').run(repo, e.runId);
       return [];
     }
 
@@ -144,6 +142,18 @@ function apply(db: Db, e: AgentEvent): Derived[] {
     case 'pr.conflict':
       applyConflict(db, e);
       return [];
+
+    case 'repo.dependabot_prs': {
+      // Stuck-PR rows of PRs that are no longer open were closed or merged elsewhere.
+      const repo = needRepo(e);
+      const prs = e.data.prs;
+      if (!Array.isArray(prs) || !prs.every((n) => typeof n === 'number' && Number.isInteger(n))) fail(e, 'invalid prs');
+      const open = new Set(prs as number[]);
+      const rows = db.prepare('SELECT pr FROM conflicts WHERE repo = ?').all(repo) as { pr: number }[];
+      const del = db.prepare('DELETE FROM conflicts WHERE repo = ? AND pr = ?');
+      for (const r of rows) if (!open.has(r.pr)) del.run(repo, r.pr);
+      return [];
+    }
 
     case 'pr.conflict_resolved':
       db.prepare('DELETE FROM conflicts WHERE id = ?').run(`${needRepo(e)}#${needPr(e)}`);

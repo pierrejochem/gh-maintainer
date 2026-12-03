@@ -8,6 +8,7 @@ export type EventType =
   | 'repo.done'
   | 'repo.error'
   | 'repo.findings'
+  | 'repo.dependabot_prs'
   | 'pr.merged'
   | 'pr.pending'
   | 'pr.rebase_requested'

@@ -38,6 +38,7 @@ export function categoryOf(type: string): Category | 'info' | null {
     case 'repo.findings':
     // Shown by the Conflicts panel instead.
     case 'pr.conflict':
+    case 'repo.dependabot_prs':
       return null;
     default:
       return type.startsWith('action.would_') ? 'changes' : 'info';

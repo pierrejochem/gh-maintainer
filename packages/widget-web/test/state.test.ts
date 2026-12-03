@@ -225,9 +225,11 @@ describe('conflicts', () => {
     expect(s.conflicts).toEqual({});
   });
 
-  test('repo.done prunes that repo\'s conflicts not reported in this run', () => {
+  test('repo.dependabot_prs prunes conflicts of PRs no longer open; repo.done prunes nothing', () => {
     let s = apply(emptyState(), stuck(), stuck({ pr: 5 }), stuck({}, 'other'));
-    s = apply(s, stuck({ pr: 5 }, 'r', { runId: 'run-2' }), ev('repo.done', { status: 'pending' }, 'r', { runId: 'run-2' }));
+    s = apply(s, ev('repo.done', { status: 'pending' }, 'r', { runId: 'run-2' }));
+    expect(Object.keys(s.conflicts)).toHaveLength(3);
+    s = apply(s, ev('repo.dependabot_prs', { prs: [5] }, 'r', { runId: 'run-2' }));
     expect(Object.keys(s.conflicts).sort()).toEqual(['other#4', 'r#5']);
   });
 

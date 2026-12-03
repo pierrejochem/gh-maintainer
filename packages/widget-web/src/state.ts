@@ -149,10 +149,7 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
     case 'repo.done': {
       if (!repo || !REPO_DONE_STATUSES.has(d.status as RepoRow['status'])) return base;
       const status = d.status as RepoRow['status'];
-      // A stuck PR of this repo not reported in this run was closed or merged elsewhere.
-      const stale = Object.values(s.conflicts).filter((c) => c.repo === repo && c.runId !== e.runId);
-      const conflicts = stale.length === 0 ? s.conflicts : Object.fromEntries(Object.entries(s.conflicts).filter(([, c]) => !stale.includes(c)));
-      return { ...base, repos: { ...s.repos, [repo]: { name: repo, status, lastRunId: e.runId } }, reposDone: markDone(s, repo), conflicts };
+      return { ...base, repos: { ...s.repos, [repo]: { name: repo, status, lastRunId: e.runId } }, reposDone: markDone(s, repo) };
     }
 
     case 'repo.error': {
@@ -187,6 +184,14 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
     case 'pr.conflict': {
       const c = repo ? toConflict(s, e, repo, d) : null;
       return c ? { ...base, conflicts: { ...s.conflicts, [c.id]: c } } : base;
+    }
+
+    case 'repo.dependabot_prs': {
+      // Stuck PRs that are no longer open were closed or merged elsewhere.
+      if (!repo || !Array.isArray(d.prs)) return base;
+      const open = new Set(d.prs);
+      const conflicts = Object.fromEntries(Object.entries(s.conflicts).filter(([, c]) => c.repo !== repo || open.has(c.pr)));
+      return { ...base, conflicts };
     }
 
     case 'pr.conflict_resolved':

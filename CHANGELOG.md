@@ -4,6 +4,13 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Widget Config view: the Dependabot card shows the stuck-PR ladder
+  (`dependabot.conflicts`), which 1.4.0 left out.
+
 ## [1.4.0] - 2026-12-03
 
 ### Added

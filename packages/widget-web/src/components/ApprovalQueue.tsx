@@ -9,7 +9,12 @@ export interface ApprovalQueueProps {
   baseUrl?: string;
 }
 
-const REASON_LABEL: Record<Approval['reason'], string> = { major: 'major', 'ai-fix': 'ai-fix' };
+const REASON_LABEL: Record<Approval['reason'], string> = { major: 'major', 'ai-fix': 'ai-fix', 'conflict-fix': 'conflict fix' };
+const REASON_TITLE: Record<Approval['reason'], string> = {
+  major: 'Major version bump',
+  'ai-fix': 'AI fix pushed by the agent',
+  'conflict-fix': 'Merge conflicts resolved by the agent',
+};
 
 function ApprovalItem({ a, baseUrl }: { a: Approval; baseUrl: string }) {
   const [busy, setBusy] = useState(false);
@@ -34,7 +39,7 @@ function ApprovalItem({ a, baseUrl }: { a: Approval; baseUrl: string }) {
   return (
     <li className="approval">
       <div className="approval-head">
-        <span className={`chip chip-${a.reason}`} title={a.reason === 'major' ? 'Major version bump' : 'AI fix pushed by the agent'}>
+        <span className={`chip chip-${a.reason}`} title={REASON_TITLE[a.reason]}>
           {REASON_LABEL[a.reason]}
         </span>
         <span className="approval-title" title={a.title}>

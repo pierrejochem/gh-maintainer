@@ -2,6 +2,9 @@ import type { Config, ConflictKind, ConflictState, PrSnapshot } from '@ghm/core'
 
 const HOUR_MS = 3_600_000;
 
+/** Least time between two ladder steps, so Dependabot gets a chance to act (two 2-hourly runs). */
+export const MIN_STEP_GAP_HOURS = 4;
+
 /** `dirty` (merge conflict) or `behind` (out of date with a required up-to-date base); null when not stuck. */
 export function stuckKind(pr: Pick<PrSnapshot, 'mergeableState'>): ConflictKind | null {
   return pr.mergeableState === 'dirty' || pr.mergeableState === 'behind' ? pr.mergeableState : null;
@@ -41,7 +44,9 @@ export function decideConflict(
   const since = Date.parse(stuck?.stuckSince ?? '');
   if (Number.isNaN(since)) return WAIT_DONE;
   const [next, hours] = step === 1 ? (['recreate', cfg.recreateAfterHours] as const) : (['fix', cfg.fixAfterHours] as const);
-  const due = since + hours * HOUR_MS;
+  // A step taken late (server outage, reset) still leaves MIN_STEP_GAP_HOURS before the next one.
+  const stepAt = Date.parse(stuck?.stepAt ?? '');
+  const due = Math.max(since + hours * HOUR_MS, Number.isNaN(stepAt) ? 0 : stepAt + MIN_STEP_GAP_HOURS * HOUR_MS);
   if (now.getTime() >= due) return { kind: next };
   return { kind: 'wait', nextStep: next, nextStepAt: new Date(due).toISOString() };
 }

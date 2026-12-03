@@ -1,6 +1,6 @@
 import type { ConflictState, PrSnapshot } from '@ghm/core';
 import { expect, test } from 'vitest';
-import { decideConflict, stuckKind, type ConflictDecision } from '../src/policy/conflicts.js';
+import { decideConflict, MIN_STEP_GAP_HOURS, stuckKind, type ConflictDecision } from '../src/policy/conflicts.js';
 
 const SINCE = '2026-12-01T00:00:00.000Z';
 const H = 3_600_000;
@@ -31,6 +31,10 @@ test.each<[string, boolean, ConflictState | null, Date, ConflictDecision]>([
   // Still stuck after a fix attempt: try again; the fixer cooldown spaces the attempts.
   ['step 3 retries the fix', false, st(3), at(100), { kind: 'fix' }],
   ['step 3 with foreign commits retries the fix', true, st(3), at(100), { kind: 'fix' }],
+  // A late step 1 (e.g. after a server outage) still gets MIN_STEP_GAP_HOURS before recreate.
+  ['late step 1 waits the minimum gap', false, { ...st(1), stepAt: at(29).toISOString() }, at(30), wait('recreate', at(33).toISOString())],
+  ['late step 1 after the gap', false, { ...st(1), stepAt: at(29).toISOString() }, at(33), { kind: 'recreate' }],
+  ['late step 2 waits the minimum gap', false, { ...st(2), stepAt: at(60).toISOString() }, at(61), wait('fix', at(64).toISOString())],
   ['unparseable stuckSince', false, st(1, 'garbage'), at(100), wait(null, null)],
 ])('%s', (_name, foreignCommits, stuck, now, expected) => {
   expect(decideConflict({ foreignCommits, stuck }, cfg, now)).toEqual(expected);
@@ -55,3 +59,5 @@ test.each<[string | null, string | null]>([
   ['unknown', null],
   [null, null],
 ])('stuckKind(%s) = %s', (state, expected) => expect(stuckKind(pr(state))).toBe(expected));
+
+test('minimum gap between steps is 4 hours (two 2-hourly runs)', () => expect(MIN_STEP_GAP_HOURS).toBe(4));

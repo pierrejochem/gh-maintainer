@@ -21,6 +21,7 @@ export interface RunDeps {
   fix: typeof runFix;
   scan: typeof runScanners;
   clone: (repo: string, ref: string) => Promise<string>;
+  conflictFiles: ModuleContext['conflictFiles'];
   now: () => Date;
   /** GitHub token: handed to the fixer and scrubbed from every error message. */
   token: string;
@@ -134,6 +135,7 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       fix: deps.fix,
       scan: deps.scan,
       clone: deps.clone,
+      conflictFiles: deps.conflictFiles,
       now: deps.now,
       runStart,
       token,

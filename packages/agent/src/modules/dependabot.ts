@@ -1,5 +1,7 @@
-import type { ApprovalReason, PrSnapshot } from '@ghm/core';
+import type { ApprovalReason, ConflictKind, ConflictState, PrConflictData, PrSnapshot } from '@ghm/core';
 import { RateLimitedError } from '@ghm/github';
+import { MAX_CONFLICT_FILES } from '../conflicts.js';
+import { decideConflict } from '../policy/conflicts.js';
 import { decidePr, resolvePolicy } from '../policy/dependabot.js';
 import type { ModuleContext } from './context.js';
 
@@ -39,12 +41,19 @@ function fixerAllowed(ctx: ModuleContext): boolean {
   return enabled && (repos === undefined || repos.includes(ctx.repo));
 }
 
-async function fixPr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
+/**
+ * Runs the fixer on a PR: 'checks' fixes failing CI, 'conflict' merges the base
+ * in and resolves the conflicts. Gated by fixer.enabled/repos, the run's time
+ * budget and the per-PR cooldown. A pushed fix always goes to a human.
+ */
+async function fixPr(ctx: ModuleContext, pr: PrSnapshot, mode: 'checks' | 'conflict' = 'checks'): Promise<void> {
   if (!fixerAllowed(ctx)) return pending(ctx, pr, 'fixer disabled');
   if (ctx.now().getTime() - ctx.runStart.getTime() > RUN_FIX_CUTOFF_MS) return pending(ctx, pr, 'time budget');
   if (inCooldown(ctx, await ctx.meta.lastFixAttempt(ctx.repo, pr.number))) return pending(ctx, pr, 'cooldown');
   const details = await ctx.gh.getPr(ctx.repo, pr.number);
-  const logs = await ctx.gh.failedJobLogs(ctx.repo, pr.number, FIX_LOG_LINES);
+  const conflict = mode === 'conflict';
+  const logs = conflict ? '' : await ctx.gh.failedJobLogs(ctx.repo, pr.number, FIX_LOG_LINES);
+  const kind = conflict ? { kind: 'conflict' } : {};
   const res = await ctx.fix({
     repo: ctx.repo,
     owner: ctx.cfg.owner,
@@ -57,21 +66,89 @@ async function fixPr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
     timeoutMs: ctx.cfg.fixer.timeoutMinutes * 60_000,
     maxTurns: ctx.cfg.fixer.maxTurns,
     dryRun: ctx.cfg.dryRun,
+    ...(conflict ? { mode: 'conflict' as const, baseRef: pr.baseRef } : {}),
     ...(ctx.claudeOAuthToken ? { claudeOAuthToken: ctx.claudeOAuthToken } : {}),
     ...(ctx.extraSecrets.length > 0 ? { extraSecrets: ctx.extraSecrets } : {}),
   });
   if (res.status === 'pushed') {
-    ctx.emit('pr.fix_pushed', { pr: pr.number, sha: res.sha });
+    ctx.emit('pr.fix_pushed', { pr: pr.number, sha: res.sha, ...kind });
     ctx.counts.fixes++;
     // An AI-fixed PR always goes to a human; it is never merged here.
-    requestApproval(ctx, { ...pr, title: details.title }, 'ai-fix');
+    requestApproval(ctx, { ...pr, title: details.title }, conflict ? 'conflict-fix' : 'ai-fix');
   } else if (ctx.cfg.dryRun && res.status === 'no-change') {
     // Dry run: the fixer never pushes; report what it would have done. Not a failure, not a fix.
-    ctx.emit('action.would_push_fix', { pr: pr.number, summary: ctx.scrub(res.summary) });
+    ctx.emit('action.would_push_fix', { pr: pr.number, summary: ctx.scrub(res.summary), ...kind });
   } else {
-    ctx.emit('pr.fix_failed', { pr: pr.number, status: res.status, summary: ctx.scrub(res.summary) });
+    ctx.emit('pr.fix_failed', { pr: pr.number, status: res.status, summary: ctx.scrub(res.summary), ...kind });
     ctx.counts.failing = true;
   }
+}
+
+/** Conflicting files for `pr.conflict`: none for `behind`, reused while head and base are unchanged, else a test merge. */
+async function conflictFilesFor(
+  ctx: ModuleContext,
+  pr: PrSnapshot,
+  state: ConflictKind,
+  stuck: ConflictState | null,
+): Promise<Pick<PrConflictData, 'files' | 'filesTruncated' | 'filesError'>> {
+  if (state === 'behind') return { files: [] };
+  if (stuck?.files && stuck.headSha === pr.headSha && stuck.baseSha === pr.baseSha) {
+    return { files: stuck.files, ...(stuck.files.length >= MAX_CONFLICT_FILES ? { filesTruncated: true } : {}) };
+  }
+  try {
+    const { headRef } = await ctx.gh.getPr(ctx.repo, pr.number);
+    const { files, truncated } = await ctx.conflictFiles(ctx.repo, headRef, pr.baseRef);
+    return { files, ...(truncated ? { filesTruncated: true } : {}) };
+  } catch (e) {
+    if (e instanceof RateLimitedError) throw e;
+    return { files: null, filesError: ctx.scrub(e instanceof Error ? e.message : String(e)) };
+  }
+}
+
+/**
+ * Spec §4 conflict ladder for a `dirty`/`behind` PR: report it (`pr.conflict`),
+ * then take at most one step: `@dependabot rebase`, `@dependabot recreate` or
+ * the AI conflict fix. No server state → no step (conservative).
+ */
+async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: ConflictKind): Promise<void> {
+  const stuck = await ctx.meta.conflictState(ctx.repo, pr.number);
+  if (stuck === 'unavailable') return pending(ctx, pr, 'conflict state unavailable');
+  ctx.counts.pending = true;
+  const files = await conflictFilesFor(ctx, pr, state, stuck);
+  const d = decideConflict({ foreignCommits: pr.foreignCommits, stuck }, ctx.cfg.dependabot.conflicts, ctx.now());
+  const data: PrConflictData = {
+    pr: pr.number,
+    title: pr.title,
+    url: prUrl(ctx, pr.number),
+    state,
+    ...files,
+    step: stuck?.step ?? 0,
+    stuckSince: stuck?.stuckSince ?? ctx.now().toISOString(),
+    nextStep: d.kind === 'wait' ? d.nextStep : null,
+    nextStepAt: d.kind === 'wait' ? d.nextStepAt : null,
+    headSha: pr.headSha,
+    baseSha: pr.baseSha,
+  };
+  // Before any step event: the server needs the row to record the step on.
+  ctx.emit('pr.conflict', data);
+  switch (d.kind) {
+    case 'rebase':
+    case 'recreate':
+      await ctx.gh.comment(ctx.repo, pr.number, `@dependabot ${d.kind}`);
+      // In dry run the action.would_comment event is the record and the step does not advance.
+      if (!ctx.cfg.dryRun) ctx.emit('pr.rebase_requested', { pr: pr.number, command: d.kind });
+      return;
+    case 'fix':
+      return fixPr(ctx, pr, 'conflict');
+    case 'wait':
+      return;
+  }
+}
+
+/** A PR the server still lists as stuck is mergeable again: tell it (and the widget). */
+async function reportResolved(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
+  const stuck = await ctx.meta.conflictState(ctx.repo, pr.number);
+  if (stuck !== null && stuck !== 'unavailable') ctx.emit('pr.conflict_resolved', { pr: pr.number, title: pr.title });
 }
 
 async function mergePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
@@ -91,6 +168,8 @@ async function mergePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
 
 async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
   const d = decidePr(pr, resolvePolicy(ctx.cfg.dependabot, ctx.repo, pr.title), ctx.now());
+  // mergeable null: GitHub is still computing, so "no longer stuck" is not known yet.
+  if (d.kind !== 'conflict' && pr.mergeable !== null) await reportResolved(ctx, pr);
   switch (d.kind) {
     case 'merge':
       return mergePr(ctx, pr);
@@ -98,17 +177,15 @@ async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
       return requestApproval(ctx, pr, d.reason);
     case 'pending':
       return pending(ctx, pr, d.reason);
-    case 'conflict': // replaced by the ladder in handleConflict (Task 8)
-      await ctx.gh.comment(ctx.repo, pr.number, '@dependabot rebase');
-      if (!ctx.cfg.dryRun) ctx.emit('pr.rebase_requested', { pr: pr.number });
-      return;
+    case 'conflict':
+      return handleConflict(ctx, pr, d.state);
     case 'fix':
       return fixPr(ctx, pr);
   }
 }
 
 /**
- * Spec §4.1 Dependabot module: merge, approve, wait, rebase or fix each open
+ * Spec §4.1 Dependabot module: merge, approve, wait, fix or run the conflict ladder for each open
  * Dependabot PR. A failure on one PR (other than a rate limit) emits
  * `pr.pending {reason:'error'}` and moves on, so one stuck PR never blocks the
  * rest of the repo.

@@ -8,7 +8,7 @@ import type { ApprovalResult } from './approve.js';
 import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
 import { readInfo, type ServerInfo } from './info.js';
 import type { Db } from './db.js';
-import { getConflict, getState, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
+import { getState, repoConflicts, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
 import type { SseHub } from './sse.js';
 import { openEventStream } from './sse.js';
@@ -153,12 +153,10 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     return { lastAttemptAt: lastFixAttempt(db, req.params.repo, Number(req.params.pr)) };
   });
 
-  // Agent route: ladder state of a stuck PR (404 when it is not stuck).
-  app.get<{ Params: { repo: string; pr: string } }>('/conflicts/:repo/:pr', { onRequest: requireBearer }, async (req, reply) => {
-    if (!/^\d+$/.test(req.params.pr)) return reply.code(400).send({ error: 'invalid pr' });
-    const state = getConflict(db, req.params.repo, Number(req.params.pr));
-    return state === null ? reply.code(404).send({}) : state;
-  });
+  // Agent route: ladder state of every stuck PR of a repo, keyed by PR number (one request per repo).
+  app.get<{ Params: { repo: string } }>('/conflicts/:repo', { onRequest: requireBearer }, async (req) => ({
+    conflicts: repoConflicts(db, req.params.repo),
+  }));
 
   app.get<{ Params: { repo: string } }>('/scan-meta/:repo', { onRequest: requireBearer }, async (req) => ({
     lastLocalScanAt: lastLocalScan(db, req.params.repo),

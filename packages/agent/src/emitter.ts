@@ -166,8 +166,8 @@ export interface ServerMeta {
   lastFixAttempt(repo: string, pr: number): Promise<string | null>;
   /** ISO timestamp of the last local scan for this repo, or null if none. */
   lastLocalScan(repo: string): Promise<string | null>;
-  /** Ladder state of a stuck PR; null = not stuck; 'unavailable' = the server could not tell (take no ladder action). */
-  conflictState(repo: string, pr: number): Promise<ConflictState | null | 'unavailable'>;
+  /** Ladder state of every stuck PR of a repo by PR number; 'unavailable' = the server could not tell (take no ladder action). */
+  conflictStates(repo: string): Promise<Map<number, ConflictState> | 'unavailable'>;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -180,7 +180,9 @@ function toConflictState(v: unknown): ConflictState | null {
   if (step !== 0 && step !== 1 && step !== 2 && step !== 3) return null;
   if (stepAt !== null && typeof stepAt !== 'string') return null;
   if (files !== null && !(Array.isArray(files) && files.every((f) => typeof f === 'string'))) return null;
-  return { stuckSince, step, stepAt, headSha, baseSha, files: files as string[] | null };
+  const { filesTruncated } = v;
+  if (filesTruncated !== undefined && typeof filesTruncated !== 'boolean') return null;
+  return { stuckSince, step, stepAt, headSha, baseSha, files: files as string[] | null, ...(filesTruncated ? { filesTruncated: true } : {}) };
 }
 
 /**
@@ -220,18 +222,23 @@ export function createServerMeta(
         return new Date().toISOString();
       }
     },
-    async conflictState(repo, pr) {
+    async conflictStates(repo) {
       try {
         const { res, body } = await fetchWithTimeout(
           fetchFn,
-          `${base}/conflicts/${encodeURIComponent(repo)}/${pr}`,
+          `${base}/conflicts/${encodeURIComponent(repo)}`,
           { headers: { authorization: `Bearer ${token}` } },
           timeoutMs,
           (r) => (r.ok ? r.json() : Promise.resolve(undefined)),
         );
-        if (res.status === 404) return null;
-        if (!res.ok) return 'unavailable';
-        return toConflictState(body) ?? 'unavailable';
+        if (!res.ok || !isRecord(body) || !isRecord(body.conflicts)) return 'unavailable';
+        const out = new Map<number, ConflictState>();
+        for (const [k, v] of Object.entries(body.conflicts)) {
+          const state = toConflictState(v);
+          if (!/^\d+$/.test(k) || state === null) return 'unavailable';
+          out.set(Number(k), state);
+        }
+        return out;
       } catch {
         return 'unavailable';
       }

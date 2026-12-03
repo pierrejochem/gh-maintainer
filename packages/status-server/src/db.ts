@@ -239,12 +239,22 @@ export function openConflicts(db: Db): ConflictRow[] {
   return (db.prepare('SELECT * FROM conflicts ORDER BY stuckSince, id').all() as ConflictDbRow[]).map(toConflict);
 }
 
-/** Ladder state of one PR for the agent, or null when it is not stuck. */
-export function getConflict(db: Db, repo: string, pr: number): ConflictState | null {
-  const r = db.prepare('SELECT * FROM conflicts WHERE id = ?').get(`${repo}#${pr}`) as ConflictDbRow | undefined;
-  if (!r) return null;
-  const c = toConflict(r);
-  return { stuckSince: c.stuckSince, step: c.step, stepAt: c.stepAt, headSha: c.headSha, baseSha: c.baseSha, files: c.files };
+/** Ladder state of every stuck PR of a repo for the agent, keyed by PR number. */
+export function repoConflicts(db: Db, repo: string): Record<number, ConflictState> {
+  const out: Record<number, ConflictState> = {};
+  for (const r of db.prepare('SELECT * FROM conflicts WHERE repo = ?').all(repo) as ConflictDbRow[]) {
+    const c = toConflict(r);
+    out[c.pr] = {
+      stuckSince: c.stuckSince,
+      step: c.step,
+      stepAt: c.stepAt,
+      headSha: c.headSha,
+      baseSha: c.baseSha,
+      files: c.files,
+      ...(c.filesTruncated ? { filesTruncated: true } : {}),
+    };
+  }
+  return out;
 }
 
 /** Timestamp of the latest fix attempt (pushed or failed) for a PR, or null. */

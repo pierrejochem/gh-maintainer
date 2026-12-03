@@ -2,7 +2,7 @@ import type { AgentEvent, Finding, FindingSource, StoredEvent } from '@ghm/core'
 import { findingId } from '@ghm/core';
 import { beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
-import { getConflict, getState, ingest, lastFixAttempt, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
+import { getState, repoConflicts, ingest, lastFixAttempt, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
 
 const RUN1 = '2026-11-28T10:00:00.000Z';
 const RUN2 = '2026-11-28T12:00:00.000Z';
@@ -359,8 +359,10 @@ describe('conflicts', () => {
     expect(conflicts()).toEqual([
       { ...conflict(), id: 'r#4', repo: 'r', stepAt: null, runId: RUN1, updatedAt: '2026-11-28T10:00:01.000Z' },
     ]);
-    expect(getConflict(db, 'r', 4)).toEqual({ stuckSince: T0, step: 0, stepAt: null, headSha: 'h1', baseSha: 'b1', files: ['pnpm-lock.yaml'] });
-    expect(getConflict(db, 'r', 5)).toBeNull();
+    expect(repoConflicts(db, 'r')).toEqual({ 4: { stuckSince: T0, step: 0, stepAt: null, headSha: 'h1', baseSha: 'b1', files: ['pnpm-lock.yaml'] } });
+    expect(repoConflicts(db, 'other')).toEqual({});
+    run([ev('pr.conflict', conflict({ pr: 6, filesTruncated: true }), 'r')]);
+    expect(repoConflicts(db, 'r')[6]?.filesTruncated).toBe(true);
   });
 
   test('a repeated pr.conflict keeps stuckSince and step but updates the rest', () => {

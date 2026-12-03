@@ -83,6 +83,8 @@ export interface ConflictState {
   headSha: string;
   baseSha: string;
   files: string[] | null;
+  /** The file list was cut at 200 paths. */
+  filesTruncated?: boolean;
 }
 
 /** `data` payload of a `pr.conflict` event. */

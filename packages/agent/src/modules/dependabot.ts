@@ -1,6 +1,5 @@
 import type { ApprovalReason, ConflictKind, ConflictState, PrConflictData, PrSnapshot } from '@ghm/core';
 import { RateLimitedError } from '@ghm/github';
-import { MAX_CONFLICT_FILES } from '../conflicts.js';
 import { decideConflict } from '../policy/conflicts.js';
 import { decidePr, resolvePolicy } from '../policy/dependabot.js';
 import type { ModuleContext } from './context.js';
@@ -93,7 +92,7 @@ async function conflictFilesFor(
 ): Promise<Pick<PrConflictData, 'files' | 'filesTruncated' | 'filesError'>> {
   if (state === 'behind') return { files: [] };
   if (stuck?.files && stuck.headSha === pr.headSha && stuck.baseSha === pr.baseSha) {
-    return { files: stuck.files, ...(stuck.files.length >= MAX_CONFLICT_FILES ? { filesTruncated: true } : {}) };
+    return { files: stuck.files, ...(stuck.filesTruncated ? { filesTruncated: true } : {}) };
   }
   try {
     const { headRef } = await ctx.gh.getPr(ctx.repo, pr.number);
@@ -110,9 +109,9 @@ async function conflictFilesFor(
  * then take at most one step: `@dependabot rebase`, `@dependabot recreate` or
  * the AI conflict fix. No server state → no step (conservative).
  */
-async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: ConflictKind): Promise<void> {
-  const stuck = await ctx.meta.conflictState(ctx.repo, pr.number);
-  if (stuck === 'unavailable') return pending(ctx, pr, 'conflict state unavailable');
+async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: ConflictKind, states: ConflictStates): Promise<void> {
+  if (states === 'unavailable') return pending(ctx, pr, 'conflict state unavailable');
+  const stuck = states.get(pr.number) ?? null;
   ctx.counts.pending = true;
   const files = await conflictFilesFor(ctx, pr, state, stuck);
   const d = decideConflict({ foreignCommits: pr.foreignCommits, stuck }, ctx.cfg.dependabot.conflicts, ctx.now());
@@ -146,10 +145,12 @@ async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: Conflic
 }
 
 /** A PR the server still lists as stuck is mergeable again: tell it (and the widget). */
-async function reportResolved(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
-  const stuck = await ctx.meta.conflictState(ctx.repo, pr.number);
-  if (stuck !== null && stuck !== 'unavailable') ctx.emit('pr.conflict_resolved', { pr: pr.number, title: pr.title });
+function reportResolved(ctx: ModuleContext, pr: PrSnapshot, states: ConflictStates): void {
+  if (states !== 'unavailable' && states.has(pr.number)) ctx.emit('pr.conflict_resolved', { pr: pr.number, title: pr.title });
 }
+
+/** Ladder state of the repo's stuck PRs, read once per repo (see ServerMeta.conflictStates). */
+type ConflictStates = Map<number, ConflictState> | 'unavailable';
 
 async function mergePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
   try {
@@ -166,10 +167,10 @@ async function mergePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
   }
 }
 
-async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
+async function handlePr(ctx: ModuleContext, pr: PrSnapshot, states: ConflictStates): Promise<void> {
   const d = decidePr(pr, resolvePolicy(ctx.cfg.dependabot, ctx.repo, pr.title), ctx.now());
   // mergeable null: GitHub is still computing, so "no longer stuck" is not known yet.
-  if (d.kind !== 'conflict' && pr.mergeable !== null) await reportResolved(ctx, pr);
+  if (d.kind !== 'conflict' && pr.mergeable !== null) reportResolved(ctx, pr, states);
   switch (d.kind) {
     case 'merge':
       return mergePr(ctx, pr);
@@ -178,7 +179,7 @@ async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
     case 'pending':
       return pending(ctx, pr, d.reason);
     case 'conflict':
-      return handleConflict(ctx, pr, d.state);
+      return handleConflict(ctx, pr, d.state, states);
     case 'fix':
       return fixPr(ctx, pr);
   }
@@ -194,9 +195,11 @@ export async function runDependabot(ctx: ModuleContext): Promise<void> {
   const prs = await ctx.gh.listDependabotPrs(ctx.repo);
   // The server drops stuck-PR rows of PRs not in this list (closed or merged elsewhere).
   ctx.emit('repo.dependabot_prs', { prs: prs.map((p) => p.number) });
+  if (prs.length === 0) return;
+  const states = await ctx.meta.conflictStates(ctx.repo);
   for (const pr of prs) {
     try {
-      await handlePr(ctx, pr);
+      await handlePr(ctx, pr, states);
     } catch (e) {
       if (e instanceof RateLimitedError) throw e;
       pending(ctx, pr, 'error', { message: ctx.scrub(e instanceof Error ? e.message : String(e)) });

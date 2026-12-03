@@ -180,7 +180,7 @@ function setup(fixtures: RepoFixture[], s: Setup = {}) {
   const meta: ServerMeta = {
     lastFixAttempt: vi.fn(async () => null),
     lastLocalScan: vi.fn(async () => ago(1 * HOUR)),
-    conflictState: vi.fn(async () => null),
+    conflictStates: vi.fn(async () => new Map<number, ConflictState>()),
     ...s.meta,
   };
   const fix = vi.fn(async () => s.fix ?? ({ status: 'pushed', sha: 'fixsha' } as FixResult));
@@ -939,8 +939,27 @@ describe('runAll: conflict ladder', () => {
     files: ['stored.json'],
     ...over,
   });
-  const withState = (st: ConflictState | null | 'unavailable') => ({ meta: { conflictState: vi.fn(async () => st) } });
+  /** Server state for PR 4 (null = not stuck). */
+  const states = (st: ConflictState | null | 'unavailable') => vi.fn(async () => (st === 'unavailable' ? st : new Map(st ? [[4, st]] : [])));
+  const withState = (st: ConflictState | null | 'unavailable') => ({ meta: { conflictStates: states(st) } });
   const URL4 = 'https://github.com/pierrejochem/a/pull/4';
+
+  test('the ladder state is read once per repo, and not at all without Dependabot PRs', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4), pr(5), pr(6)] }, { summary: { name: 'b' } }]);
+    await runAll(t.deps);
+    expect(t.meta.conflictStates).toHaveBeenCalledTimes(1);
+    expect(t.meta.conflictStates).toHaveBeenCalledWith('a');
+  });
+
+  test('a reused file list keeps the stored truncation flag', async () => {
+    const files = Array.from({ length: 200 }, (_, i) => `f${i}`);
+    const exact = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(1 * HOUR), files })));
+    await runAll(exact.deps);
+    expect(ofType(exact.events, 'pr.conflict')[0]?.data).not.toHaveProperty('filesTruncated');
+    const cut = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(1 * HOUR), files, filesTruncated: true })));
+    await runAll(cut.deps);
+    expect(ofType(cut.events, 'pr.conflict')[0]?.data).toMatchObject({ filesTruncated: true });
+  });
 
   test('the open Dependabot PR numbers are reported before any PR is handled', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4), pr(7)] }]);
@@ -1004,13 +1023,13 @@ describe('runAll: conflict ladder', () => {
 
   test('still stuck at step 3: the fix is retried only after the fixer cooldown', async () => {
     const recent = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
-      meta: { conflictState: vi.fn(async () => stored(3)), lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
+      meta: { conflictStates: states(stored(3)), lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
     });
     await runAll(recent.deps);
     expect(recent.fix).not.toHaveBeenCalled();
     expect(ofType(recent.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'cooldown' });
     const old = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
-      meta: { conflictState: vi.fn(async () => stored(3)), lastFixAttempt: vi.fn(async () => ago(25 * HOUR)) },
+      meta: { conflictStates: states(stored(3)), lastFixAttempt: vi.fn(async () => ago(25 * HOUR)) },
     });
     await runAll(old.deps);
     expect(old.fix).toHaveBeenCalledWith(expect.objectContaining({ mode: 'conflict' }));
@@ -1090,7 +1109,6 @@ describe('runAll: conflict ladder', () => {
     await runAll(t.deps);
     expect(ofType(t.events, 'pr.conflict_resolved')).toEqual([]);
     expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
-    expect(t.meta.conflictState).not.toHaveBeenCalled();
   });
 
   test('dry run: would_comment, no step event', async () => {

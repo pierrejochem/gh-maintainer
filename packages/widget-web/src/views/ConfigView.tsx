@@ -99,6 +99,16 @@ function ConfigPanels({ config }: { config: Config }) {
         <Row label="Merge method" hint="How auto-merged Dependabot PRs are merged.">
           <span className="val">{MERGE_METHODS[dependabot.mergeMethod] ?? 'Squash'}</span>
         </Row>
+        {/* Older agents do not send conflicts. */}
+        {dependabot.conflicts && (
+          <Row label="Stuck PRs" hint="Conflicted or out-of-date PRs: @dependabot rebase, then recreate, then an AI conflict fix that waits for your approval. Times count from when the PR got stuck.">
+            <span className="val">
+              {dependabot.conflicts.enabled
+                ? `rebase at once · recreate after ${plural(dependabot.conflicts.recreateAfterHours, 'hour')} · AI fix after ${plural(dependabot.conflicts.fixAfterHours, 'hour')}`
+                : 'rebase only'}
+            </span>
+          </Row>
+        )}
       </Group>
 
       <Group id="branches" title="Stale branches">

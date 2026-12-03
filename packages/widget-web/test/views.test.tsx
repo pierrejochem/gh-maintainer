@@ -119,15 +119,31 @@ describe('ConfigView', () => {
     expect(within(dep).getByText('Rebase')).toBeTruthy();
   });
 
+  test('stuck PRs: the conflict ladder, or rebase only when it is off', async () => {
+    stubFetch(() => json(200, info));
+    const { unmount } = render(<ConfigView />);
+    let dep = await screen.findByRole('region', { name: 'Dependabot' });
+    expect(within(dep).getByText('Stuck PRs')).toBeTruthy();
+    expect(within(dep).getByText('rebase at once · recreate after 24 hours · AI fix after 48 hours')).toBeTruthy();
+    unmount();
+    const off = { ...info.config!.dependabot, conflicts: { enabled: false, recreateAfterHours: 24, fixAfterHours: 48 } };
+    stubFetch(() => json(200, { ...info, config: { ...info.config!, dependabot: off } }));
+    render(<ConfigView />);
+    dep = await screen.findByRole('region', { name: 'Dependabot' });
+    expect(within(dep).getByText('rebase only')).toBeTruthy();
+  });
+
   test('older agent config without release age or overrides renders', async () => {
     const old: Partial<NonNullable<InfoResponse['config']>['dependabot']> = { ...info.config!.dependabot };
     delete old.minReleaseAgeHours;
     delete old.overrides;
+    delete old.conflicts;
     stubFetch(() => json(200, { ...info, config: { ...info.config!, dependabot: old } }));
     render(<ConfigView />);
     const dep = await screen.findByRole('region', { name: 'Dependabot' });
     expect(within(dep).getByText('No wait')).toBeTruthy();
     expect(within(dep).getByText('None: global rules apply everywhere')).toBeTruthy();
+    expect(within(dep).queryByText('Stuck PRs')).toBeNull();
   });
 
   test('config null shows configError', async () => {

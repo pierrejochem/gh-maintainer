@@ -14,6 +14,10 @@ All notable changes to gh-maintainer. The format follows
   `dependabot.conflicts.fixAfterHours` (48). The fix merges the base branch
   in, resolves the conflicts and goes to the approval queue with the new
   reason `conflict-fix`. A PR with foreign commits goes straight to the fix.
+  The fix is retried after `fixer.cooldownHours` while the PR stays stuck;
+  two steps are at least 4 hours apart. It stops without running Claude when
+  the base changed `.github/workflows` (the token cannot push workflows) or
+  when the conflicts are under `.github/`.
 - Events `pr.conflict` (with the conflicting files from a `git merge-tree`
   test merge) and `pr.conflict_resolved`; `pr.rebase_requested` carries
   `command`, and conflict fixes carry `kind: conflict`.

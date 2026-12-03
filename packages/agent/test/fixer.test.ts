@@ -684,7 +684,7 @@ describe('runFix conflict mode (real git, push stubbed)', () => {
   const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
 
   /** Source repo with `main` and `dep` forked from one commit. */
-  async function source(o: { conflict: boolean; baseGithub?: boolean }) {
+  async function source(o: { conflict: boolean; baseGithub?: boolean; baseWorkflow?: boolean }) {
     const src = join(workDir, 'src');
     await mkdir(src);
     g(src, 'init', '-q', '-b', 'main');
@@ -700,6 +700,10 @@ describe('runFix conflict mode (real git, push stubbed)', () => {
     if (o.baseGithub) {
       await mkdir(join(src, '.github'));
       await writeFile(join(src, '.github', 'ci.yml'), 'on: push\n');
+    }
+    if (o.baseWorkflow) {
+      await mkdir(join(src, '.github', 'workflows'), { recursive: true });
+      await writeFile(join(src, '.github', 'workflows', 'ci.yml'), 'on: push\n');
     }
     g(src, 'add', '-A');
     g(src, 'commit', '-qm', 'main');
@@ -778,6 +782,18 @@ describe('runFix conflict mode (real git, push stubbed)', () => {
     const src = await source({ conflict: true, baseGithub: true });
     const t = realExec(src, (cwd) => writeFile(join(cwd, 'a.txt'), 'resolved\n'));
     expect((await runFix(cparams(), t.exec)).status).toBe('pushed');
+  });
+
+  test.skipIf(!hasGit)('a base that changed .github/workflows is refused before claude runs (the token cannot push workflows)', async () => {
+    const WF = 'refusing: the base changed .github/workflows; the token cannot push workflow changes — needs a human';
+    const conflicted = realExec(await source({ conflict: true, baseWorkflow: true }), (cwd) => writeFile(join(cwd, 'a.txt'), 'resolved\n'));
+    expect(await runFix(cparams(), conflicted.exec)).toEqual({ status: 'error', summary: WF });
+    expect(conflicted.claudeRan()).toBe(false);
+    expect(conflicted.pushed).toEqual([]);
+    await rm(join(workDir, 'src'), { recursive: true, force: true });
+    const clean = realExec(await source({ conflict: false, baseWorkflow: true }));
+    expect(await runFix(cparams(), clean.exec)).toEqual({ status: 'error', summary: WF });
+    expect(clean.pushed).toEqual([]);
   });
 
   test.skipIf(!hasGit)('claude edits under .github are refused', async () => {

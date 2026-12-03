@@ -230,6 +230,12 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
       await g(['fetch', '--no-tags', authUrl, `refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`], 'fetch');
       // Exit 1 = merge stopped on conflicts.
       await g(['merge', '--no-ff', '--no-commit', `refs/remotes/origin/${baseRef}`], 'merge', [0, 1]);
+      // The token has no Workflows permission: GitHub rejects a push that changes workflow files,
+      // including a merge that only brings in the base's workflow changes. Stop before claude runs.
+      const workflows = (await g(['diff', '--cached', '--name-only', '-z', 'HEAD', '--', '.github/workflows'], 'diff --cached')).stdout;
+      if (workflows.split('\0').some((f) => f !== '')) {
+        return scrubResult({ status: 'error', summary: 'refusing: the base changed .github/workflows; the token cannot push workflow changes — needs a human' });
+      }
       conflicted = (await g(['diff', '--name-only', '--diff-filter=U', '-z'], 'diff --diff-filter=U')).stdout.split('\0').filter((f) => f !== '');
       if (conflicted.length === 0) {
         // Clean merge (an out-of-date PR): nothing for claude to do.

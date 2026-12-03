@@ -161,6 +161,19 @@ describe('meta routes', () => {
     expect((await app.inject({ method: 'GET', url: '/fix-attempts/a/x', headers: AUTH })).statusCode).toBe(400);
   });
 
+  test('GET /conflicts/:repo returns the ladder state of every stuck PR', async () => {
+    const url = `/conflicts/${encodeURIComponent('my repo')}`;
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url, headers: AUTH })).json()).toEqual({ conflicts: {} });
+    ingest(db, [ev('pr.conflict', {
+      pr: 4, title: 't', url: 'u', state: 'behind', files: [], step: 0, stuckSince: '2026-12-01T00:00:00.000Z',
+      nextStep: null, nextStepAt: null, headSha: 'h', baseSha: 'b',
+    }, 'my repo')], () => {});
+    const res = await app.inject({ method: 'GET', url, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ conflicts: { 4: { stuckSince: '2026-12-01T00:00:00.000Z', step: 0, stepAt: null, headSha: 'h', baseSha: 'b', files: [] } } });
+  });
+
   test('GET /scan-meta/:repo returns lastLocalScanAt', async () => {
     expect((await app.inject({ method: 'GET', url: '/scan-meta/a', headers: AUTH })).json()).toEqual({ lastLocalScanAt: null });
     ingest(db, [ev('repo.findings', { sources: ['trivy'], findings: [] }, 'a.b', '2026-11-28T12:00:00.000Z')], () => {});

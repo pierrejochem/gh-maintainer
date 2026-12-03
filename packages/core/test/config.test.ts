@@ -60,3 +60,18 @@ test('override keys are strict and release age is non-negative', () => {
   expect(() => loadConfig('owner: me\ndependabot: {minReleaseAgeHours: -1}')).toThrow();
   expect(() => loadConfig('owner: me\ndependabot: {overrides: [{repo: a, minReleaseAgeHours: -1}]}')).toThrow();
 });
+
+test('dependabot.conflicts defaults', () => {
+  const c = loadConfig('owner: me');
+  expect(c.dependabot.conflicts).toEqual({ enabled: true, recreateAfterHours: 24, fixAfterHours: 48 });
+});
+
+test('dependabot.conflicts rejects fixAfterHours <= recreateAfterHours', () => {
+  expect(() => loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 24, fixAfterHours: 24}}')).toThrow();
+  expect(loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 2, fixAfterHours: 3}}').dependabot.conflicts.fixAfterHours).toBe(3);
+});
+
+test('dependabot.conflicts rejects unknown key and non-positive hours', () => {
+  expect(() => loadConfig('owner: me\ndependabot: {conflicts: {foo: 1}}')).toThrow();
+  expect(() => loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 0}}')).toThrow();
+});

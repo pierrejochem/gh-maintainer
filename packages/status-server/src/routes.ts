@@ -8,7 +8,7 @@ import type { ApprovalResult } from './approve.js';
 import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
 import { readInfo, type ServerInfo } from './info.js';
 import type { Db } from './db.js';
-import { getState, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
+import { getState, repoConflicts, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
 import type { SseHub } from './sse.js';
 import { openEventStream } from './sse.js';
@@ -152,6 +152,11 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     if (!/^\d+$/.test(req.params.pr)) return reply.code(400).send({ error: 'invalid pr' });
     return { lastAttemptAt: lastFixAttempt(db, req.params.repo, Number(req.params.pr)) };
   });
+
+  // Agent route: ladder state of every stuck PR of a repo, keyed by PR number (one request per repo).
+  app.get<{ Params: { repo: string } }>('/conflicts/:repo', { onRequest: requireBearer }, async (req) => ({
+    conflicts: repoConflicts(db, req.params.repo),
+  }));
 
   app.get<{ Params: { repo: string } }>('/scan-meta/:repo', { onRequest: requireBearer }, async (req) => ({
     lastLocalScanAt: lastLocalScan(db, req.params.repo),

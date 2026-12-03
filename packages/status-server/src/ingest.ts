@@ -8,7 +8,10 @@ class MalformedEvent extends Error {}
 
 const LOCAL_SCANNERS: ReadonlySet<string> = new Set<FindingSource>(['trivy', 'gitleaks', 'osv']);
 const REPO_DONE_STATUSES: ReadonlySet<unknown> = new Set(['ok', 'pending', 'failing']);
-const APPROVAL_REASONS: ReadonlySet<unknown> = new Set(['major', 'ai-fix']);
+const APPROVAL_REASONS: ReadonlySet<unknown> = new Set(['major', 'ai-fix', 'conflict-fix']);
+const CONFLICT_STATES: ReadonlySet<unknown> = new Set(['dirty', 'behind']);
+const LADDER_STEPS: ReadonlySet<unknown> = new Set([0, 1, 2, 3]);
+const NEXT_STEPS: ReadonlySet<unknown> = new Set([null, 'recreate', 'fix']);
 
 function fail(e: AgentEvent, what: string): never {
   throw new MalformedEvent(`${e.type}: ${what}`);
@@ -37,6 +40,16 @@ function needString(e: AgentEvent, key: string): string {
 
 type ApprovalPrev = { title: string; reason: string; status: string } | undefined;
 
+/**
+ * After a conflict fix, the next runs see a clean PR with foreign commits and ask
+ * again as `ai-fix`. While that approval is open or rejected it stays `conflict-fix`,
+ * so the label holds and a reject sticks.
+ */
+function effectiveReason(prev: ApprovalPrev, reason: unknown): unknown {
+  const live = prev?.status === 'open' || prev?.status === 'rejected';
+  return live && prev?.reason === 'conflict-fix' && reason === 'ai-fix' ? 'conflict-fix' : reason;
+}
+
 /** A human reject sticks until the request changes (new title or new reason). */
 function isStickyRejected(prev: ApprovalPrev, title: unknown, reason: unknown): boolean {
   return prev?.status === 'rejected' && prev.title === title && prev.reason === reason;
@@ -50,7 +63,7 @@ function isStickyRejected(prev: ApprovalPrev, title: unknown, reason: unknown): 
 function isIgnoredRequest(db: Db, e: AgentEvent, data: Record<string, unknown>): boolean {
   if (e.type !== 'approval.requested' || typeof e.repo !== 'string' || typeof data.pr !== 'number') return false;
   const prev = db.prepare('SELECT title, reason, status FROM approvals WHERE id = ?').get(`${e.repo}#${data.pr}`) as ApprovalPrev;
-  return isStickyRejected(prev, data.title, data.reason);
+  return isStickyRejected(prev, data.title, effectiveReason(prev, data.reason));
 }
 
 function isFinding(v: unknown): v is Finding {
@@ -120,17 +133,46 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       const prev = db.prepare('SELECT title, reason, status FROM approvals WHERE id = ?').get(id) as
         | { title: string; reason: string; status: string }
         | undefined;
-      if (isStickyRejected(prev, title, e.data.reason)) return [];
+      const reason = effectiveReason(prev, e.data.reason);
+      if (isStickyRejected(prev, title, reason)) return [];
       db.prepare(
         `INSERT INTO approvals (id, repo, pr, title, url, reason, status) VALUES (?, ?, ?, ?, ?, ?, 'open')
          ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, reason = excluded.reason, status = 'open'`,
-      ).run(id, repo, pr, title, url, e.data.reason);
+      ).run(id, repo, pr, title, url, reason);
       return [];
     }
 
     case 'pr.merged': {
       const repo = needRepo(e);
-      db.prepare("UPDATE approvals SET status = 'merged' WHERE id = ?").run(`${repo}#${needPr(e)}`);
+      const id = `${repo}#${needPr(e)}`;
+      db.prepare("UPDATE approvals SET status = 'merged' WHERE id = ?").run(id);
+      db.prepare('DELETE FROM conflicts WHERE id = ?').run(id);
+      return [];
+    }
+
+    case 'pr.conflict':
+      applyConflict(db, e);
+      return [];
+
+    case 'repo.dependabot_prs': {
+      // Stuck-PR rows of PRs that are no longer open were closed or merged elsewhere.
+      const repo = needRepo(e);
+      const prs = e.data.prs;
+      if (!Array.isArray(prs) || !prs.every((n) => typeof n === 'number' && Number.isInteger(n))) fail(e, 'invalid prs');
+      const open = new Set(prs as number[]);
+      const rows = db.prepare('SELECT pr FROM conflicts WHERE repo = ?').all(repo) as { pr: number }[];
+      const del = db.prepare('DELETE FROM conflicts WHERE repo = ? AND pr = ?');
+      for (const r of rows) if (!open.has(r.pr)) del.run(repo, r.pr);
+      return [];
+    }
+
+    case 'pr.conflict_resolved':
+      db.prepare('DELETE FROM conflicts WHERE id = ?').run(`${needRepo(e)}#${needPr(e)}`);
+      return [];
+
+    case 'pr.rebase_requested': {
+      const step = e.data.command === 'recreate' ? 2 : 1;
+      db.prepare('UPDATE conflicts SET step = ?, stepAt = ? WHERE id = ?').run(step, e.ts, `${needRepo(e)}#${needPr(e)}`);
       return [];
     }
 
@@ -147,7 +189,13 @@ function apply(db: Db, e: AgentEvent): Derived[] {
     // A dry-run fix still ran claude: it counts for the cooldown too.
     case 'action.would_push_fix': {
       const repo = needRepo(e);
-      db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, needPr(e), e.ts);
+      const pr = needPr(e);
+      db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, pr, e.ts);
+      // A dry run never advances the ladder (spec §4); it still counts for the cooldown above.
+      if (e.data.kind === 'conflict' && e.type !== 'action.would_push_fix') {
+        const outcome = e.type === 'pr.fix_pushed' ? 'pushed' : 'failed';
+        db.prepare('UPDATE conflicts SET step = 3, stepAt = ?, fixOutcome = ?, blocked = NULL WHERE id = ?').run(e.ts, outcome, `${repo}#${pr}`);
+      }
       return [];
     }
 
@@ -158,6 +206,54 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       // run.rate_limited, pr.pending, branch.deleted, other action.would_* ...: stored only.
       return [];
   }
+}
+
+/**
+ * Upserts a stuck PR. stuckSince, step and stepAt of an existing row are kept:
+ * the server owns the ladder clock and step; the agent only reports them.
+ */
+function applyConflict(db: Db, e: AgentEvent): void {
+  const repo = needRepo(e);
+  const pr = needPr(e);
+  const d = e.data;
+  const title = needString(e, 'title');
+  const url = needString(e, 'url');
+  const stuckSince = needString(e, 'stuckSince');
+  const headSha = needString(e, 'headSha');
+  const baseSha = needString(e, 'baseSha');
+  if (!CONFLICT_STATES.has(d.state)) fail(e, 'invalid state');
+  if (!LADDER_STEPS.has(d.step)) fail(e, 'invalid step');
+  if (!NEXT_STEPS.has(d.nextStep ?? null)) fail(e, 'invalid nextStep');
+  if (d.nextStepAt !== undefined && d.nextStepAt !== null && typeof d.nextStepAt !== 'string') fail(e, 'invalid nextStepAt');
+  if (d.blocked !== undefined && typeof d.blocked !== 'string') fail(e, 'invalid blocked');
+  const files = d.files;
+  if (files !== null && !(Array.isArray(files) && files.every((f) => typeof f === 'string'))) fail(e, 'invalid files');
+  db.prepare(
+    `INSERT INTO conflicts (id, repo, pr, title, url, state, files, filesTruncated, filesError, step, stuckSince, stepAt, nextStep, nextStepAt, blocked, headSha, baseSha, runId, updatedAt)
+     VALUES (@id, @repo, @pr, @title, @url, @state, @files, @filesTruncated, @filesError, @step, @stuckSince, NULL, @nextStep, @nextStepAt, @blocked, @headSha, @baseSha, @runId, @ts)
+     ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, state = excluded.state, files = excluded.files,
+       filesTruncated = excluded.filesTruncated, filesError = excluded.filesError, nextStep = excluded.nextStep,
+       nextStepAt = excluded.nextStepAt, blocked = excluded.blocked, headSha = excluded.headSha, baseSha = excluded.baseSha, runId = excluded.runId, updatedAt = excluded.updatedAt`,
+  ).run({
+    id: `${repo}#${pr}`,
+    repo,
+    pr,
+    title,
+    url,
+    state: d.state,
+    files: files === null ? null : JSON.stringify(files),
+    filesTruncated: d.filesTruncated === true ? 1 : 0,
+    filesError: typeof d.filesError === 'string' ? d.filesError : null,
+    step: d.step,
+    stuckSince,
+    nextStep: d.nextStep ?? null,
+    nextStepAt: typeof d.nextStepAt === 'string' ? d.nextStepAt : null,
+    blocked: typeof d.blocked === 'string' ? d.blocked : null,
+    headSha,
+    baseSha,
+    runId: e.runId,
+    ts: e.ts,
+  });
 }
 
 function applyFindings(db: Db, e: AgentEvent): Derived[] {

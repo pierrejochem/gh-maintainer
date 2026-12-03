@@ -15,6 +15,7 @@ export function categoryOf(type: string): Category | 'info' | null {
     case 'pr.merged':
     case 'pr.fix_pushed':
     case 'pr.rebase_requested':
+    case 'pr.conflict_resolved':
     case 'branch.deleted':
       return 'changes';
     case 'approval.requested':
@@ -35,6 +36,9 @@ export function categoryOf(type: string): Category | 'info' | null {
     case 'repo.started':
     case 'repo.done':
     case 'repo.findings':
+    // Shown by the Conflicts panel instead.
+    case 'pr.conflict':
+    case 'repo.dependabot_prs':
       return null;
     default:
       return type.startsWith('action.would_') ? 'changes' : 'info';

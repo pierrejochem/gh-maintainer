@@ -17,7 +17,7 @@ const info: InfoResponse = {
     owner: 'acme',
     dryRun: true,
     repos: { include: [], exclude: ['legacy'] },
-    dependabot: { autoMergeTypes: ['patch', 'minor'], mergeMethod: 'squash', commitBumps: [], minReleaseAgeHours: 0, overrides: [] },
+    dependabot: { autoMergeTypes: ['patch', 'minor'], mergeMethod: 'squash', commitBumps: [], minReleaseAgeHours: 0, overrides: [], conflicts: { enabled: true, recreateAfterHours: 24, fixAfterHours: 48 } },
     branches: { staleDays: 45, keep: ['main', 'release/*'] },
     fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true },
     security: { localScanIntervalHours: 24 },

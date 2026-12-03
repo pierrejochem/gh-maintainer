@@ -53,10 +53,13 @@ Every event has the same envelope:
 | Type | When | `data` |
 |---|---|---|
 | `pr.merged` | A PR was merged, by the agent or through **Approve** | `pr` (number), `title` |
-| `pr.pending` | A Dependabot PR waits | `pr`, `title`, `reason` (`checks`, `blocked`, `head moved`, `fixer disabled`, `cooldown`, `time budget` or `error`), `message` (only with `error`) |
-| `pr.rebase_requested` | The agent commented `@dependabot rebase` on a conflicting PR | `pr` |
-| `pr.fix_pushed` | The fixer pushed a commit | `pr`, `sha` (the new head) |
-| `pr.fix_failed` | A fix attempt did not produce a pushable fix | `pr`, `status` (`no-change`, `timeout` or `error`), `summary` |
+| `pr.pending` | A Dependabot PR waits | `pr`, `title`, `reason` (`checks`, `blocked`, `head moved`, `fixer disabled`, `cooldown`, `time budget`, `conflict state unavailable` or `error`), `message` (only with `error`) |
+| `pr.conflict` | A Dependabot PR is stuck (sent every run while it is) | `pr`, `title`, `url`, `state` (`dirty` or `behind`), `files` (conflicting paths; `[]` for `behind`; `null` when the test merge failed), `filesTruncated` (more than 200), `filesError`, `step` (0–3), `stuckSince`, `nextStep` (`recreate`, `fix` or `null`), `nextStepAt`, `blocked` (only when the fix is due but the fixer gate stops it: `fixer disabled`, `cooldown` or `time budget`), `headSha`, `baseSha` |
+| `pr.conflict_resolved` | A PR the server listed as stuck is mergeable again | `pr`, `title` |
+| `repo.dependabot_prs` | Before the Dependabot module handles a repo | `prs` (open Dependabot PR numbers; the server drops stuck-PR rows of PRs not listed) |
+| `pr.rebase_requested` | The agent commented `@dependabot rebase` or `@dependabot recreate` on a stuck PR | `pr`, `command` (`rebase` or `recreate`; missing on older agents = `rebase`) |
+| `pr.fix_pushed` | The fixer pushed a commit | `pr`, `sha` (the new head), `kind` (`conflict` for a conflict fix) |
+| `pr.fix_failed` | A fix attempt did not produce a pushable fix | `pr`, `status` (`no-change`, `timeout` or `error`), `summary`, `kind` (`conflict` for a conflict fix) |
 
 The meaning of each `pr.pending` reason is listed in the [user manual](/gh-maintainer/guides/manual/#pending-reasons).
 
@@ -64,7 +67,7 @@ The meaning of each `pr.pending` reason is listed in the [user manual](/gh-maint
 
 | Type | When | `data` |
 |---|---|---|
-| `approval.requested` | A PR needs a human decision. The agent re-requests open approvals on every run. | `pr`, `title`, `url`, `reason` (`major` or `ai-fix`), `ignored` (`true` when the server kept an earlier reject; set by the server only) |
+| `approval.requested` | A PR needs a human decision. The agent re-requests open approvals on every run. | `pr`, `title`, `url`, `reason` (`major`, `ai-fix` or `conflict-fix`), `ignored` (`true` when the server kept an earlier reject; set by the server only) |
 | `approval.rejected` | Someone clicked **Reject** (emitted by the server) | `pr`, `reason` |
 | `approval.closed` | The PR was merged or closed outside the widget (emitted by the server) | `pr`, `reason` (`pr already merged` or `pr closed`) |
 
@@ -126,6 +129,7 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 | `POST /events` | no | bearer `EVENT_TOKEN` | Event ingest from the agent |
 | `GET /fix-attempts/:repo/:pr` | no | bearer `EVENT_TOKEN` | Last fix attempt for a PR (agent only) |
 | `GET /scan-meta/:repo` | no | bearer `EVENT_TOKEN` | Last local scan time (agent only) |
+| `GET /conflicts/:repo` | no | bearer `EVENT_TOKEN` | Conflict ladder state of the repo's stuck Dependabot PRs (agent only) |
 | `GET /healthz` | no | none | Readiness and liveness probe: `{"ok": true}` |
 
 ### GET /info

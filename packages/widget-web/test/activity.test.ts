@@ -36,6 +36,8 @@ describe('categoryOf()', () => {
     ['pr.fix_pushed', 'changes'],
     ['branch.deleted', 'changes'],
     ['pr.rebase_requested', 'changes'],
+    ['pr.conflict_resolved', 'changes'],
+    ['pr.conflict', null],
     ['action.would_merge', 'changes'],
     ['approval.requested', 'approvals'],
     ['approval.rejected', 'approvals'],

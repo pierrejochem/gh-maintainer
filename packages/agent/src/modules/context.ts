@@ -28,6 +28,8 @@ export interface ModuleContext {
   fix: typeof runFix;
   scan: typeof runScanners;
   clone: (repo: string, ref: string) => Promise<string>;
+  /** Paths that conflict when `baseRef` is merged into `headRef` (see createConflictFiles). */
+  conflictFiles: (repo: string, headRef: string, baseRef: string) => Promise<{ files: string[]; truncated: boolean }>;
   now: () => Date;
   /** When the run started; local scans are not started after RUN_SCAN_CUTOFF_MS. */
   runStart: Date;

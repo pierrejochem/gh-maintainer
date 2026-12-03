@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { connect } from './api.js';
 import { ActivityFeed } from './components/ActivityFeed.js';
 import { ApprovalQueue } from './components/ApprovalQueue.js';
+import { ConflictsPanel } from './components/ConflictsPanel.js';
 import { Header } from './components/Header.js';
 import { RepoTiles } from './components/RepoTiles.js';
 import { SecurityPanel } from './components/SecurityPanel.js';
@@ -39,6 +40,7 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
       ) : (
         <main className="main">
           <ApprovalQueue approvals={state.approvals} baseUrl={baseUrl} />
+          <ConflictsPanel conflicts={state.conflicts} now={now} />
           <RepoTiles repos={state.repos} />
           <SecurityPanel findings={state.findings} />
           <ActivityFeed feed={state.feed} now={now} />

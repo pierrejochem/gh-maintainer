@@ -1,4 +1,4 @@
-import type { Approval, StoredEvent } from './events.js';
+import type { Approval, ConflictRow, StoredEvent } from './events.js';
 import type { Finding } from './findings.js';
 
 export interface RunRow {
@@ -25,6 +25,8 @@ export interface StateSnapshot {
   approvals: Approval[];
   /** Open findings only. */
   findings: Finding[];
+  /** Dependabot PRs currently stuck (conflicted or behind), oldest first. */
+  conflicts: ConflictRow[];
   /** Highest stored event id (0 when there are none). */
   lastEventId: number;
   /** `data.dryRun` of the latest stored run.started event (false when there is none). */

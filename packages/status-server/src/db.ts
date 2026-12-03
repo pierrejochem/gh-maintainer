@@ -1,4 +1,4 @@
-import type { Approval, Finding, RepoRow, RunRow, StateSnapshot, StoredEvent } from '@ghm/core';
+import type { Approval, ConflictRow, ConflictState, Finding, RepoRow, RunRow, StateSnapshot, StoredEvent } from '@ghm/core';
 import Database from 'better-sqlite3';
 
 export type Db = Database.Database;
@@ -62,6 +62,29 @@ CREATE TABLE IF NOT EXISTS fix_attempts (
   at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS fix_attempts_repo_pr ON fix_attempts (repo, pr);
+
+CREATE TABLE IF NOT EXISTS conflicts (
+  id TEXT PRIMARY KEY,
+  repo TEXT NOT NULL,
+  pr INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  state TEXT NOT NULL,
+  files TEXT,
+  filesTruncated INTEGER NOT NULL DEFAULT 0,
+  filesError TEXT,
+  step INTEGER NOT NULL,
+  stuckSince TEXT NOT NULL,
+  stepAt TEXT,
+  nextStep TEXT,
+  nextStepAt TEXT,
+  blocked TEXT,
+  fixOutcome TEXT,
+  headSha TEXT NOT NULL,
+  baseSha TEXT NOT NULL,
+  runId TEXT NOT NULL,
+  updatedAt TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS scan_meta (
   repo TEXT PRIMARY KEY,
@@ -161,6 +184,7 @@ export function getState(db: Db): StateSnapshot {
     repos,
     approvals,
     findings: openFindings(db),
+    conflicts: openConflicts(db),
     lastEventId: lastEventId(db),
     dryRun,
     recentEvents: recent.map(toEvent),
@@ -179,6 +203,64 @@ export function getApproval(db: Db, id: string): Approval | undefined {
 export function pruneEvents(db: Db, now: Date, days = 30): number {
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
   return db.prepare('DELETE FROM events WHERE ts < ?').run(cutoff).changes;
+}
+
+interface ConflictDbRow {
+  id: string;
+  repo: string;
+  pr: number;
+  title: string;
+  url: string;
+  state: ConflictRow['state'];
+  files: string | null;
+  filesTruncated: number;
+  filesError: string | null;
+  step: ConflictRow['step'];
+  stuckSince: string;
+  stepAt: string | null;
+  nextStep: ConflictRow['nextStep'];
+  nextStepAt: string | null;
+  blocked: string | null;
+  fixOutcome: 'pushed' | 'failed' | null;
+  headSha: string;
+  baseSha: string;
+  runId: string;
+  updatedAt: string;
+}
+
+function toConflict(r: ConflictDbRow): ConflictRow {
+  const { files, filesTruncated, filesError, blocked, fixOutcome, ...rest } = r;
+  return {
+    ...rest,
+    ...(blocked !== null ? { blocked } : {}),
+    ...(fixOutcome !== null ? { fixOutcome } : {}),
+    files: files === null ? null : (JSON.parse(files) as string[]),
+    ...(filesTruncated ? { filesTruncated: true } : {}),
+    ...(filesError !== null ? { filesError } : {}),
+  };
+}
+
+/** Stuck Dependabot PRs, oldest first. */
+export function openConflicts(db: Db): ConflictRow[] {
+  return (db.prepare('SELECT * FROM conflicts ORDER BY stuckSince, id').all() as ConflictDbRow[]).map(toConflict);
+}
+
+/** Ladder state of every stuck PR of a repo for the agent, keyed by PR number. */
+export function repoConflicts(db: Db, repo: string): Record<number, ConflictState> {
+  const out: Record<number, ConflictState> = {};
+  for (const r of db.prepare('SELECT * FROM conflicts WHERE repo = ?').all(repo) as ConflictDbRow[]) {
+    const c = toConflict(r);
+    out[c.pr] = {
+      stuckSince: c.stuckSince,
+      step: c.step,
+      stepAt: c.stepAt,
+      headSha: c.headSha,
+      baseSha: c.baseSha,
+      files: c.files,
+      ...(c.filesTruncated ? { filesTruncated: true } : {}),
+    };
+  }
+  return out;
 }
 
 /** Timestamp of the latest fix attempt (pushed or failed) for a PR, or null. */

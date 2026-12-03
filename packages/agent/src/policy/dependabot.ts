@@ -1,4 +1,5 @@
-import { matchesPattern, type ApprovalReason, type Config, type PrSnapshot } from '@ghm/core';
+import { matchesPattern, type ApprovalReason, type Config, type ConflictKind, type PrSnapshot } from '@ghm/core';
+import { stuckKind } from './conflicts.js';
 import { bumpDependency, classifyUpdate, commitBumpDependency, type UpdateType } from './semver.js';
 
 export type PendingReason = 'checks' | 'blocked' | 'too-new';
@@ -52,16 +53,18 @@ export type PrDecision =
   | { kind: 'approve'; reason: ApprovalReason }
   | { kind: 'pending'; reason: PendingReason }
   | { kind: 'fix' }
-  | { kind: 'rebase' };
+  | { kind: 'conflict'; state: ConflictKind };
 
 /** mergeable_state values GitHub will accept a merge for. */
 const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hooks']);
 
 /**
- * Decision order: foreign commits → conflict → checks pending / mergeable
- * unknown → failure → classify → release age → mergeable state.
- * - A PR with any non-Dependabot commit (e.g. an AI fix) always goes to the
- *   approval queue, whatever its checks or conflict state.
+ * Decision order: conflict/behind → foreign commits → checks pending /
+ * mergeable unknown → failure → classify → release age → mergeable state.
+ * - A conflicted (`dirty`) or out-of-date (`behind`) PR goes to the conflict
+ *   ladder first, whatever its checks, type or commits.
+ * - Otherwise a PR with any non-Dependabot commit (e.g. an AI fix) goes to the
+ *   approval queue, whatever its checks.
  * - Major or unparseable bumps go to the approval queue whatever the
  *   mergeable_state ('blocked' often means "needs an approving review", which
  *   is exactly the human gate).
@@ -75,8 +78,9 @@ const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hook
  */
 export function decidePr(pr: PrSnapshot, policy: MergePolicy, now: Date): PrDecision {
   const { autoMergeTypes, commitBumps } = policy;
+  const stuck = stuckKind(pr);
+  if (stuck !== null) return { kind: 'conflict', state: stuck };
   if (pr.foreignCommits) return { kind: 'approve', reason: 'ai-fix' };
-  if (pr.conflict) return { kind: 'rebase' };
   if (pr.checks === 'pending' || pr.mergeable === null) return { kind: 'pending', reason: 'checks' };
   if (pr.checks === 'failure') return { kind: 'fix' };
   const dep = commitBumpDependency(pr.title);

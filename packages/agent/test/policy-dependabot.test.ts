@@ -24,6 +24,8 @@ function pr(over: Partial<PrSnapshot> = {}): PrSnapshot {
     conflict: false,
     mergeableState: 'clean',
     headSha: 'sha1',
+    baseRef: 'main',
+    baseSha: 'base1',
     foreignCommits: false,
     createdAt: '2026-01-01T00:00:00Z',
     ...over,
@@ -55,7 +57,7 @@ test.each([
   ['Bump foo from 1.2.3 to 1.2.4', 'patch'],
   ['Bump foo from 1.2.0 to 1.3.0', 'minor'],
 ])('classify %s', (t, e) => expect(classifyUpdate(t, '')).toBe(e));
-test('conflict wins over checks', () => expect(dp(pr({ conflict: true, checks: 'success' }), ['patch', 'minor'])).toEqual({ kind: 'rebase' }));
+test('conflict wins over checks', () => expect(dp(pr({ conflict: true, mergeable: false, mergeableState: 'dirty', checks: 'failure' }), ['patch', 'minor'])).toEqual({ kind: 'conflict', state: 'dirty' }));
 test('green minor merges', () => expect(dp(pr({ title: 'Bump a from 1.0.0 to 1.1.0' }), ['patch', 'minor'])).toEqual({ kind: 'merge' }));
 test('green major needs approval', () => expect(dp(pr({ title: 'Bump a from 1.0.0 to 2.0.0' }), ['patch', 'minor'])).toEqual({ kind: 'approve', reason: 'major' }));
 test('pending skips', () => expect(dp(pr({ checks: 'pending' }), ['patch']).kind).toBe('pending'));
@@ -70,7 +72,6 @@ test('mergeable null carries reason checks', () => expect(dp(pr({ mergeable: nul
 // C1: AI-fixed (or otherwise edited) PRs are never auto-merged.
 test.each([
   ['green patch', {}],
-  ['conflict', { conflict: true, mergeable: false, mergeableState: 'dirty' }],
   ['failing checks', { checks: 'failure' as const }],
   ['pending checks', { checks: 'pending' as const }],
   ['blocked', { mergeableState: 'blocked' }],
@@ -82,19 +83,26 @@ test.each([
 test.each(['clean', 'has_hooks'])('green patch with mergeable_state %s merges', (mergeableState) =>
   expect(dp(pr({ title: 'Bump a from 1.0.0 to 1.0.1', mergeableState }), both)).toEqual({ kind: 'merge' }),
 );
-test.each(['blocked', 'behind', 'unstable', 'unknown', 'draft', null])('green PR with mergeable_state %s → pending blocked', (mergeableState) =>
+test.each(['blocked', 'unstable', 'unknown', 'draft', null])('green PR with mergeable_state %s → pending blocked', (mergeableState) =>
   expect(dp(pr({ title: 'Bump a from 1.0.0 to 1.0.1', mergeableState }), both)).toEqual({ kind: 'pending', reason: 'blocked' }),
 );
 test('mergeable false without conflict → pending blocked', () =>
   expect(dp(pr({ mergeable: false, mergeableState: 'blocked' }), both)).toEqual({ kind: 'pending', reason: 'blocked' }),
 );
-test('dirty stays rebase', () => expect(dp(pr({ conflict: true, mergeable: false, mergeableState: 'dirty' }), both)).toEqual({ kind: 'rebase' }));
+test('dirty → conflict dirty', () => expect(dp(pr({ conflict: true, mergeable: false, mergeableState: 'dirty' }), both)).toEqual({ kind: 'conflict', state: 'dirty' }));
+test('behind → conflict behind', () => expect(dp(pr({ mergeableState: 'behind' }), both)).toEqual({ kind: 'conflict', state: 'behind' }));
+test('behind major → conflict behind (rebased before it reaches approval)', () =>
+  expect(dp(pr({ title: 'Bump a from 1.0.0 to 2.0.0', mergeableState: 'behind' }), both)).toEqual({ kind: 'conflict', state: 'behind' }));
+test('dirty PR with foreign commits → conflict, not approval', () =>
+  expect(dp(pr({ foreignCommits: true, mergeable: false, mergeableState: 'dirty' }), both)).toEqual({ kind: 'conflict', state: 'dirty' }));
+test('clean PR with foreign commits still → approve ai-fix', () =>
+  expect(dp(pr({ foreignCommits: true }), both)).toEqual({ kind: 'approve', reason: 'ai-fix' }));
 test('failing checks on an unstable PR still go to the fixer', () =>
   expect(dp(pr({ checks: 'failure', mergeableState: 'unstable' }), both)).toEqual({ kind: 'fix' }),
 );
 
 // Corrected I1 ruling: majors reach the approval queue whatever mergeable_state says.
-test.each(['blocked', 'behind', 'unstable', null])('green major with mergeable_state %s → approve major', (mergeableState) =>
+test.each(['blocked', 'unstable', null])('green major with mergeable_state %s → approve major', (mergeableState) =>
   expect(dp(pr({ title: 'Bump a from 1.0.0 to 2.0.0', mergeableState }), both)).toEqual({ kind: 'approve', reason: 'major' }),
 );
 test('green unparseable (grouped) bump that is blocked → approve major', () =>

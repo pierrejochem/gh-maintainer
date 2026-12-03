@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { loadConfig, type Config } from '@ghm/core';
 import { createGitHub } from '@ghm/github';
 import { createClone } from './clone.js';
+import { createConflictFiles } from './conflicts.js';
 import { createEmitter, createServerMeta } from './emitter.js';
 import { runFix } from './fixer/fixer.js';
 import { runAll, scrubSecrets } from './run.js';
@@ -60,6 +61,7 @@ async function main(): Promise<number> {
       fix: runFix,
       scan: runScanners,
       clone: createClone(cfg.owner, ghToken, workDir),
+      conflictFiles: createConflictFiles(cfg.owner, ghToken, workDir),
       now: () => new Date(),
       token: ghToken,
       claudeOAuthToken,

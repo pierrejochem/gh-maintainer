@@ -23,8 +23,8 @@ The module handles every open pull request opened by `dependabot[bot]`. Pull req
 
 | # | Condition | Action | Event |
 |---|---|---|---|
-| 1 | The PR has a commit that is not Dependabot's | Ask for approval | `approval.requested`, reason `ai-fix` |
-| 2 | The PR has merge conflicts | Comment `@dependabot rebase` | `pr.rebase_requested` |
+| 1 | The PR has merge conflicts or is out of date with its base (`mergeable_state` `dirty` or `behind`) | Next step of the conflict ladder, see [Stuck pull requests](#stuck-pull-requests) | `pr.conflict`, then `pr.rebase_requested` or a fix |
+| 2 | The PR has a commit that is not Dependabot's | Ask for approval | `approval.requested`, reason `ai-fix` |
 | 3 | Checks are still running, or GitHub has not computed mergeability yet | Wait | `pr.pending`, reason `checks` |
 | 4 | Checks failed | Run the fixer | see [The fixer](#the-fixer) |
 | 5 | Major bump, unparseable bump, or a type not in `autoMergeTypes` | Ask for approval | `approval.requested`, reason `major` |
@@ -52,7 +52,25 @@ A merge passes the head SHA whose checks the agent just read. If a commit lands 
 
 ### Foreign commits
 
-A PR counts as untouched only when every commit's author is `dependabot[bot]` and its committer is `dependabot[bot]` or GitHub itself (as on signed Dependabot commits). Anything else is a **foreign commit**: the fixer's own commit, a human edit, or an "Update branch" merge. Such a PR is never auto-merged, even after its CI turns green, and conflicts on it are not sent back to Dependabot. It goes to the approval queue with reason `ai-fix`. If Dependabot rebases the PR and drops the extra commits, it is treated as a plain Dependabot PR again.
+A PR counts as untouched only when every commit's author is `dependabot[bot]` and its committer is `dependabot[bot]` or GitHub itself (as on signed Dependabot commits). Anything else is a **foreign commit**: the fixer's own commit, a human edit, or an "Update branch" merge. Such a PR is never auto-merged, even after its CI turns green, and conflicts on it are not sent back to Dependabot: they go straight to the AI conflict fix. It goes to the approval queue with reason `ai-fix`. If Dependabot rebases the PR and drops the extra commits, it is treated as a plain Dependabot PR again.
+
+### Stuck pull requests
+
+A Dependabot PR is **stuck** when GitHub reports it as `dirty` (merge conflict) or `behind` (out of date with a base branch that branch protection requires to be up to date). Every run reports each stuck PR with `pr.conflict` and takes at most one step up a ladder. The clock starts when the agent first sees the PR stuck:
+
+| Step | When | Action |
+|---|---|---|
+| 1 | At once | Comment `@dependabot rebase` |
+| 2 | `dependabot.conflicts.recreateAfterHours` (24) later, if still stuck | Comment `@dependabot recreate` |
+| 3 | `dependabot.conflicts.fixAfterHours` (48) later, if still stuck | The fixer merges the base branch into the PR, Claude resolves the conflicts, and the merge commit is pushed. The PR goes to the approval queue with reason `conflict-fix` and is never auto-merged. |
+
+- Steps 1 and 2 happen once per stuck episode, and two steps are always at least 4 hours apart. A PR still stuck after step 3 gets the fix again once `fixer.cooldownHours` has passed. When the PR is mergeable again, the agent sends `pr.conflict_resolved` and handles it as usual.
+- A PR with a non-Dependabot commit skips steps 1 and 2: `rebase` would be refused and `recreate` would throw the commit away.
+- Step 3 follows the fixer's rules: `fixer.enabled`, `fixer.repos`, the cooldown and the time budget. Claude can only edit files, not run commands: lockfile conflicts are resolved in the file, keeping the PR's entries for the bumped dependency and the base's entries otherwise. A resolution that leaves conflict markers behind, leaves a conflicted file untouched (for example a file one side deleted), or that Claude makes under `.github/`, is refused. Conflicts in files under `.github/` are left to you without running Claude. A PR that is already up to date with its base when the fix runs is reported as no change. When the base merges in cleanly (a `behind` PR with foreign commits), the merge is pushed without running Claude. If the base changed files under `.github/workflows` since the PR branched, the fix stops with `pr.fix_failed` before Claude runs: the token has no Workflows permission, so GitHub would reject the push. Rebase such a PR by hand.
+- For a conflict, the agent lists the conflicting files with a test merge (`git merge-tree`) on a clone without file contents. The list is cached until the PR head or the base moves.
+- The ladder state lives in the status server. When the agent cannot reach it, the PR gets `pr.pending` with reason `conflict state unavailable` and no step is taken.
+- With `dependabot.conflicts.enabled: false` only step 1 happens: no recreate and no AI fix, also not for PRs with foreign commits.
+- In dry run the comments and the fix become `action.would_*` events, and the ladder does not advance.
 
 ### Pending reasons
 
@@ -66,6 +84,7 @@ A `pr.pending` event always carries a `reason`:
 | `fixer disabled` | Checks failed, but the fixer is off or the repository is not in `fixer.repos` |
 | `cooldown` | Checks failed, but the fixer already tried this PR within `fixer.cooldownHours` |
 | `time budget` | Checks failed, but the run is older than 45 minutes, so no new fix starts |
+| `conflict state unavailable` | The PR is stuck, but the status server could not say which ladder step it is on; nothing is done this run |
 | `error` | Handling this one PR failed; `data.message` has the scrubbed reason. The rest of the repository still runs. |
 
 :::note
@@ -182,6 +201,11 @@ Every open approval shows a reason chip, the PR title, a link to the PR, and **A
 
 - **`major`**: a major or unparseable version bump, or a bump type not in `autoMergeTypes`.
 - **`ai-fix`**: a PR with a commit that is not Dependabot's, usually a fix the fixer pushed.
+- **`conflict fix`**: the fixer resolved the PR's merge conflicts (step 3 of [the ladder](#stuck-pull-requests)).
+
+### Conflicts
+
+Shown only while a Dependabot PR is stuck. Each row has a `conflict` or `behind` chip, the repository, PR number and title (linked), and where the PR is on the ladder, for example "rebase requested 3h 0m ago · recreate in 21h 0m", "AI fix blocked (fixer disabled)" or "AI fix pushed 2h 0m ago · awaiting approval". For a conflict, the files that conflict fold out below: the first 20, then "+N more".
 
 ### Repos
 

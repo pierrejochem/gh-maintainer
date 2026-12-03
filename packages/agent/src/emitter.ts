@@ -1,4 +1,4 @@
-import type { AgentEvent, EventType } from '@ghm/core';
+import type { AgentEvent, ConflictState, EventType } from '@ghm/core';
 
 export interface Emitter {
   emit(type: EventType, repo: string | undefined, data: object): void;
@@ -166,6 +166,23 @@ export interface ServerMeta {
   lastFixAttempt(repo: string, pr: number): Promise<string | null>;
   /** ISO timestamp of the last local scan for this repo, or null if none. */
   lastLocalScan(repo: string): Promise<string | null>;
+  /** Ladder state of every stuck PR of a repo by PR number; 'unavailable' = the server could not tell (take no ladder action). */
+  conflictStates(repo: string): Promise<Map<number, ConflictState> | 'unavailable'>;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The body of GET /conflicts/:repo/:pr, or null when it is not a valid ConflictState. */
+function toConflictState(v: unknown): ConflictState | null {
+  if (!isRecord(v)) return null;
+  const { stuckSince, step, stepAt, headSha, baseSha, files } = v;
+  if (typeof stuckSince !== 'string' || typeof headSha !== 'string' || typeof baseSha !== 'string') return null;
+  if (step !== 0 && step !== 1 && step !== 2 && step !== 3) return null;
+  if (stepAt !== null && typeof stepAt !== 'string') return null;
+  if (files !== null && !(Array.isArray(files) && files.every((f) => typeof f === 'string'))) return null;
+  const { filesTruncated } = v;
+  if (filesTruncated !== undefined && typeof filesTruncated !== 'boolean') return null;
+  return { stuckSince, step, stepAt, headSha, baseSha, files: files as string[] | null, ...(filesTruncated ? { filesTruncated: true } : {}) };
 }
 
 /**
@@ -203,6 +220,27 @@ export function createServerMeta(
         return await getField(`/fix-attempts/${encodeURIComponent(repo)}/${pr}`, 'lastAttemptAt');
       } catch {
         return new Date().toISOString();
+      }
+    },
+    async conflictStates(repo) {
+      try {
+        const { res, body } = await fetchWithTimeout(
+          fetchFn,
+          `${base}/conflicts/${encodeURIComponent(repo)}`,
+          { headers: { authorization: `Bearer ${token}` } },
+          timeoutMs,
+          (r) => (r.ok ? r.json() : Promise.resolve(undefined)),
+        );
+        if (!res.ok || !isRecord(body) || !isRecord(body.conflicts)) return 'unavailable';
+        const out = new Map<number, ConflictState>();
+        for (const [k, v] of Object.entries(body.conflicts)) {
+          const state = toConflictState(v);
+          if (!/^\d+$/.test(k) || state === null) return 'unavailable';
+          out.set(Number(k), state);
+        }
+        return out;
+      } catch {
+        return 'unavailable';
       }
     },
     async lastLocalScan(repo) {

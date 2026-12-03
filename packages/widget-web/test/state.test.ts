@@ -19,6 +19,7 @@ describe('fromSnapshot', () => {
       repos: [{ name: 'a', status: 'ok', lastRunId: 'run-1' }],
       approvals: [{ id: 'a#1', repo: 'a', pr: 1, title: 'Bump', url: 'u', reason: 'major', status: 'open' }],
       findings: [finding],
+      conflicts: [],
       lastEventId: 42,
       dryRun: true,
       recentEvents: [],
@@ -36,7 +37,7 @@ describe('fromSnapshot', () => {
   });
 
   test('reposDone is [] when the snapshot run is not running; stays unknown mid-run until run.started', () => {
-    const snap = (status: 'running' | 'finished'): StateSnapshot => ({ run: { id: 'r', status, startedAt: 't' }, repos: [], approvals: [], findings: [], lastEventId: 0, dryRun: false, recentEvents: [] });
+    const snap = (status: 'running' | 'finished'): StateSnapshot => ({ run: { id: 'r', status, startedAt: 't' }, repos: [], approvals: [], findings: [], conflicts: [], lastEventId: 0, dryRun: false, recentEvents: [] });
     expect(fromSnapshot(snap('finished')).reposDone).toEqual([]);
     let s = applyEvent(fromSnapshot(snap('running')), ev('repo.done', { status: 'ok' }, 'a'));
     expect(s.reposDone).toBeNull();
@@ -48,7 +49,7 @@ describe('fromSnapshot', () => {
 describe('fromSnapshot feed', () => {
   test('seeds the feed from recentEvents (newest first, capped at 100)', () => {
     const recent = Array.from({ length: 120 }, (_, i) => ev('pr.pending', { pr: 1 }, 'r', { id: 200 - i }));
-    const s = fromSnapshot({ run: null, repos: [], approvals: [], findings: [], lastEventId: 200, dryRun: false, recentEvents: recent });
+    const s = fromSnapshot({ run: null, repos: [], approvals: [], findings: [], conflicts: [], lastEventId: 200, dryRun: false, recentEvents: recent });
     expect(s.feed).toHaveLength(100);
     expect(s.feed[0]!.id).toBe(200);
     expect(s.feed[99]!.id).toBe(101);
@@ -108,7 +109,7 @@ describe('applyEvent', () => {
   });
 
   test('repo.started sets pending only for an unseen repo; repo.done / repo.error update it', () => {
-    let s = fromSnapshot({ run: null, repos: [{ name: 'seen', status: 'ok', lastRunId: 'old' }], approvals: [], findings: [], lastEventId: 0, dryRun: false, recentEvents: [] });
+    let s = fromSnapshot({ run: null, repos: [{ name: 'seen', status: 'ok', lastRunId: 'old' }], approvals: [], findings: [], conflicts: [], lastEventId: 0, dryRun: false, recentEvents: [] });
     s = apply(s, ev('run.started'), ev('repo.started', {}, 'seen'), ev('repo.started', {}, 'new'));
     expect(s.repos.seen!.status).toBe('ok');
     expect(s.repos.new!.status).toBe('pending');
@@ -186,5 +187,77 @@ describe('applyEvent', () => {
     const frozen = structuredClone(s);
     apply(s, ev('pr.merged', { pr: 1 }, 'r'), ev('repo.started', {}, 'z'));
     expect(s).toEqual(frozen);
+  });
+});
+
+describe('conflicts', () => {
+  const SINCE = '2026-12-01T00:00:00.000Z';
+  const data = (over: Record<string, unknown> = {}) => ({
+    pr: 4, title: 'Bump a', url: 'https://github.com/o/r/pull/4', state: 'dirty', files: ['x'], step: 0,
+    stuckSince: SINCE, nextStep: null, nextStepAt: null, headSha: 'h', baseSha: 'b', ...over,
+  });
+  const stuck = (over: Record<string, unknown> = {}, repo = 'r', o: Partial<StoredEvent> = {}) => ev('pr.conflict', data(over), repo, o);
+
+  test('fromSnapshot indexes conflicts by id', () => {
+    const row = { ...data(), id: 'r#4', repo: 'r', stepAt: null, runId: 'run-1', updatedAt: SINCE } as never;
+    const s = fromSnapshot({ run: null, repos: [], approvals: [], findings: [], conflicts: [row], lastEventId: 1, dryRun: false, recentEvents: [] });
+    expect(Object.keys(s.conflicts)).toEqual(['r#4']);
+  });
+
+  test('pr.conflict upserts but keeps a known stuckSince, step and stepAt', () => {
+    let s = apply(emptyState(), stuck(), ev('pr.rebase_requested', { pr: 4, command: 'rebase' }, 'r', { ts: '2026-12-01T01:00:00.000Z' }));
+    expect(s.conflicts['r#4']).toMatchObject({ step: 1, stepAt: '2026-12-01T01:00:00.000Z', runId: 'run-1' });
+    s = apply(s, stuck({ stuckSince: '2026-12-09T00:00:00.000Z', step: 0, files: ['y'] }, 'r', { runId: 'run-2' }));
+    expect(s.conflicts['r#4']).toMatchObject({ stuckSince: SINCE, step: 1, files: ['y'], runId: 'run-2' });
+  });
+
+  test('recreate → step 2; conflict fix events → step 3; a checks fix changes nothing', () => {
+    let s = apply(emptyState(), stuck(), ev('pr.rebase_requested', { pr: 4, command: 'recreate' }, 'r'));
+    expect(s.conflicts['r#4']?.step).toBe(2);
+    s = apply(s, ev('pr.fix_pushed', { pr: 4, sha: 'x' }, 'r'));
+    expect(s.conflicts['r#4']?.step).toBe(2);
+    s = apply(s, ev('pr.fix_failed', { pr: 4, kind: 'conflict' }, 'r'));
+    expect(s.conflicts['r#4']?.step).toBe(3);
+  });
+
+  test('pr.conflict_resolved and pr.merged remove the entry', () => {
+    const s = apply(emptyState(), stuck(), stuck({ pr: 5 }), ev('pr.conflict_resolved', { pr: 4 }, 'r'), ev('pr.merged', { pr: 5 }, 'r'));
+    expect(s.conflicts).toEqual({});
+  });
+
+  test('repo.dependabot_prs prunes conflicts of PRs no longer open; repo.done prunes nothing', () => {
+    let s = apply(emptyState(), stuck(), stuck({ pr: 5 }), stuck({}, 'other'));
+    s = apply(s, ev('repo.done', { status: 'pending' }, 'r', { runId: 'run-2' }));
+    expect(Object.keys(s.conflicts)).toHaveLength(3);
+    s = apply(s, ev('repo.dependabot_prs', { prs: [5] }, 'r', { runId: 'run-2' }));
+    expect(Object.keys(s.conflicts).sort()).toEqual(['other#4', 'r#5']);
+  });
+
+  test('malformed pr.conflict is ignored, as on the server', () => {
+    const bad = [
+      { state: 'weird' }, { files: 'x' }, { headSha: undefined }, { baseSha: 3 }, { nextStep: 'explode' },
+      { nextStepAt: 5 }, { blocked: 1 }, { url: undefined },
+    ];
+    expect(apply(emptyState(), ...bad.map((b) => stuck(b))).conflicts).toEqual({});
+  });
+
+  test('blocked comes from each pr.conflict; fix events record the outcome', () => {
+    let s = apply(emptyState(), stuck({ blocked: 'cooldown' }));
+    expect(s.conflicts['r#4']?.blocked).toBe('cooldown');
+    s = apply(s, stuck(), ev('pr.fix_pushed', { pr: 4, sha: 'x', kind: 'conflict' }, 'r'));
+    expect(s.conflicts['r#4']).toMatchObject({ step: 3, fixOutcome: 'pushed' });
+    expect(s.conflicts['r#4']).not.toHaveProperty('blocked');
+    s = apply(s, ev('pr.fix_failed', { pr: 4, kind: 'conflict' }, 'r'));
+    expect(s.conflicts['r#4']?.fixOutcome).toBe('failed');
+  });
+
+  test('a later ai-fix request keeps the conflict-fix reason', () => {
+    const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
+    expect(apply(emptyState(), req('conflict-fix'), req('ai-fix')).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
+  });
+
+  test('approval.requested accepts conflict-fix', () => {
+    const s = apply(emptyState(), ev('approval.requested', { pr: 4, title: 't', url: 'u', reason: 'conflict-fix' }, 'r'));
+    expect(s.approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
   });
 });

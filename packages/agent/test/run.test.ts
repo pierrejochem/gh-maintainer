@@ -8,6 +8,7 @@ import {
   loadConfig,
   type BranchInfo,
   type Config,
+  type ConflictState,
   type EventType,
   type Finding,
   type HygieneInput,
@@ -146,6 +147,8 @@ const pr = (number: number, over: Partial<PrSnapshot> = {}): PrSnapshot => ({
   conflict: false,
   mergeableState: 'clean',
   headSha: `head-${number}`,
+  baseRef: 'main',
+  baseSha: 'base-sha',
   foreignCommits: false,
   createdAt: '2026-01-01T00:00:00Z',
   ...over,
@@ -167,6 +170,7 @@ interface Setup {
   scanFindings?: Finding[];
   now?: () => Date;
   rate?: () => number;
+  conflictFiles?: RunDeps['conflictFiles'];
 }
 
 function setup(fixtures: RepoFixture[], s: Setup = {}) {
@@ -176,6 +180,7 @@ function setup(fixtures: RepoFixture[], s: Setup = {}) {
   const meta: ServerMeta = {
     lastFixAttempt: vi.fn(async () => null),
     lastLocalScan: vi.fn(async () => ago(1 * HOUR)),
+    conflictStates: vi.fn(async () => new Map<number, ConflictState>()),
     ...s.meta,
   };
   const fix = vi.fn(async () => s.fix ?? ({ status: 'pushed', sha: 'fixsha' } as FixResult));
@@ -186,6 +191,7 @@ function setup(fixtures: RepoFixture[], s: Setup = {}) {
     clonedDirs.push(dir);
     return dir;
   });
+  const conflictFiles = vi.fn(s.conflictFiles ?? (async () => ({ files: ['pnpm-lock.yaml'], truncated: false })));
   const deps: RunDeps = {
     gh,
     cfg,
@@ -194,10 +200,11 @@ function setup(fixtures: RepoFixture[], s: Setup = {}) {
     fix: fix as unknown as RunDeps['fix'],
     scan: scan as unknown as RunDeps['scan'],
     clone,
+    conflictFiles,
     now: s.now ?? (() => NOW),
     token: TOKEN,
   };
-  return { deps, events, reads, writes, fix, scan, clone, clonedDirs, meta };
+  return { deps, events, reads, writes, fix, scan, clone, clonedDirs, meta, conflictFiles };
 }
 
 const ofType = (events: Ev[], type: EventType, repo?: string) =>
@@ -384,13 +391,6 @@ describe('runAll: dependabot module', () => {
     expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('pending');
   });
 
-  test('conflict comments @dependabot rebase', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(4, { conflict: true })] }]);
-    await runAll(t.deps);
-    expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
-    expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4 });
-  });
-
   test('fix cooldown: lastFixAttempt 2h ago → no fix call, pr.pending reason cooldown', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [pr(5, { checks: 'failure' })] }], {
       meta: { lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
@@ -471,7 +471,7 @@ describe('runAll: dry run', () => {
       [
         {
           summary: { name: 'a' },
-          prs: [pr(1), pr(2, { conflict: true })],
+          prs: [pr(1), pr(2, { conflict: true, mergeable: false, mergeableState: 'dirty' })],
           branches: [branch('old', { prState: 'merged' })],
         },
       ],
@@ -483,13 +483,15 @@ describe('runAll: dry run', () => {
       { type: 'action.would_merge', repo: 'a', data: { pr: 1, method: 'squash', sha: 'head-1' } },
     ]);
     expect(ofType(t.events, 'action.would_comment')[0]?.data).toMatchObject({ pr: 2, body: '@dependabot rebase' });
+    // The stuck PR is still reported; the stored step does not advance in dry run.
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ pr: 2, step: 0 });
     expect(ofType(t.events, 'action.would_delete_branch')[0]?.data).toEqual({ branch: 'old' });
     expect(ofType(t.events, 'run.started')[0]?.data).toEqual({ dryRun: true });
     // The would_* events are the record: no outcome events, nothing counted.
     expect(ofType(t.events, 'pr.merged')).toEqual([]);
     expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
     expect(ofType(t.events, 'branch.deleted')).toEqual([]);
-    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 });
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'pending', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 });
     expect(ofType(t.events, 'run.finished')[0]?.data).toMatchObject({ merged: 0, branchesDeleted: 0 });
   });
 
@@ -757,6 +759,7 @@ describe('runAll: event order', () => {
     }
     expect(ev.filter((e) => e.repo === 'a').map((e) => e.type)).toEqual([
       'repo.started',
+      'repo.dependabot_prs',
       'pr.merged',
       'branch.deleted',
       'repo.findings',
@@ -921,5 +924,207 @@ describe('runAll: final fix wave', () => {
     const msg = String(ofType(t.events, 'repo.error', 'b')[0]?.data.message);
     expect(msg).not.toContain(EV);
     expect(msg).toContain('***');
+  });
+});
+
+describe('runAll: conflict ladder', () => {
+  const SINCE = '2026-11-27T00:00:00.000Z';
+  const dirty = (n: number, over: Partial<PrSnapshot> = {}) => pr(n, { conflict: true, mergeable: false, mergeableState: 'dirty', ...over });
+  const stored = (step: 0 | 1 | 2 | 3, over: Partial<ConflictState> = {}): ConflictState => ({
+    stuckSince: SINCE,
+    step,
+    stepAt: step === 0 ? null : SINCE,
+    headSha: 'head-4',
+    baseSha: 'base-sha',
+    files: ['stored.json'],
+    ...over,
+  });
+  /** Server state for PR 4 (null = not stuck). */
+  const states = (st: ConflictState | null | 'unavailable') => vi.fn(async () => (st === 'unavailable' ? st : new Map(st ? [[4, st]] : [])));
+  const withState = (st: ConflictState | null | 'unavailable') => ({ meta: { conflictStates: states(st) } });
+  const URL4 = 'https://github.com/pierrejochem/a/pull/4';
+
+  test('the ladder state is read once per repo, and not at all without Dependabot PRs', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4), pr(5), pr(6)] }, { summary: { name: 'b' } }]);
+    await runAll(t.deps);
+    expect(t.meta.conflictStates).toHaveBeenCalledTimes(1);
+    expect(t.meta.conflictStates).toHaveBeenCalledWith('a');
+  });
+
+  test('a reused file list keeps the stored truncation flag', async () => {
+    const files = Array.from({ length: 200 }, (_, i) => `f${i}`);
+    const exact = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(1 * HOUR), files })));
+    await runAll(exact.deps);
+    expect(ofType(exact.events, 'pr.conflict')[0]?.data).not.toHaveProperty('filesTruncated');
+    const cut = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(1 * HOUR), files, filesTruncated: true })));
+    await runAll(cut.deps);
+    expect(ofType(cut.events, 'pr.conflict')[0]?.data).toMatchObject({ filesTruncated: true });
+  });
+
+  test('the open Dependabot PR numbers are reported before any PR is handled', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4), pr(7)] }]);
+    await runAll(t.deps);
+    expect(ofType(t.events, 'repo.dependabot_prs')[0]?.data).toEqual({ prs: [4, 7] });
+    const types = t.events.map((e) => e.type);
+    expect(types.indexOf('repo.dependabot_prs')).toBeLessThan(types.indexOf('pr.conflict'));
+  });
+
+  test('newly dirty PR: pr.conflict with files first, then @dependabot rebase once', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }]);
+    await runAll(t.deps);
+    expect(t.conflictFiles).toHaveBeenCalledWith('a', 'dependabot/npm/pr-4', 'main');
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toEqual({
+      pr: 4, title: pr(4).title, url: URL4, state: 'dirty', files: ['pnpm-lock.yaml'], step: 0,
+      stuckSince: NOW.toISOString(), nextStep: null, nextStepAt: null, headSha: 'head-4', baseSha: 'base-sha',
+    });
+    expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
+    expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4, command: 'rebase' });
+    const types = t.events.map((e) => e.type);
+    expect(types.indexOf('pr.conflict')).toBeLessThan(types.indexOf('pr.rebase_requested'));
+    expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('pending');
+  });
+
+  test('step 1 before 24h waits and reports the next step', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(3 * HOUR) })));
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ step: 1, nextStep: 'recreate', nextStepAt: new Date(NOW.getTime() + 21 * HOUR).toISOString() });
+  });
+
+  test('step 1 after 24h comments @dependabot recreate', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(25 * HOUR) })));
+    await runAll(t.deps);
+    expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot recreate'] }]);
+    expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4, command: 'recreate' });
+  });
+
+  test('step 2 after 48h runs the conflict fix and requests conflict-fix approval', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(2, { stuckSince: ago(49 * HOUR) })));
+    await runAll(t.deps);
+    expect(t.fix).toHaveBeenCalledWith(expect.objectContaining({ pr: 4, mode: 'conflict', baseRef: 'main', headRef: 'dependabot/npm/pr-4', logs: '' }));
+    expect(ofType(t.events, 'pr.fix_pushed')[0]?.data).toEqual({ pr: 4, sha: 'fixsha', kind: 'conflict' });
+    expect(ofType(t.events, 'approval.requested')[0]?.data).toEqual({ pr: 4, title: pr(4).title, url: URL4, reason: 'conflict-fix' });
+    expect(t.writes).toEqual([]);
+  });
+
+  test('a failed conflict fix emits pr.fix_failed with kind conflict', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { ...withState(stored(2, { stuckSince: ago(49 * HOUR) })), fix: { status: 'error', summary: 'nope' } });
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.fix_failed')[0]?.data).toEqual({ pr: 4, status: 'error', summary: 'nope', kind: 'conflict' });
+    expect(ofType(t.events, 'approval.requested')).toEqual([]);
+  });
+
+  test('step 3 fix is gated by the fixer settings, and pr.conflict says why', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { ...withState(stored(2, { stuckSince: ago(49 * HOUR) })), cfg: 'dryRun: false\nfixer: {enabled: false}' });
+    await runAll(t.deps);
+    expect(t.fix).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ pr: 4, blocked: 'fixer disabled' });
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'fixer disabled' });
+  });
+
+  test('an unblocked fix carries no blocked field and checks the cooldown once', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(2, { stuckSince: ago(49 * HOUR) })));
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).not.toHaveProperty('blocked');
+    expect(t.meta.lastFixAttempt).toHaveBeenCalledTimes(1);
+    expect(t.fix).toHaveBeenCalledOnce();
+  });
+
+  test('still stuck at step 3: the fix is retried only after the fixer cooldown', async () => {
+    const recent = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
+      meta: { conflictStates: states(stored(3)), lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
+    });
+    await runAll(recent.deps);
+    expect(recent.fix).not.toHaveBeenCalled();
+    expect(ofType(recent.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'cooldown' });
+    const old = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
+      meta: { conflictStates: states(stored(3)), lastFixAttempt: vi.fn(async () => ago(25 * HOUR)) },
+    });
+    await runAll(old.deps);
+    expect(old.fix).toHaveBeenCalledWith(expect.objectContaining({ mode: 'conflict' }));
+  });
+
+  test('a dirty PR with foreign commits goes straight to the conflict fix', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4, { foreignCommits: true })] }]);
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(t.fix).toHaveBeenCalledWith(expect.objectContaining({ mode: 'conflict' }));
+  });
+
+  test('behind PR: no test merge, files []', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(4, { mergeableState: 'behind' })] }]);
+    await runAll(t.deps);
+    expect(t.conflictFiles).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ state: 'behind', files: [] });
+    expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
+  });
+
+  test('unchanged head and base reuse the stored files', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(1 * HOUR) })));
+    await runAll(t.deps);
+    expect(t.conflictFiles).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ files: ['stored.json'] });
+  });
+
+  test('a moved head re-runs the test merge', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(1, { stuckSince: ago(1 * HOUR), headSha: 'old' })));
+    await runAll(t.deps);
+    expect(t.conflictFiles).toHaveBeenCalledOnce();
+  });
+
+  test('a merge-tree failure still advances the ladder, with a scrubbed filesError', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
+      conflictFiles: async () => {
+        throw new Error(`clone failed for x-access-token:${TOKEN}@github.com`);
+      },
+    });
+    await runAll(t.deps);
+    const d = ofType(t.events, 'pr.conflict')[0]?.data as { files: unknown; filesError: string };
+    expect(d.files).toBeNull();
+    expect(d.filesError).not.toContain(TOKEN);
+    expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
+  });
+
+  test('truncated file lists are flagged', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { conflictFiles: async () => ({ files: ['a'], truncated: true }) });
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ files: ['a'], filesTruncated: true });
+  });
+
+  test('status server unavailable: no comment, no fix, pending reason', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState('unavailable'));
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(t.fix).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'pr.conflict')).toEqual([]);
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 4, title: pr(4).title, reason: 'conflict state unavailable' });
+  });
+
+  test('a previously stuck PR that is now clean emits pr.conflict_resolved and is handled normally', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(4)] }], withState(stored(1)));
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.conflict_resolved')[0]?.data).toEqual({ pr: 4, title: pr(4).title });
+    expect(t.writes.map((w) => w.op)).toEqual(['mergePr']);
+  });
+
+  test('a clean PR that was never stuck emits no conflict_resolved', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(4)] }]);
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.conflict_resolved')).toEqual([]);
+  });
+
+  test('mergeable null on a stuck PR: no resolution, no step', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(4, { mergeable: null, mergeableState: 'unknown' })] }], withState(stored(1)));
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.conflict_resolved')).toEqual([]);
+    expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
+  });
+
+  test('dry run: would_comment, no step event', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { cfg: 'dryRun: true' });
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'action.would_comment')[0]?.data).toMatchObject({ pr: 4, body: '@dependabot rebase' });
+    expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
   });
 });

@@ -2,7 +2,7 @@ import type { AgentEvent, Finding, FindingSource, StoredEvent } from '@ghm/core'
 import { findingId } from '@ghm/core';
 import { beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
-import { getState, ingest, lastFixAttempt, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
+import { getState, repoConflicts, ingest, lastFixAttempt, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
 
 const RUN1 = '2026-11-28T10:00:00.000Z';
 const RUN2 = '2026-11-28T12:00:00.000Z';
@@ -44,7 +44,7 @@ test('every event is stored and published with increasing ids', () => {
 });
 
 test('empty database yields an empty snapshot', () => {
-  expect(getState(db)).toEqual({ run: null, repos: [], approvals: [], findings: [], lastEventId: 0, dryRun: false, recentEvents: [] });
+  expect(getState(db)).toEqual({ run: null, repos: [], approvals: [], findings: [], conflicts: [], lastEventId: 0, dryRun: false, recentEvents: [] });
 });
 
 describe('snapshot dryRun and recentEvents', () => {
@@ -333,4 +333,141 @@ test('pruneEvents deletes 31-day-old events and keeps 29-day-old ones', () => {
   expect(rows('SELECT ts FROM events')).toEqual([{ ts: daysAgo(29) }]);
   expect(pruneEvents(db, now, 10)).toBe(1);
   expect(getState(db).lastEventId).toBe(2); // AUTOINCREMENT ids never go backwards
+});
+
+describe('conflicts', () => {
+  const T0 = '2026-12-01T00:00:00.000Z';
+  const conflict = (over: Record<string, unknown> = {}) => ({
+    pr: 4,
+    title: 'Bump a from 1.0.0 to 1.0.1',
+    url: 'https://github.com/o/r/pull/4',
+    state: 'dirty',
+    files: ['pnpm-lock.yaml'],
+    step: 0,
+    stuckSince: T0,
+    nextStep: null,
+    nextStepAt: null,
+    headSha: 'h1',
+    baseSha: 'b1',
+    ...over,
+  });
+  const at = (ts: string, runId = RUN1) => ({ ts, runId });
+  const conflicts = () => getState(db).conflicts;
+
+  test('pr.conflict inserts a row that appears in the state', () => {
+    run([ev('pr.conflict', conflict(), 'r')]);
+    expect(conflicts()).toEqual([
+      { ...conflict(), id: 'r#4', repo: 'r', stepAt: null, runId: RUN1, updatedAt: '2026-11-28T10:00:01.000Z' },
+    ]);
+    expect(repoConflicts(db, 'r')).toEqual({ 4: { stuckSince: T0, step: 0, stepAt: null, headSha: 'h1', baseSha: 'b1', files: ['pnpm-lock.yaml'] } });
+    expect(repoConflicts(db, 'other')).toEqual({});
+    run([ev('pr.conflict', conflict({ pr: 6, filesTruncated: true }), 'r')]);
+    expect(repoConflicts(db, 'r')[6]?.filesTruncated).toBe(true);
+  });
+
+  test('a repeated pr.conflict keeps stuckSince and step but updates the rest', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.rebase_requested', { pr: 4, command: 'rebase' }, 'r', at('2026-12-01T01:00:00.000Z'))]);
+    run([ev('pr.conflict', conflict({ stuckSince: '2026-12-02T00:00:00.000Z', step: 0, files: ['a', 'b'], headSha: 'h2', filesTruncated: true }), 'r', at('2026-12-02T00:00:00.000Z', RUN2))]);
+    const [c] = conflicts();
+    expect(c).toMatchObject({ stuckSince: T0, step: 1, stepAt: '2026-12-01T01:00:00.000Z', files: ['a', 'b'], filesTruncated: true, headSha: 'h2', runId: RUN2 });
+  });
+
+  test('rebase_requested sets step 1, recreate step 2; a missing command counts as rebase', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.rebase_requested', { pr: 4 }, 'r')]);
+    expect(conflicts()[0]?.step).toBe(1);
+    run([ev('pr.rebase_requested', { pr: 4, command: 'recreate' }, 'r', at('2026-12-02T00:00:00.000Z'))]);
+    expect(conflicts()[0]).toMatchObject({ step: 2, stepAt: '2026-12-02T00:00:00.000Z' });
+  });
+
+  test('rebase_requested without a row inserts nothing', () => {
+    run([ev('pr.rebase_requested', { pr: 9, command: 'rebase' }, 'r')]);
+    expect(conflicts()).toEqual([]);
+  });
+
+  test('conflict fix_pushed / fix_failed set step 3; a checks fix leaves the step', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.fix_pushed', { pr: 4, sha: 's' }, 'r')]);
+    expect(conflicts()[0]?.step).toBe(0);
+    run([ev('pr.fix_failed', { pr: 4, status: 'error', summary: 'x', kind: 'conflict' }, 'r')]);
+    expect(conflicts()[0]?.step).toBe(3);
+    expect(lastFixAttempt(db, 'r', 4)).not.toBeNull();
+  });
+
+  test('a dry-run conflict fix counts for the cooldown but does not advance the step', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('action.would_push_fix', { pr: 4, summary: 'dry-run', kind: 'conflict' }, 'r')]);
+    expect(conflicts()[0]?.step).toBe(0);
+    expect(lastFixAttempt(db, 'r', 4)).not.toBeNull();
+  });
+
+  test('blocked is updated by each pr.conflict; conflict fix events record the outcome', () => {
+    run([ev('pr.conflict', conflict({ blocked: 'cooldown' }), 'r')]);
+    expect(conflicts()[0]?.blocked).toBe('cooldown');
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.fix_pushed', { pr: 4, sha: 's', kind: 'conflict' }, 'r')]);
+    expect(conflicts()[0]).toMatchObject({ step: 3, fixOutcome: 'pushed' });
+    expect(conflicts()[0]).not.toHaveProperty('blocked');
+    run([ev('pr.fix_failed', { pr: 4, status: 'error', summary: 'x', kind: 'conflict' }, 'r')]);
+    expect(conflicts()[0]?.fixOutcome).toBe('failed');
+  });
+
+  test('pr.conflict with a non-string blocked is rejected', () => {
+    run([ev('pr.conflict', conflict({ blocked: 3 }), 'r')]);
+    expect(conflicts()).toEqual([]);
+  });
+
+  test('pr.conflict_resolved and pr.merged delete the row', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.conflict', conflict({ pr: 5 }), 'r'), ev('pr.conflict_resolved', { pr: 4, title: 't' }, 'r'), ev('pr.merged', { pr: 5, title: 't' }, 'r')]);
+    expect(conflicts()).toEqual([]);
+  });
+
+  test('repo.dependabot_prs prunes rows of PRs that are no longer open', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.conflict', conflict({ pr: 5 }), 'r'), ev('pr.conflict', conflict(), 'other')]);
+    run([ev('repo.dependabot_prs', { prs: [5, 9] }, 'r', { runId: RUN2 })]);
+    expect(conflicts().map((c) => c.id).sort()).toEqual(['other#4', 'r#5']);
+  });
+
+  test('a stuck PR not re-reported in a run keeps its row (mergeable null, rate limit, error)', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.rebase_requested', { pr: 4, command: 'rebase' }, 'r')]);
+    run([ev('repo.dependabot_prs', { prs: [4] }, 'r', { runId: RUN2 }), ev('repo.done', { status: 'pending' }, 'r', { runId: RUN2 })]);
+    expect(conflicts()[0]).toMatchObject({ id: 'r#4', step: 1, stuckSince: T0 });
+  });
+
+  test('malformed repo.dependabot_prs prunes nothing', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('repo.dependabot_prs', { prs: 'x' }, 'r')]);
+    expect(conflicts()).toHaveLength(1);
+  });
+
+  test('conflicts are ordered by stuckSince', () => {
+    run([ev('pr.conflict', conflict({ pr: 1, stuckSince: '2026-12-03T00:00:00.000Z' }), 'r'), ev('pr.conflict', conflict({ pr: 2 }), 'r')]);
+    expect(conflicts().map((c) => c.pr)).toEqual([2, 1]);
+  });
+
+  test.each([
+    ['bad state', { state: 'weird' }],
+    ['bad step', { step: 7 }],
+    ['bad files', { files: [1] }],
+    ['missing url', { url: undefined }],
+    ['missing stuckSince', { stuckSince: undefined }],
+  ])('malformed pr.conflict (%s) changes nothing', (_n, over) => {
+    run([ev('pr.conflict', conflict(over), 'r')]);
+    expect(conflicts()).toEqual([]);
+  });
+
+  test('a later ai-fix request keeps the conflict-fix reason', () => {
+    const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
+    run([req('conflict-fix'), req('ai-fix')]);
+    expect(getState(db).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
+  });
+
+  test('a rejected conflict-fix stays rejected when the next run asks again as ai-fix', () => {
+    const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
+    run([req('conflict-fix'), ev('approval.rejected', { pr: 4, reason: 'no' }, 'r')]);
+    published = [];
+    run([req('ai-fix')]);
+    expect(getState(db).approvals).toEqual([]);
+    expect(published[0]?.data).toMatchObject({ ignored: true });
+  });
+
+  test('approval.requested accepts reason conflict-fix', () => {
+    run([ev('approval.requested', { pr: 4, title: 't', url: 'u', reason: 'conflict-fix' }, 'r')]);
+    expect(getState(db).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
+  });
 });

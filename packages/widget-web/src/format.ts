@@ -1,4 +1,4 @@
-import type { StoredEvent } from '@ghm/core';
+import type { ConflictRow, StoredEvent } from '@ghm/core';
 
 /** "now", "42s", "5m", "3h 2m", "2d 4h". */
 export function formatAge(fromIso: string, now: number): string {
@@ -58,7 +58,9 @@ export function describeEvent(e: StoredEvent): string {
     case 'pr.pending':
       return `pending ${pr(d)}${d.reason ? ` (${PENDING_LABELS[text(d.reason)] ?? text(d.reason)})` : ''} ${text(d.title)}`;
     case 'pr.rebase_requested':
-      return `rebase requested ${pr(d)}`;
+      return `@dependabot ${d.command === 'recreate' ? 'recreate' : 'rebase'} requested ${pr(d)}`;
+    case 'pr.conflict_resolved':
+      return `conflict resolved ${pr(d)} ${text(d.title)}`;
     case 'pr.fix_pushed':
       return `fix pushed ${pr(d)}`;
     case 'pr.fix_failed':
@@ -81,4 +83,21 @@ export function describeEvent(e: StoredEvent): string {
       if (type.startsWith('action.would_')) return `would ${type.slice('action.would_'.length).replace(/_/g, ' ')} ${pr(d)}`.trim();
       return type;
   }
+}
+
+const STEP_DONE: Record<number, string> = { 1: 'rebase requested', 2: 'recreate requested', 3: 'AI fix attempted' };
+const NEXT_LABEL: Record<string, string> = { recreate: 'recreate', fix: 'AI fix' };
+
+/** Where a stuck PR is on the ladder: "rebase requested 3h 0m ago · recreate in 21h 0m". */
+export function ladderText(c: ConflictRow, now: number): string {
+  if (c.step === 0) return 'rebase pending';
+  const done = c.step === 3 && c.fixOutcome ? `AI fix ${c.fixOutcome}` : (STEP_DONE[c.step] ?? '');
+  const head = c.stepAt ? `${done} ${formatAge(c.stepAt, now)} ago` : done;
+  if (c.step === 3 && c.fixOutcome === 'pushed') return `${head} · awaiting approval`;
+  if (c.blocked) return `${head} · ${c.step === 3 ? 'retry' : 'AI fix'} blocked (${c.blocked})`;
+  if (!c.nextStep || !c.nextStepAt) return head;
+  const at = Date.parse(c.nextStepAt);
+  const label = NEXT_LABEL[c.nextStep] ?? c.nextStep;
+  const when = Number.isFinite(at) && at > now ? `in ${formatAge(new Date(now).toISOString(), at)}` : 'next run';
+  return `${head} · ${label} ${when}`;
 }

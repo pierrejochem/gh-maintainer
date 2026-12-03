@@ -66,7 +66,7 @@ class FakeEventSource implements EventSourceLike {
 }
 
 function snapshot(lastEventId: number, over: Partial<StateSnapshot> = {}): StateSnapshot {
-  return { run: null, repos: [], approvals: [], findings: [], lastEventId, dryRun: false, recentEvents: [], ...over };
+  return { run: null, repos: [], approvals: [], findings: [], conflicts: [], lastEventId, dryRun: false, recentEvents: [], ...over };
 }
 function stored(id: number, type = 'repo.started', repo = 'r'): StoredEvent {
   return { id, runId: 'run-1', ts: '2026-11-28T10:00:00.000Z', type: type as StoredEvent['type'], repo, data: {} };

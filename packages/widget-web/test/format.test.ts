@@ -34,7 +34,10 @@ describe('ladderText()', () => {
   test.each<[string, Partial<ConflictRow>, string]>([
     ['step 1 waiting for recreate', {}, 'rebase requested 3h 0m ago · recreate in 21h 0m'],
     ['step 2 waiting for fix', { step: 2, stepAt: '2026-12-01T03:00:00.000Z', nextStep: 'fix', nextStepAt: '2026-12-02T08:00:00.000Z' }, 'recreate requested 1d 0h ago · AI fix in 5h 0m'],
-    ['step 3', { step: 3, stepAt: '2026-12-02T01:00:00.000Z', nextStep: null, nextStepAt: null }, 'AI fix attempted 2h 0m ago'],
+    ['step 3, outcome unknown', { step: 3, stepAt: '2026-12-02T01:00:00.000Z', nextStep: null, nextStepAt: null }, 'AI fix attempted 2h 0m ago'],
+    ['step 3, fix pushed', { step: 3, stepAt: '2026-12-02T01:00:00.000Z', nextStep: null, nextStepAt: null, fixOutcome: 'pushed' }, 'AI fix pushed 2h 0m ago · awaiting approval'],
+    ['step 3, fix failed, retry in cooldown', { step: 3, stepAt: '2026-12-02T01:00:00.000Z', nextStep: null, nextStepAt: null, fixOutcome: 'failed', blocked: 'cooldown' }, 'AI fix failed 2h 0m ago · retry blocked (cooldown)'],
+    ['step 2, fix due but blocked', { step: 2, stepAt: '2026-12-01T03:00:00.000Z', nextStep: null, nextStepAt: null, blocked: 'fixer disabled' }, 'recreate requested 1d 0h ago · AI fix blocked (fixer disabled)'],
     ['step 0', { step: 0, stepAt: null, nextStep: null, nextStepAt: null }, 'rebase pending'],
     ['next step overdue', { nextStepAt: '2026-12-02T02:00:00.000Z' }, 'rebase requested 3h 0m ago · recreate next run'],
     ['ladder disabled', { nextStep: null, nextStepAt: null }, 'rebase requested 3h 0m ago'],

@@ -398,6 +398,21 @@ describe('conflicts', () => {
     expect(lastFixAttempt(db, 'r', 4)).not.toBeNull();
   });
 
+  test('blocked is updated by each pr.conflict; conflict fix events record the outcome', () => {
+    run([ev('pr.conflict', conflict({ blocked: 'cooldown' }), 'r')]);
+    expect(conflicts()[0]?.blocked).toBe('cooldown');
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.fix_pushed', { pr: 4, sha: 's', kind: 'conflict' }, 'r')]);
+    expect(conflicts()[0]).toMatchObject({ step: 3, fixOutcome: 'pushed' });
+    expect(conflicts()[0]).not.toHaveProperty('blocked');
+    run([ev('pr.fix_failed', { pr: 4, status: 'error', summary: 'x', kind: 'conflict' }, 'r')]);
+    expect(conflicts()[0]?.fixOutcome).toBe('failed');
+  });
+
+  test('pr.conflict with a non-string blocked is rejected', () => {
+    run([ev('pr.conflict', conflict({ blocked: 3 }), 'r')]);
+    expect(conflicts()).toEqual([]);
+  });
+
   test('pr.conflict_resolved and pr.merged delete the row', () => {
     run([ev('pr.conflict', conflict(), 'r'), ev('pr.conflict', conflict({ pr: 5 }), 'r'), ev('pr.conflict_resolved', { pr: 4, title: 't' }, 'r'), ev('pr.merged', { pr: 5, title: 't' }, 'r')]);
     expect(conflicts()).toEqual([]);

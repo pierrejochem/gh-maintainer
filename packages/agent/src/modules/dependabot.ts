@@ -40,15 +40,24 @@ function fixerAllowed(ctx: ModuleContext): boolean {
   return enabled && (repos === undefined || repos.includes(ctx.repo));
 }
 
+/** Why the fixer cannot run on `pr` now (a pr.pending reason), or null when it can. */
+async function fixBlocker(ctx: ModuleContext, pr: PrSnapshot): Promise<string | null> {
+  if (!fixerAllowed(ctx)) return 'fixer disabled';
+  if (ctx.now().getTime() - ctx.runStart.getTime() > RUN_FIX_CUTOFF_MS) return 'time budget';
+  if (inCooldown(ctx, await ctx.meta.lastFixAttempt(ctx.repo, pr.number))) return 'cooldown';
+  return null;
+}
+
 /**
  * Runs the fixer on a PR: 'checks' fixes failing CI, 'conflict' merges the base
  * in and resolves the conflicts. Gated by fixer.enabled/repos, the run's time
  * budget and the per-PR cooldown. A pushed fix always goes to a human.
  */
-async function fixPr(ctx: ModuleContext, pr: PrSnapshot, mode: 'checks' | 'conflict' = 'checks'): Promise<void> {
-  if (!fixerAllowed(ctx)) return pending(ctx, pr, 'fixer disabled');
-  if (ctx.now().getTime() - ctx.runStart.getTime() > RUN_FIX_CUTOFF_MS) return pending(ctx, pr, 'time budget');
-  if (inCooldown(ctx, await ctx.meta.lastFixAttempt(ctx.repo, pr.number))) return pending(ctx, pr, 'cooldown');
+async function fixPr(ctx: ModuleContext, pr: PrSnapshot, mode: 'checks' | 'conflict' = 'checks', gateChecked = false): Promise<void> {
+  if (!gateChecked) {
+    const blocked = await fixBlocker(ctx, pr);
+    if (blocked !== null) return pending(ctx, pr, blocked);
+  }
   const details = await ctx.gh.getPr(ctx.repo, pr.number);
   const conflict = mode === 'conflict';
   const logs = conflict ? '' : await ctx.gh.failedJobLogs(ctx.repo, pr.number, FIX_LOG_LINES);
@@ -115,6 +124,8 @@ async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: Conflic
   ctx.counts.pending = true;
   const files = await conflictFilesFor(ctx, pr, state, stuck);
   const d = decideConflict({ foreignCommits: pr.foreignCommits, stuck }, ctx.cfg.dependabot.conflicts, ctx.now());
+  // A due fix that the fixer gate stops is reported on pr.conflict, so the widget can say why.
+  const blocked = d.kind === 'fix' ? await fixBlocker(ctx, pr) : null;
   const data: PrConflictData = {
     pr: pr.number,
     title: pr.title,
@@ -125,6 +136,7 @@ async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: Conflic
     stuckSince: stuck?.stuckSince ?? ctx.now().toISOString(),
     nextStep: d.kind === 'wait' ? d.nextStep : null,
     nextStepAt: d.kind === 'wait' ? d.nextStepAt : null,
+    ...(blocked !== null ? { blocked } : {}),
     headSha: pr.headSha,
     baseSha: pr.baseSha,
   };
@@ -138,7 +150,7 @@ async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: Conflic
       if (!ctx.cfg.dryRun) ctx.emit('pr.rebase_requested', { pr: pr.number, command: d.kind });
       return;
     case 'fix':
-      return fixPr(ctx, pr, 'conflict');
+      return blocked !== null ? pending(ctx, pr, blocked) : fixPr(ctx, pr, 'conflict', true);
     case 'wait':
       return;
   }

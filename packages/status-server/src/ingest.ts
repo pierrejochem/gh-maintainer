@@ -192,7 +192,10 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       const pr = needPr(e);
       db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, pr, e.ts);
       // A dry run never advances the ladder (spec §4); it still counts for the cooldown above.
-      if (e.data.kind === 'conflict' && e.type !== 'action.would_push_fix') db.prepare('UPDATE conflicts SET step = 3, stepAt = ? WHERE id = ?').run(e.ts, `${repo}#${pr}`);
+      if (e.data.kind === 'conflict' && e.type !== 'action.would_push_fix') {
+        const outcome = e.type === 'pr.fix_pushed' ? 'pushed' : 'failed';
+        db.prepare('UPDATE conflicts SET step = 3, stepAt = ?, fixOutcome = ?, blocked = NULL WHERE id = ?').run(e.ts, outcome, `${repo}#${pr}`);
+      }
       return [];
     }
 
@@ -222,14 +225,15 @@ function applyConflict(db: Db, e: AgentEvent): void {
   if (!LADDER_STEPS.has(d.step)) fail(e, 'invalid step');
   if (!NEXT_STEPS.has(d.nextStep ?? null)) fail(e, 'invalid nextStep');
   if (d.nextStepAt !== undefined && d.nextStepAt !== null && typeof d.nextStepAt !== 'string') fail(e, 'invalid nextStepAt');
+  if (d.blocked !== undefined && typeof d.blocked !== 'string') fail(e, 'invalid blocked');
   const files = d.files;
   if (files !== null && !(Array.isArray(files) && files.every((f) => typeof f === 'string'))) fail(e, 'invalid files');
   db.prepare(
-    `INSERT INTO conflicts (id, repo, pr, title, url, state, files, filesTruncated, filesError, step, stuckSince, stepAt, nextStep, nextStepAt, headSha, baseSha, runId, updatedAt)
-     VALUES (@id, @repo, @pr, @title, @url, @state, @files, @filesTruncated, @filesError, @step, @stuckSince, NULL, @nextStep, @nextStepAt, @headSha, @baseSha, @runId, @ts)
+    `INSERT INTO conflicts (id, repo, pr, title, url, state, files, filesTruncated, filesError, step, stuckSince, stepAt, nextStep, nextStepAt, blocked, headSha, baseSha, runId, updatedAt)
+     VALUES (@id, @repo, @pr, @title, @url, @state, @files, @filesTruncated, @filesError, @step, @stuckSince, NULL, @nextStep, @nextStepAt, @blocked, @headSha, @baseSha, @runId, @ts)
      ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, state = excluded.state, files = excluded.files,
        filesTruncated = excluded.filesTruncated, filesError = excluded.filesError, nextStep = excluded.nextStep,
-       nextStepAt = excluded.nextStepAt, headSha = excluded.headSha, baseSha = excluded.baseSha, runId = excluded.runId, updatedAt = excluded.updatedAt`,
+       nextStepAt = excluded.nextStepAt, blocked = excluded.blocked, headSha = excluded.headSha, baseSha = excluded.baseSha, runId = excluded.runId, updatedAt = excluded.updatedAt`,
   ).run({
     id: `${repo}#${pr}`,
     repo,
@@ -244,6 +248,7 @@ function applyConflict(db: Db, e: AgentEvent): void {
     stuckSince,
     nextStep: d.nextStep ?? null,
     nextStepAt: typeof d.nextStepAt === 'string' ? d.nextStepAt : null,
+    blocked: typeof d.blocked === 'string' ? d.blocked : null,
     headSha,
     baseSha,
     runId: e.runId,

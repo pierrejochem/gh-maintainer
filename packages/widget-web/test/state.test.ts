@@ -233,8 +233,22 @@ describe('conflicts', () => {
     expect(Object.keys(s.conflicts).sort()).toEqual(['other#4', 'r#5']);
   });
 
-  test('malformed pr.conflict is ignored', () => {
-    expect(apply(emptyState(), stuck({ state: 'weird' }), stuck({ files: 'x' })).conflicts).toEqual({});
+  test('malformed pr.conflict is ignored, as on the server', () => {
+    const bad = [
+      { state: 'weird' }, { files: 'x' }, { headSha: undefined }, { baseSha: 3 }, { nextStep: 'explode' },
+      { nextStepAt: 5 }, { blocked: 1 }, { url: undefined },
+    ];
+    expect(apply(emptyState(), ...bad.map((b) => stuck(b))).conflicts).toEqual({});
+  });
+
+  test('blocked comes from each pr.conflict; fix events record the outcome', () => {
+    let s = apply(emptyState(), stuck({ blocked: 'cooldown' }));
+    expect(s.conflicts['r#4']?.blocked).toBe('cooldown');
+    s = apply(s, stuck(), ev('pr.fix_pushed', { pr: 4, sha: 'x', kind: 'conflict' }, 'r'));
+    expect(s.conflicts['r#4']).toMatchObject({ step: 3, fixOutcome: 'pushed' });
+    expect(s.conflicts['r#4']).not.toHaveProperty('blocked');
+    s = apply(s, ev('pr.fix_failed', { pr: 4, kind: 'conflict' }, 'r'));
+    expect(s.conflicts['r#4']?.fixOutcome).toBe('failed');
   });
 
   test('a later ai-fix request keeps the conflict-fix reason', () => {

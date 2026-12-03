@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS conflicts (
   stepAt TEXT,
   nextStep TEXT,
   nextStepAt TEXT,
+  blocked TEXT,
+  fixOutcome TEXT,
   headSha TEXT NOT NULL,
   baseSha TEXT NOT NULL,
   runId TEXT NOT NULL,
@@ -218,6 +220,8 @@ interface ConflictDbRow {
   stepAt: string | null;
   nextStep: ConflictRow['nextStep'];
   nextStepAt: string | null;
+  blocked: string | null;
+  fixOutcome: 'pushed' | 'failed' | null;
   headSha: string;
   baseSha: string;
   runId: string;
@@ -225,9 +229,11 @@ interface ConflictDbRow {
 }
 
 function toConflict(r: ConflictDbRow): ConflictRow {
-  const { files, filesTruncated, filesError, ...rest } = r;
+  const { files, filesTruncated, filesError, blocked, fixOutcome, ...rest } = r;
   return {
     ...rest,
+    ...(blocked !== null ? { blocked } : {}),
+    ...(fixOutcome !== null ? { fixOutcome } : {}),
     files: files === null ? null : (JSON.parse(files) as string[]),
     ...(filesTruncated ? { filesTruncated: true } : {}),
     ...(filesError !== null ? { filesError } : {}),

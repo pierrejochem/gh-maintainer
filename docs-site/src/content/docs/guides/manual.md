@@ -205,7 +205,7 @@ Every open approval shows a reason chip, the PR title, a link to the PR, and **A
 
 ### Conflicts
 
-Shown only while a Dependabot PR is stuck. Each row has a `conflict` or `behind` chip, the repository, PR number and title (linked), and where the PR is on the ladder, for example "rebase requested 3h 0m ago · recreate in 21h 0m". For a conflict, the files that conflict fold out below: the first 20, then "+N more".
+Shown only while a Dependabot PR is stuck. Each row has a `conflict` or `behind` chip, the repository, PR number and title (linked), and where the PR is on the ladder, for example "rebase requested 3h 0m ago · recreate in 21h 0m", "AI fix blocked (fixer disabled)" or "AI fix pushed 2h 0m ago · awaiting approval". For a conflict, the files that conflict fold out below: the first 20, then "+N more".
 
 ### Repos
 

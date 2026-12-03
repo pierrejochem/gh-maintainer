@@ -54,7 +54,7 @@ Every event has the same envelope:
 |---|---|---|
 | `pr.merged` | A PR was merged, by the agent or through **Approve** | `pr` (number), `title` |
 | `pr.pending` | A Dependabot PR waits | `pr`, `title`, `reason` (`checks`, `blocked`, `head moved`, `fixer disabled`, `cooldown`, `time budget`, `conflict state unavailable` or `error`), `message` (only with `error`) |
-| `pr.conflict` | A Dependabot PR is stuck (sent every run while it is) | `pr`, `title`, `url`, `state` (`dirty` or `behind`), `files` (conflicting paths; `[]` for `behind`; `null` when the test merge failed), `filesTruncated` (more than 200), `filesError`, `step` (0–3), `stuckSince`, `nextStep` (`recreate`, `fix` or `null`), `nextStepAt`, `headSha`, `baseSha` |
+| `pr.conflict` | A Dependabot PR is stuck (sent every run while it is) | `pr`, `title`, `url`, `state` (`dirty` or `behind`), `files` (conflicting paths; `[]` for `behind`; `null` when the test merge failed), `filesTruncated` (more than 200), `filesError`, `step` (0–3), `stuckSince`, `nextStep` (`recreate`, `fix` or `null`), `nextStepAt`, `blocked` (only when the fix is due but the fixer gate stops it: `fixer disabled`, `cooldown` or `time budget`), `headSha`, `baseSha` |
 | `pr.conflict_resolved` | A PR the server listed as stuck is mergeable again | `pr`, `title` |
 | `repo.dependabot_prs` | Before the Dependabot module handles a repo | `prs` (open Dependabot PR numbers; the server drops stuck-PR rows of PRs not listed) |
 | `pr.rebase_requested` | The agent commented `@dependabot rebase` or `@dependabot recreate` on a stuck PR | `pr`, `command` (`rebase` or `recreate`; missing on older agents = `rebase`) |

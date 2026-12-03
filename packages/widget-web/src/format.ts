@@ -91,8 +91,10 @@ const NEXT_LABEL: Record<string, string> = { recreate: 'recreate', fix: 'AI fix'
 /** Where a stuck PR is on the ladder: "rebase requested 3h 0m ago · recreate in 21h 0m". */
 export function ladderText(c: ConflictRow, now: number): string {
   if (c.step === 0) return 'rebase pending';
-  const done = STEP_DONE[c.step] ?? '';
+  const done = c.step === 3 && c.fixOutcome ? `AI fix ${c.fixOutcome}` : (STEP_DONE[c.step] ?? '');
   const head = c.stepAt ? `${done} ${formatAge(c.stepAt, now)} ago` : done;
+  if (c.step === 3 && c.fixOutcome === 'pushed') return `${head} · awaiting approval`;
+  if (c.blocked) return `${head} · ${c.step === 3 ? 'retry' : 'AI fix'} blocked (${c.blocked})`;
   if (!c.nextStep || !c.nextStepAt) return head;
   const at = Date.parse(c.nextStepAt);
   const label = NEXT_LABEL[c.nextStep] ?? c.nextStep;

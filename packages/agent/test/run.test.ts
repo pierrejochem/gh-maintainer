@@ -1014,11 +1014,20 @@ describe('runAll: conflict ladder', () => {
     expect(ofType(t.events, 'approval.requested')).toEqual([]);
   });
 
-  test('step 3 fix is gated by the fixer settings', async () => {
+  test('step 3 fix is gated by the fixer settings, and pr.conflict says why', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { ...withState(stored(2, { stuckSince: ago(49 * HOUR) })), cfg: 'dryRun: false\nfixer: {enabled: false}' });
     await runAll(t.deps);
     expect(t.fix).not.toHaveBeenCalled();
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ pr: 4, blocked: 'fixer disabled' });
     expect(ofType(t.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'fixer disabled' });
+  });
+
+  test('an unblocked fix carries no blocked field and checks the cooldown once', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(2, { stuckSince: ago(49 * HOUR) })));
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).not.toHaveProperty('blocked');
+    expect(t.meta.lastFixAttempt).toHaveBeenCalledTimes(1);
+    expect(t.fix).toHaveBeenCalledOnce();
   });
 
   test('still stuck at step 3: the fix is retried only after the fixer cooldown', async () => {

@@ -101,6 +101,8 @@ export interface PrConflictData {
   stuckSince: string;
   nextStep: 'recreate' | 'fix' | null;
   nextStepAt: string | null;
+  /** The AI fix is due but cannot run now: the fixer gate's reason (`fixer disabled`, `cooldown`, `time budget`). */
+  blocked?: string;
   headSha: string;
   baseSha: string;
 }
@@ -111,6 +113,8 @@ export interface ConflictRow extends PrConflictData {
   id: string;
   repo: string;
   stepAt: string | null;
+  /** Result of the last conflict fix (step 3), when one ran. */
+  fixOutcome?: 'pushed' | 'failed';
   /** Run that last reported the PR stuck. */
   runId: string;
   updatedAt: string;

@@ -4,10 +4,12 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.4.1] - 2026-12-03
 
 ### Fixed
 
+- Release assets: only the app's own desktop bundles, no longer Tauri's
+  `linuxdeploy` tools.
 - Widget Config view: the Dependabot card shows the stuck-PR ladder
   (`dependabot.conflicts`), which 1.4.0 left out.
 
@@ -157,6 +159,7 @@ First stable release.
   desktop guide, operations, troubleshooting, configuration, events and
   security reference: https://pierrejochem.github.io/gh-maintainer/
 
+[1.4.1]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.4.1
 [1.4.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.4.0
 [1.3.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.3.0
 [1.2.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.2.0

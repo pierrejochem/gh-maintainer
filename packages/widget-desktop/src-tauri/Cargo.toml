@@ -1,6 +1,6 @@
 [package]
 name = "ghm-widget-desktop"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 description = "gh-maintainer desktop tray widget (Tauri 2)"
 publish = false

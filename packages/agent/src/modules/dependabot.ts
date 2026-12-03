@@ -98,7 +98,7 @@ async function handlePr(ctx: ModuleContext, pr: PrSnapshot): Promise<void> {
       return requestApproval(ctx, pr, d.reason);
     case 'pending':
       return pending(ctx, pr, d.reason);
-    case 'rebase':
+    case 'conflict': // replaced by the ladder in handleConflict (Task 8)
       await ctx.gh.comment(ctx.repo, pr.number, '@dependabot rebase');
       if (!ctx.cfg.dryRun) ctx.emit('pr.rebase_requested', { pr: pr.number });
       return;

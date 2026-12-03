@@ -385,7 +385,7 @@ describe('runAll: dependabot module', () => {
   });
 
   test('conflict comments @dependabot rebase', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(4, { conflict: true })] }]);
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(4, { conflict: true, mergeable: false, mergeableState: 'dirty' })] }]);
     await runAll(t.deps);
     expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
     expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4 });
@@ -471,7 +471,7 @@ describe('runAll: dry run', () => {
       [
         {
           summary: { name: 'a' },
-          prs: [pr(1), pr(2, { conflict: true })],
+          prs: [pr(1), pr(2, { conflict: true, mergeable: false, mergeableState: 'dirty' })],
           branches: [branch('old', { prState: 'merged' })],
         },
       ],

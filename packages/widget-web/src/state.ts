@@ -71,8 +71,10 @@ function withStep(s: UiState, id: string, step: ConflictRow['step'], ts: string,
   const c = s.conflicts[id];
   if (!c) return s.conflicts;
   if (fixOutcome === undefined) return { ...s.conflicts, [id]: { ...c, step, stepAt: ts } };
-  const { blocked: _blocked, ...rest } = c;
-  return { ...s.conflicts, [id]: { ...rest, step, stepAt: ts, fixOutcome } };
+  // A fix ran, so it is no longer blocked.
+  const row: ConflictRow = { ...c, step, stepAt: ts, fixOutcome };
+  delete row.blocked;
+  return { ...s.conflicts, [id]: row };
 }
 
 /**

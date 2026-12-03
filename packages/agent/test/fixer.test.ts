@@ -664,9 +664,14 @@ describe('buildConflictPrompt', () => {
     expect(p).toContain('#7');
     expect(p).toContain('main');
     expect(p).toMatch(/conflict marker/i);
-    expect(p).toMatch(/lockfile/i);
-    expect(p).toMatch(/regenerate/i);
     expect(p).toMatch(/do not commit/i);
+  });
+
+  test('lockfiles are resolved in the file: claude has no shell to run a package manager', () => {
+    expect(p).toMatch(/lockfile/i);
+    expect(p).toMatch(/bumped dependency/i);
+    expect(p).not.toMatch(/regenerate|pnpm install|npm install|cargo generate-lockfile/i);
+    expect(p).toMatch(/cannot run commands/i);
   });
 
   test('title and file list are fenced as untrusted; a backtick file name cannot close the fence', () => {

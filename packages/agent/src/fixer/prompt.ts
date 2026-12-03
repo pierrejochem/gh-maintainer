@@ -58,7 +58,7 @@ export function buildConflictPrompt(p: { repo: string; pr: number; title: string
     'Rules:',
     '- Resolve every conflict marker (<<<<<<<, =======, >>>>>>>) in the listed files.',
     '- Keep the dependency versions from the PR side and every other change from the base side.',
-    '- Never hand-merge a lockfile: regenerate it with the repository\'s package manager (e.g. pnpm install --lockfile-only, npm install --package-lock-only, cargo generate-lockfile).',
+    '- You can edit files but cannot run commands, so resolve lockfile conflicts in the file itself: keep the PR side\'s entries for the bumped dependency, the base side\'s entries for everything else, and keep the file valid for its format.',
     '- Do not modify unrelated code.',
     '- Do not commit or push: the harness commits and pushes your changes.',
     '- If you cannot resolve the conflicts safely, change nothing.',

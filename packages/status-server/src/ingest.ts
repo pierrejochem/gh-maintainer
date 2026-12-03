@@ -8,7 +8,10 @@ class MalformedEvent extends Error {}
 
 const LOCAL_SCANNERS: ReadonlySet<string> = new Set<FindingSource>(['trivy', 'gitleaks', 'osv']);
 const REPO_DONE_STATUSES: ReadonlySet<unknown> = new Set(['ok', 'pending', 'failing']);
-const APPROVAL_REASONS: ReadonlySet<unknown> = new Set(['major', 'ai-fix']);
+const APPROVAL_REASONS: ReadonlySet<unknown> = new Set(['major', 'ai-fix', 'conflict-fix']);
+const CONFLICT_STATES: ReadonlySet<unknown> = new Set(['dirty', 'behind']);
+const LADDER_STEPS: ReadonlySet<unknown> = new Set([0, 1, 2, 3]);
+const NEXT_STEPS: ReadonlySet<unknown> = new Set([null, 'recreate', 'fix']);
 
 function fail(e: AgentEvent, what: string): never {
   throw new MalformedEvent(`${e.type}: ${what}`);
@@ -95,6 +98,8 @@ function apply(db: Db, e: AgentEvent): Derived[] {
         `INSERT INTO repos (name, status, lastRunId, message) VALUES (?, ?, ?, NULL)
          ON CONFLICT (name) DO UPDATE SET status = excluded.status, lastRunId = excluded.lastRunId, message = NULL`,
       ).run(repo, e.data.status, e.runId);
+      // A stuck PR not reported in this run was closed or merged elsewhere.
+      db.prepare('DELETE FROM conflicts WHERE repo = ? AND runId <> ?').run(repo, e.runId);
       return [];
     }
 
@@ -130,7 +135,23 @@ function apply(db: Db, e: AgentEvent): Derived[] {
 
     case 'pr.merged': {
       const repo = needRepo(e);
-      db.prepare("UPDATE approvals SET status = 'merged' WHERE id = ?").run(`${repo}#${needPr(e)}`);
+      const id = `${repo}#${needPr(e)}`;
+      db.prepare("UPDATE approvals SET status = 'merged' WHERE id = ?").run(id);
+      db.prepare('DELETE FROM conflicts WHERE id = ?').run(id);
+      return [];
+    }
+
+    case 'pr.conflict':
+      applyConflict(db, e);
+      return [];
+
+    case 'pr.conflict_resolved':
+      db.prepare('DELETE FROM conflicts WHERE id = ?').run(`${needRepo(e)}#${needPr(e)}`);
+      return [];
+
+    case 'pr.rebase_requested': {
+      const step = e.data.command === 'recreate' ? 2 : 1;
+      db.prepare('UPDATE conflicts SET step = ?, stepAt = ? WHERE id = ?').run(step, e.ts, `${needRepo(e)}#${needPr(e)}`);
       return [];
     }
 
@@ -147,7 +168,9 @@ function apply(db: Db, e: AgentEvent): Derived[] {
     // A dry-run fix still ran claude: it counts for the cooldown too.
     case 'action.would_push_fix': {
       const repo = needRepo(e);
-      db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, needPr(e), e.ts);
+      const pr = needPr(e);
+      db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, pr, e.ts);
+      if (e.data.kind === 'conflict') db.prepare('UPDATE conflicts SET step = 3, stepAt = ? WHERE id = ?').run(e.ts, `${repo}#${pr}`);
       return [];
     }
 
@@ -158,6 +181,52 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       // run.rate_limited, pr.pending, branch.deleted, other action.would_* ...: stored only.
       return [];
   }
+}
+
+/**
+ * Upserts a stuck PR. stuckSince, step and stepAt of an existing row are kept:
+ * the server owns the ladder clock and step; the agent only reports them.
+ */
+function applyConflict(db: Db, e: AgentEvent): void {
+  const repo = needRepo(e);
+  const pr = needPr(e);
+  const d = e.data;
+  const title = needString(e, 'title');
+  const url = needString(e, 'url');
+  const stuckSince = needString(e, 'stuckSince');
+  const headSha = needString(e, 'headSha');
+  const baseSha = needString(e, 'baseSha');
+  if (!CONFLICT_STATES.has(d.state)) fail(e, 'invalid state');
+  if (!LADDER_STEPS.has(d.step)) fail(e, 'invalid step');
+  if (!NEXT_STEPS.has(d.nextStep ?? null)) fail(e, 'invalid nextStep');
+  if (d.nextStepAt !== undefined && d.nextStepAt !== null && typeof d.nextStepAt !== 'string') fail(e, 'invalid nextStepAt');
+  const files = d.files;
+  if (files !== null && !(Array.isArray(files) && files.every((f) => typeof f === 'string'))) fail(e, 'invalid files');
+  db.prepare(
+    `INSERT INTO conflicts (id, repo, pr, title, url, state, files, filesTruncated, filesError, step, stuckSince, stepAt, nextStep, nextStepAt, headSha, baseSha, runId, updatedAt)
+     VALUES (@id, @repo, @pr, @title, @url, @state, @files, @filesTruncated, @filesError, @step, @stuckSince, NULL, @nextStep, @nextStepAt, @headSha, @baseSha, @runId, @ts)
+     ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, state = excluded.state, files = excluded.files,
+       filesTruncated = excluded.filesTruncated, filesError = excluded.filesError, nextStep = excluded.nextStep,
+       nextStepAt = excluded.nextStepAt, headSha = excluded.headSha, baseSha = excluded.baseSha, runId = excluded.runId, updatedAt = excluded.updatedAt`,
+  ).run({
+    id: `${repo}#${pr}`,
+    repo,
+    pr,
+    title,
+    url,
+    state: d.state,
+    files: files === null ? null : JSON.stringify(files),
+    filesTruncated: d.filesTruncated === true ? 1 : 0,
+    filesError: typeof d.filesError === 'string' ? d.filesError : null,
+    step: d.step,
+    stuckSince,
+    nextStep: d.nextStep ?? null,
+    nextStepAt: typeof d.nextStepAt === 'string' ? d.nextStepAt : null,
+    headSha,
+    baseSha,
+    runId: e.runId,
+    ts: e.ts,
+  });
 }
 
 function applyFindings(db: Db, e: AgentEvent): Derived[] {

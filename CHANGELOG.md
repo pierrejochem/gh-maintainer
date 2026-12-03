@@ -4,6 +4,30 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Conflict ladder for stuck Dependabot PRs (`mergeable_state` `dirty` or
+  `behind`): `@dependabot rebase` at once, `@dependabot recreate` after
+  `dependabot.conflicts.recreateAfterHours` (24), then an AI conflict fix after
+  `dependabot.conflicts.fixAfterHours` (48). The fix merges the base branch
+  in, resolves the conflicts and goes to the approval queue with the new
+  reason `conflict-fix`. A PR with foreign commits goes straight to the fix.
+- Events `pr.conflict` (with the conflicting files from a `git merge-tree`
+  test merge) and `pr.conflict_resolved`; `pr.rebase_requested` carries
+  `command`, and conflict fixes carry `kind: conflict`.
+- Widget: a Conflicts panel with each stuck PR, its ladder step and its
+  conflicting files. The desktop tray notifies about `conflict-fix` approvals.
+
+### Changed
+
+- A conflicting Dependabot PR gets `@dependabot rebase` once per stuck
+  episode instead of on every run.
+- An out-of-date (`behind`) Dependabot PR is rebased instead of waiting as
+  `blocked`; a conflicting PR with foreign commits is resolved before it goes
+  to approval. A stuck PR marks its repository `pending`.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added

@@ -254,7 +254,7 @@ With `dryRun: true`, every mutating GitHub call is replaced by an event, and not
 |---|---|
 | `action.would_merge` `{pr, method, sha?}` | A green patch/minor Dependabot PR would be squash-merged. |
 | `action.would_delete_branch` `{branch}` | A stale branch (>90 days, no open PR, or a merged PR at the tip) would be deleted. |
-| `action.would_comment` `{pr, body}` | A comment would be posted (rebase request, approval closed). |
+| `action.would_comment` `{pr, body}` | A comment would be posted (`@dependabot rebase`/`recreate`, approval closed). |
 | `action.would_push_fix` `{pr, summary}` | Claude produced a fix for a failing Dependabot PR; in dry run it is never pushed. |
 
 Findings, approvals (`approval.requested`) and `pr.fix_failed` are real in dry run. Claude really runs on failing PRs, and those runs cost subscription usage. Every fix attempt, including a dry-run `action.would_push_fix`, is recorded by the status-server, so each PR gets at most one attempt per 24h (`fixer.cooldownHours`) in dry run too. No new fix starts after 45 minutes of run time (`pr.pending` reason `time budget`). **`/approve` from the widget still merges for real, even in dry run.** The widget shows a DRY-RUN badge.
@@ -299,7 +299,7 @@ git push origin <sha>:refs/heads/<name>
 
 GitHub keeps unreferenced commits for a while, but not forever, so restore soon after the deletion.
 
-**Approve or reject from the widget.** Approvals are queued for major or unparseable bumps and for every AI-fixed PR. "AI-fixed" means any commit on the PR that is not Dependabot's (the fixer's `gh-maintainer[bot]` commit, or a human edit): such a PR is never auto-merged, even after its CI turns green, and conflicts on it are not sent back to `@dependabot rebase`. If Dependabot rebases it (dropping the extra commits), it is treated as a plain Dependabot PR again.
+**Approve or reject from the widget.** Approvals are queued for major or unparseable bumps and for every AI-fixed PR. "AI-fixed" means any commit on the PR that is not Dependabot's (the fixer's `gh-maintainer[bot]` commit, or a human edit): such a PR is never auto-merged, even after its CI turns green, and conflicts on it are not sent back to `@dependabot rebase`: the fixer resolves them and the PR comes back with reason `conflict-fix`. If Dependabot rebases it (dropping the extra commits), it is treated as a plain Dependabot PR again. Conflicted or out-of-date Dependabot PRs climb a ladder (`@dependabot rebase`, then `@dependabot recreate` after 24 h, then the AI conflict fix after 48 h); the widget's Conflicts panel shows each one and its conflicting files.
 
 - **Approve** re-checks the PR (open, green, mergeable, `mergeable_state` `clean`/`has_hooks`; otherwise 409 `blocked by branch protection` with the approval left open), then squash-merges it pinned to the checked head sha. If the PR changed, was already merged or closed, or the approval was clicked twice, it returns 409 with a reason and closes the approval.
 - **Reject** asks for confirmation. It posts a closing comment on the PR (the PR itself stays open) and marks the approval `rejected`.

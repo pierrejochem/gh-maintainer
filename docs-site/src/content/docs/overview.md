@@ -13,7 +13,7 @@ For each repository that is not archived and not a fork, the agent runs three mo
 
 1. **Dependabot.** It looks at every open pull request opened by `dependabot[bot]`:
    - A green patch or minor bump is squash-merged, pinned to the head SHA whose checks it just read.
-   - A bump with merge conflicts gets an `@dependabot rebase` comment.
+   - A bump with merge conflicts, or out of date with its base, gets `@dependabot rebase`, a day later `@dependabot recreate`, and after two days an AI conflict fix that waits for your approval.
    - A bump with failing CI is handed to the fixer: headless Claude Code, sandboxed, at most one attempt per PR per 24 hours.
    - A major bump, an unparseable bump, or any PR with a non-Dependabot commit goes to the approval queue.
 2. **Branches.** Branches whose pull request was merged, and branches older than 90 days without an open pull request, are deleted. The default branch, protected branches and kept names are never deleted.

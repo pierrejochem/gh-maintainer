@@ -37,6 +37,7 @@ function pull(n: number, login: string, over: Record<string, unknown> = {}) {
     merged: false,
     created_at: '2026-12-01T10:00:00Z',
     head: { ref: `branch-${n}`, sha: `sha${n}`, repo: { full_name: `${OWNER}/r` } },
+    base: { ref: 'main', sha: 'basesha' },
     ...over,
   };
 }
@@ -119,7 +120,7 @@ test('listDependabotPrs keeps only dependabot PRs and derives checks/conflict', 
   mockChecks('sha5', [{ status: 'queued', conclusion: null }]);
   for (const n of [1, 3, 4, 5]) mockCommits(n);
   const prs = await gh().listDependabotPrs('r');
-  const extra = (n: number, mergeableState: string) => ({ mergeableState, headSha: `sha${n}`, foreignCommits: false, createdAt: '2026-12-01T10:00:00Z' });
+  const extra = (n: number, mergeableState: string) => ({ mergeableState, headSha: `sha${n}`, baseRef: 'main', baseSha: 'basesha', foreignCommits: false, createdAt: '2026-12-01T10:00:00Z' });
   expect(prs).toEqual([
     { number: 1, title: 'PR 1', body: 'body 1', checks: 'success', mergeable: true, conflict: false, ...extra(1, 'clean') },
     { number: 3, title: 'PR 3', body: 'body 3', checks: 'failure', mergeable: false, conflict: true, ...extra(3, 'dirty') },
@@ -147,6 +148,17 @@ test('listDependabotPrs exposes the PR createdAt', async () => {
   expect(p?.createdAt).toBe('2026-12-01T10:00:00Z');
 });
 
+test('PR snapshots carry the base ref and sha', async () => {
+  nock(API).get(`${R}/pulls`).query(true).reply(200, [pull(1, 'dependabot[bot]')]);
+  nock(API)
+    .get(`${R}/pulls/1`)
+    .reply(200, pull(1, 'dependabot[bot]', { mergeable: false, mergeable_state: 'dirty', base: { ref: 'develop', sha: 'abc' } }));
+  mockChecks('sha1', [{ status: 'completed', conclusion: 'success' }]);
+  mockCommits(1);
+  const [p] = await gh().listDependabotPrs('r');
+  expect(p).toMatchObject({ baseRef: 'develop', baseSha: 'abc' });
+});
+
 test('getPr returns the snapshot plus state, merged, headRef and headSha', async () => {
   nock(API)
     .get(`${R}/pulls/7`)
@@ -168,6 +180,8 @@ test('getPr returns the snapshot plus state, merged, headRef and headSha', async
     merged: true,
     headRef: 'branch-7',
     headSha: 'sha7',
+    baseRef: 'main',
+    baseSha: 'basesha',
   });
 });
 

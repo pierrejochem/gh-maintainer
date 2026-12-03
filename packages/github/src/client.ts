@@ -295,6 +295,8 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       merged: p.merged === true,
       headRef: p.head.ref,
       headSha: p.head.sha,
+      baseRef: p.base.ref,
+      baseSha: p.base.sha,
     };
   }
 
@@ -350,6 +352,8 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
           conflict: d.conflict,
           mergeableState: d.mergeableState,
           headSha: d.headSha,
+          baseRef: d.baseRef,
+          baseSha: d.baseSha,
           foreignCommits: d.foreignCommits,
           createdAt: d.createdAt,
         });

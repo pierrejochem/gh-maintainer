@@ -1002,6 +1002,20 @@ describe('runAll: conflict ladder', () => {
     expect(ofType(t.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'fixer disabled' });
   });
 
+  test('still stuck at step 3: the fix is retried only after the fixer cooldown', async () => {
+    const recent = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
+      meta: { conflictState: vi.fn(async () => stored(3)), lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
+    });
+    await runAll(recent.deps);
+    expect(recent.fix).not.toHaveBeenCalled();
+    expect(ofType(recent.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'cooldown' });
+    const old = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
+      meta: { conflictState: vi.fn(async () => stored(3)), lastFixAttempt: vi.fn(async () => ago(25 * HOUR)) },
+    });
+    await runAll(old.deps);
+    expect(old.fix).toHaveBeenCalledWith(expect.objectContaining({ mode: 'conflict' }));
+  });
+
   test('a dirty PR with foreign commits goes straight to the conflict fix', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4, { foreignCommits: true })] }]);
     await runAll(t.deps);

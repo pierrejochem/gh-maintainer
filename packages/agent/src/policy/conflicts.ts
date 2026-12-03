@@ -20,8 +20,9 @@ const WAIT_DONE: ConflictDecision = { kind: 'wait', nextStep: null, nextStepAt: 
  * step 1 `@dependabot rebase` at once, step 2 `@dependabot recreate` after
  * recreateAfterHours, step 3 the AI conflict fix after fixAfterHours. A PR
  * with foreign commits goes straight to step 3 (rebase/recreate would refuse
- * or discard them). `enabled: false` stops after step 1; an unparseable
- * stuckSince waits (conservative).
+ * or discard them). A PR still stuck at step 3 gets the fix again; the
+ * fixer cooldown spaces the attempts. `enabled: false` allows only step 1
+ * (no recreate, no AI fix); an unparseable stuckSince waits (conservative).
  */
 export function decideConflict(
   input: { foreignCommits: boolean; stuck: ConflictState | null },
@@ -30,10 +31,13 @@ export function decideConflict(
 ): ConflictDecision {
   const { foreignCommits, stuck } = input;
   const step = stuck?.step ?? 0;
-  if (step === 3) return WAIT_DONE;
-  if (foreignCommits) return { kind: 'fix' };
+  if (!cfg.enabled) {
+    // Only step 1, and never for a PR with foreign commits (rebase would refuse or drop them).
+    return step === 0 && !foreignCommits ? { kind: 'rebase' } : WAIT_DONE;
+  }
+  // Still stuck after a fix attempt: retry; the fixer cooldown spaces the attempts.
+  if (step === 3 || foreignCommits) return { kind: 'fix' };
   if (step === 0) return { kind: 'rebase' };
-  if (!cfg.enabled) return WAIT_DONE;
   const since = Date.parse(stuck?.stuckSince ?? '');
   if (Number.isNaN(since)) return WAIT_DONE;
   const [next, hours] = step === 1 ? (['recreate', cfg.recreateAfterHours] as const) : (['fix', cfg.fixAfterHours] as const);

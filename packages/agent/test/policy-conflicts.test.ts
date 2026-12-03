@@ -28,8 +28,9 @@ test.each<[string, boolean, ConflictState | null, Date, ConflictDecision]>([
   ['step 1 exactly at recreate', false, st(1), at(24), { kind: 'recreate' }],
   ['step 2 before fix', false, st(2), at(30), wait('fix', '2026-12-03T00:00:00.000Z')],
   ['step 2 exactly at fix', false, st(2), at(48), { kind: 'fix' }],
-  ['step 3', false, st(3), at(100), wait(null, null)],
-  ['step 3 with foreign commits', true, st(3), at(100), wait(null, null)],
+  // Still stuck after a fix attempt: try again; the fixer cooldown spaces the attempts.
+  ['step 3 retries the fix', false, st(3), at(100), { kind: 'fix' }],
+  ['step 3 with foreign commits retries the fix', true, st(3), at(100), { kind: 'fix' }],
   ['unparseable stuckSince', false, st(1, 'garbage'), at(100), wait(null, null)],
 ])('%s', (_name, foreignCommits, stuck, now, expected) => {
   expect(decideConflict({ foreignCommits, stuck }, cfg, now)).toEqual(expected);
@@ -39,6 +40,10 @@ test('disabled ladder stops after step 1', () => {
   const off = { ...cfg, enabled: false };
   expect(decideConflict({ foreignCommits: false, stuck: null }, off, at(0))).toEqual({ kind: 'rebase' });
   expect(decideConflict({ foreignCommits: false, stuck: st(1) }, off, at(100))).toEqual(wait(null, null));
+  // No AI fix either: not for foreign-commit PRs, not as a retry.
+  expect(decideConflict({ foreignCommits: true, stuck: null }, off, at(0))).toEqual(wait(null, null));
+  expect(decideConflict({ foreignCommits: true, stuck: st(1) }, off, at(100))).toEqual(wait(null, null));
+  expect(decideConflict({ foreignCommits: false, stuck: st(3) }, off, at(100))).toEqual(wait(null, null));
 });
 
 const pr = (mergeableState: string | null) => ({ mergeableState }) as PrSnapshot;

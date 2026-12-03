@@ -46,7 +46,7 @@ Use repository names (`my-repo`), not `owner/name`.
 | `dependabot.mergeMethod` | `squash`, `merge` or `rebase` | `squash` | How the agent merges green Dependabot PRs. The **Approve** button still always squash-merges. |
 | `dependabot.minReleaseAgeHours` | number, 0 or more | `0` | An update that would be auto-merged waits until its PR is at least this many hours old, counted from when Dependabot opened it. Until then it is pending with reason `too-new` (the widget shows "waiting for release age"). Updates that need approval are not delayed. `0` turns the wait off. |
 | `dependabot.overrides` | list of overrides | `[]` | Per-repository or per-dependency rules; see below. |
-| `dependabot.conflicts.enabled` | boolean | `true` | Escalate a stuck PR (merge conflict or out of date with the base) past `@dependabot rebase`. `false`: only the rebase comment. |
+| `dependabot.conflicts.enabled` | boolean | `true` | Escalate a stuck PR (merge conflict or out of date with the base) past `@dependabot rebase`. `false`: only the rebase comment, never recreate or the AI fix. |
 | `dependabot.conflicts.recreateAfterHours` | number, more than 0 | `24` | Hours after the PR first got stuck before the agent comments `@dependabot recreate`. |
 | `dependabot.conflicts.fixAfterHours` | number, more than `recreateAfterHours` | `48` | Hours after the PR first got stuck before the fixer merges the base branch in and resolves the conflicts. The PR then needs your approval (reason `conflict-fix`). |
 
@@ -56,7 +56,7 @@ To auto-merge commit bumps of your own git dependency, set `commitBumps: [kiosk-
 
 Each override has `repo` and/or `dependency` (at least one), and may set `autoMergeTypes` and `minReleaseAgeHours`. A pattern is an exact name, or a prefix when it ends in `*` (`tauri*`, `@types/*`); case is ignored. The dependency is read from the PR title (`Bump <dependency> from …`); grouped updates have none, so they match only overrides without `dependency`. Every override whose given fields all match applies: each setting comes from the first matching override that sets it, and settings no matching override sets use the global values. An override with `autoMergeTypes: []` also sends allow-listed commit bumps to the approval queue.
 
-A Dependabot PR whose `mergeable_state` is `dirty` (merge conflict) or `behind` (out of date with a base that must be up to date) goes up a ladder, timed from when it first got stuck: `@dependabot rebase` at once, `@dependabot recreate` after `recreateAfterHours`, then an AI conflict fix after `fixAfterHours`. Each step happens once. A PR that already has a non-Dependabot commit goes straight to the AI fix. The [user manual](/gh-maintainer/guides/manual/#stuck-pull-requests) has the details.
+A Dependabot PR whose `mergeable_state` is `dirty` (merge conflict) or `behind` (out of date with a base that must be up to date) goes up a ladder, timed from when it first got stuck: `@dependabot rebase` at once, `@dependabot recreate` after `recreateAfterHours`, then an AI conflict fix after `fixAfterHours`. Steps 1 and 2 happen once; the AI fix is retried after `fixer.cooldownHours` while the PR stays stuck. A PR that already has a non-Dependabot commit goes straight to the AI fix. The [user manual](/gh-maintainer/guides/manual/#stuck-pull-requests) has the details.
 
 ```yaml
 dependabot:

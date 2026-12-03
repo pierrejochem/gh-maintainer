@@ -180,7 +180,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          find packages/widget-desktop/src-tauri/target -path '*/release/bundle/*' -type f \
+          # Only the app's own bundles: bundle/appimage also holds the linuxdeploy
+          # tools Tauri downloads to build the AppImage.
+          find packages/widget-desktop/src-tauri/target -path '*/release/bundle/*' -type f -name 'gh-maintainer_*' \
             \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' \) \
             -exec cp {} dist/ \;
           ls -la dist

@@ -25,9 +25,9 @@ components:
 # such as "sha-abc1234". Avoid `main`: nodes keep an already-pulled image.
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: "1.3.0"
+    newTag: "1.4.0"
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: "1.3.0"
+    newTag: "1.4.0"
 patches:
   # Agent config: owner, dry run, repo filters, ... (see config.yaml).
   - path: config.yaml

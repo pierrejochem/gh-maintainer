@@ -180,7 +180,8 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       const repo = needRepo(e);
       const pr = needPr(e);
       db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, pr, e.ts);
-      if (e.data.kind === 'conflict') db.prepare('UPDATE conflicts SET step = 3, stepAt = ? WHERE id = ?').run(e.ts, `${repo}#${pr}`);
+      // A dry run never advances the ladder (spec §4); it still counts for the cooldown above.
+      if (e.data.kind === 'conflict' && e.type !== 'action.would_push_fix') db.prepare('UPDATE conflicts SET step = 3, stepAt = ? WHERE id = ?').run(e.ts, `${repo}#${pr}`);
       return [];
     }
 

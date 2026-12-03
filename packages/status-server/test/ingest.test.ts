@@ -390,6 +390,12 @@ describe('conflicts', () => {
     expect(lastFixAttempt(db, 'r', 4)).not.toBeNull();
   });
 
+  test('a dry-run conflict fix counts for the cooldown but does not advance the step', () => {
+    run([ev('pr.conflict', conflict(), 'r'), ev('action.would_push_fix', { pr: 4, summary: 'dry-run', kind: 'conflict' }, 'r')]);
+    expect(conflicts()[0]?.step).toBe(0);
+    expect(lastFixAttempt(db, 'r', 4)).not.toBeNull();
+  });
+
   test('pr.conflict_resolved and pr.merged delete the row', () => {
     run([ev('pr.conflict', conflict(), 'r'), ev('pr.conflict', conflict({ pr: 5 }), 'r'), ev('pr.conflict_resolved', { pr: 4, title: 't' }, 'r'), ev('pr.merged', { pr: 5, title: 't' }, 'r')]);
     expect(conflicts()).toEqual([]);

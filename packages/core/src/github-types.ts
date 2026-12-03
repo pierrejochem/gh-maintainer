@@ -13,6 +13,9 @@ export interface PrSnapshot {
   mergeableState: string | null;
   /** Head commit the checks were read for; merges are pinned to it. */
   headSha: string;
+  /** Base branch name and its current head commit. */
+  baseRef: string;
+  baseSha: string;
   /** Some commit on the PR is not Dependabot's (e.g. pushed by the fixer or a human). Such a PR is never auto-merged. */
   foreignCommits: boolean;
   /** ISO-8601 time the PR was opened; the proxy for release age. */

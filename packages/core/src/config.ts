@@ -47,6 +47,19 @@ export const ConfigSchema = z.object({
       /** A PR younger than this (by created_at) is not auto-merged yet. 0 = no wait. */
       minReleaseAgeHours: z.number().nonnegative().default(0),
       overrides: z.array(DependabotOverrideSchema).default([]),
+      /** Escalation ladder for conflicted/behind PRs: rebase at once, recreate, then AI conflict fix. */
+      conflicts: z
+        .object({
+          /** false: only `@dependabot rebase` (step 1); no recreate, no AI fix. */
+          enabled: z.boolean().default(true),
+          /** Hours after the PR first got stuck before `@dependabot recreate`. */
+          recreateAfterHours: z.number().positive().default(24),
+          /** Hours after the PR first got stuck before the AI conflict fix. */
+          fixAfterHours: z.number().positive().default(48),
+        })
+        .strict()
+        .refine((c) => c.fixAfterHours > c.recreateAfterHours, 'fixAfterHours must be greater than recreateAfterHours')
+        .prefault({}),
     })
     .strict()
     .prefault({}),

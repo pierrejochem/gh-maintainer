@@ -11,6 +11,8 @@ export type EventType =
   | 'pr.merged'
   | 'pr.pending'
   | 'pr.rebase_requested'
+  | 'pr.conflict'
+  | 'pr.conflict_resolved'
   | 'pr.fix_pushed'
   | 'pr.fix_failed'
   | 'approval.requested'
@@ -33,7 +35,7 @@ export interface StoredEvent extends AgentEvent {
   id: number;
 }
 
-export type ApprovalReason = 'major' | 'ai-fix';
+export type ApprovalReason = 'major' | 'ai-fix' | 'conflict-fix';
 
 /** `data` payload of a `repo.findings` event. */
 export interface RepoFindingsData {
@@ -64,4 +66,49 @@ export interface Approval {
   url: string;
   reason: ApprovalReason;
   status: 'open' | 'merged' | 'rejected' | 'closed';
+}
+
+/** Why a Dependabot PR is stuck: `dirty` = merge conflict, `behind` = out of date with a required up-to-date base. */
+export type ConflictKind = 'dirty' | 'behind';
+
+/** Escalation ladder step taken so far: 0 none, 1 `@dependabot rebase`, 2 `@dependabot recreate`, 3 AI conflict fix. */
+export type LadderStep = 0 | 1 | 2 | 3;
+
+/** Ladder state the status server keeps for a stuck PR (served to the agent). */
+export interface ConflictState {
+  stuckSince: string;
+  step: LadderStep;
+  stepAt: string | null;
+  headSha: string;
+  baseSha: string;
+  files: string[] | null;
+}
+
+/** `data` payload of a `pr.conflict` event. */
+export interface PrConflictData {
+  pr: number;
+  title: string;
+  url: string;
+  state: ConflictKind;
+  /** Conflicting paths (empty for `behind`); null when the test merge failed. */
+  files: string[] | null;
+  filesTruncated?: boolean;
+  filesError?: string;
+  step: LadderStep;
+  stuckSince: string;
+  nextStep: 'recreate' | 'fix' | null;
+  nextStepAt: string | null;
+  headSha: string;
+  baseSha: string;
+}
+
+/** A stuck PR as stored by the status server and shown by the widget. */
+export interface ConflictRow extends PrConflictData {
+  /** `${repo}#${pr}` */
+  id: string;
+  repo: string;
+  stepAt: string | null;
+  /** Run that last reported the PR stuck. */
+  runId: string;
+  updatedAt: string;
 }

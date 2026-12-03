@@ -237,6 +237,11 @@ describe('conflicts', () => {
     expect(apply(emptyState(), stuck({ state: 'weird' }), stuck({ files: 'x' })).conflicts).toEqual({});
   });
 
+  test('a later ai-fix request keeps the conflict-fix reason', () => {
+    const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
+    expect(apply(emptyState(), req('conflict-fix'), req('ai-fix')).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
+  });
+
   test('approval.requested accepts conflict-fix', () => {
     const s = apply(emptyState(), ev('approval.requested', { pr: 4, title: 't', url: 'u', reason: 'conflict-fix' }, 'r'));
     expect(s.approvals.map((a) => a.reason)).toEqual(['conflict-fix']);

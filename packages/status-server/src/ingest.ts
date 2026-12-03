@@ -40,6 +40,16 @@ function needString(e: AgentEvent, key: string): string {
 
 type ApprovalPrev = { title: string; reason: string; status: string } | undefined;
 
+/**
+ * After a conflict fix, the next runs see a clean PR with foreign commits and ask
+ * again as `ai-fix`. While that approval is open or rejected it stays `conflict-fix`,
+ * so the label holds and a reject sticks.
+ */
+function effectiveReason(prev: ApprovalPrev, reason: unknown): unknown {
+  const live = prev?.status === 'open' || prev?.status === 'rejected';
+  return live && prev?.reason === 'conflict-fix' && reason === 'ai-fix' ? 'conflict-fix' : reason;
+}
+
 /** A human reject sticks until the request changes (new title or new reason). */
 function isStickyRejected(prev: ApprovalPrev, title: unknown, reason: unknown): boolean {
   return prev?.status === 'rejected' && prev.title === title && prev.reason === reason;
@@ -53,7 +63,7 @@ function isStickyRejected(prev: ApprovalPrev, title: unknown, reason: unknown): 
 function isIgnoredRequest(db: Db, e: AgentEvent, data: Record<string, unknown>): boolean {
   if (e.type !== 'approval.requested' || typeof e.repo !== 'string' || typeof data.pr !== 'number') return false;
   const prev = db.prepare('SELECT title, reason, status FROM approvals WHERE id = ?').get(`${e.repo}#${data.pr}`) as ApprovalPrev;
-  return isStickyRejected(prev, data.title, data.reason);
+  return isStickyRejected(prev, data.title, effectiveReason(prev, data.reason));
 }
 
 function isFinding(v: unknown): v is Finding {
@@ -123,11 +133,12 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       const prev = db.prepare('SELECT title, reason, status FROM approvals WHERE id = ?').get(id) as
         | { title: string; reason: string; status: string }
         | undefined;
-      if (isStickyRejected(prev, title, e.data.reason)) return [];
+      const reason = effectiveReason(prev, e.data.reason);
+      if (isStickyRejected(prev, title, reason)) return [];
       db.prepare(
         `INSERT INTO approvals (id, repo, pr, title, url, reason, status) VALUES (?, ?, ?, ?, ?, ?, 'open')
          ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, reason = excluded.reason, status = 'open'`,
-      ).run(id, repo, pr, title, url, e.data.reason);
+      ).run(id, repo, pr, title, url, reason);
       return [];
     }
 

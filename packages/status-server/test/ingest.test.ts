@@ -434,6 +434,21 @@ describe('conflicts', () => {
     expect(conflicts()).toEqual([]);
   });
 
+  test('a later ai-fix request keeps the conflict-fix reason', () => {
+    const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
+    run([req('conflict-fix'), req('ai-fix')]);
+    expect(getState(db).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
+  });
+
+  test('a rejected conflict-fix stays rejected when the next run asks again as ai-fix', () => {
+    const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
+    run([req('conflict-fix'), ev('approval.rejected', { pr: 4, reason: 'no' }, 'r')]);
+    published = [];
+    run([req('ai-fix')]);
+    expect(getState(db).approvals).toEqual([]);
+    expect(published[0]?.data).toMatchObject({ ignored: true });
+  });
+
   test('approval.requested accepts reason conflict-fix', () => {
     run([ev('approval.requested', { pr: 4, title: 't', url: 'u', reason: 'conflict-fix' }, 'r')]);
     expect(getState(db).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);

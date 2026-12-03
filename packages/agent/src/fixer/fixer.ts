@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readlink, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultExec, type ExecFn } from '../exec.js';
 import { buildConflictPrompt, buildFixPrompt } from './prompt.js';
@@ -32,6 +32,8 @@ export interface FixParams {
 
 /** Per-git-command timeout: 5 minutes. */
 export const GIT_TIMEOUT_MS = 5 * 60 * 1000;
+/** Conflict mode clones the full history of the PR branch: 15 minutes. */
+export const CONFLICT_CLONE_TIMEOUT_MS = 15 * 60 * 1000;
 /** HOME for the claude process (writable emptyDir in the pod). */
 export const CLAUDE_HOME = '/work/home';
 const SUMMARY_MAX = 2000;
@@ -149,6 +151,23 @@ export function unsafeStagedPaths(raw: string): string[] {
   return bad;
 }
 
+/**
+ * sha256 of what is at `path` without following links: file content, link
+ * target (`link:` prefix), `dir`, or null when nothing is there.
+ */
+async function pathFingerprint(path: string): Promise<string | null> {
+  try {
+    const st = await lstat(path);
+    const h = createHash('sha256');
+    if (st.isSymbolicLink()) h.update(`link:${await readlink(path)}`);
+    else if (st.isFile()) h.update(await readFile(path));
+    else h.update('dir');
+    return h.digest('hex');
+  } catch {
+    return null;
+  }
+}
+
 /** sha256 of `<gitDir>/config`, or null when it is missing. */
 async function gitConfigHash(gitDir: string): Promise<string | null> {
   try {
@@ -188,10 +207,10 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
   const scrubResult = (r: FixResult): FixResult => (r.status === 'pushed' ? { status: 'pushed', sha: scrub(r.sha) } : { status: r.status, summary: scrub(r.summary) });
 
   /** Runs git; exit codes in `ok` (default 0) succeed, anything else is a StepError. Returns stdout and code. */
-  const runCode = async (args: string[], cwd: string, label: string, env?: NodeJS.ProcessEnv, ok: readonly number[] = [0]) => {
+  const runCode = async (args: string[], cwd: string, label: string, env?: NodeJS.ProcessEnv, ok: readonly number[] = [0], timeoutMs = GIT_TIMEOUT_MS) => {
     let res: { code: number; stdout: string };
     try {
-      res = await exec('git', args, env ? { cwd, timeoutMs: GIT_TIMEOUT_MS, env } : { cwd, timeoutMs: GIT_TIMEOUT_MS });
+      res = await exec('git', args, env ? { cwd, timeoutMs, env } : { cwd, timeoutMs });
     } catch (err) {
       const why = err instanceof Error ? (err.name === 'TimeoutError' ? 'timed out' : err.message) : 'failed to start';
       throw new StepError(`git ${label} failed: ${why}`);
@@ -218,18 +237,27 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
   try {
     await mkdir(p.workDir, { recursive: true });
     await cleanup();
-    // A merge needs the merge base: conflict mode clones the full history.
-    const depth = conflictMode ? [] : ['--depth', '20'];
-    await run(['clone', ...depth, '--branch', p.headRef, authUrl, dir], p.workDir, 'clone');
+    // A merge needs the merge base: conflict mode clones the full history of the PR branch only.
+    if (conflictMode) {
+      await runCode(['clone', '--single-branch', '--branch', p.headRef, authUrl, dir], p.workDir, 'clone', undefined, [0], CONFLICT_CLONE_TIMEOUT_MS);
+    } else {
+      await run(['clone', '--depth', '20', '--branch', p.headRef, authUrl, dir], p.workDir, 'clone');
+    }
     await run(['-C', dir, 'remote', 'set-url', 'origin', publicUrl], p.workDir, 'remote set-url');
     const ident = ['-c', `user.name=${BOT_NAME}`, '-c', `user.email=${BOT_EMAIL}`];
     /** Conflict mode: paths left unmerged by merging the base in (before claude runs). */
     let conflicted: string[] = [];
     if (conflictMode) {
-      const g = (args: string[], label: string, ok?: readonly number[]) => runCode([...HARDENED_GIT_ARGS, ...ident, '-C', dir, ...args], p.workDir, label, undefined, ok);
+      // --literal-pathspecs: path arguments are file names, never pathspec magic.
+      const g = (args: string[], label: string, ok?: readonly number[]) =>
+        runCode([...HARDENED_GIT_ARGS, ...ident, '--literal-pathspecs', '-C', dir, ...args], p.workDir, label, undefined, ok);
       await g(['fetch', '--no-tags', authUrl, `refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`], 'fetch');
       // Exit 1 = merge stopped on conflicts.
       await g(['merge', '--no-ff', '--no-commit', `refs/remotes/origin/${baseRef}`], 'merge', [0, 1]);
+      // No MERGE_HEAD: the base was already merged in (a stale `behind`), nothing to do.
+      if ((await g(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], 'rev-parse MERGE_HEAD', [0, 1])).code === 1) {
+        return scrubResult({ status: 'no-change', summary: `already up to date with ${baseRef}` });
+      }
       // The token has no Workflows permission: GitHub rejects a push that changes workflow files,
       // including a merge that only brings in the base's workflow changes. Stop before claude runs.
       const workflows = (await g(['diff', '--cached', '--name-only', '-z', 'HEAD', '--', '.github/workflows'], 'diff --cached')).stdout;
@@ -237,6 +265,7 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
         return scrubResult({ status: 'error', summary: 'refusing: the base changed .github/workflows; the token cannot push workflow changes — needs a human' });
       }
       conflicted = (await g(['diff', '--name-only', '--diff-filter=U', '-z'], 'diff --diff-filter=U')).stdout.split('\0').filter((f) => f !== '');
+      if (touchesGithubDir(conflicted)) return scrubResult({ status: 'error', summary: 'refusing: conflicts under .github/ — needs a human' });
       if (conflicted.length === 0) {
         // Clean merge (an out-of-date PR): nothing for claude to do.
         if (p.dryRun) return scrubResult({ status: 'no-change', summary: 'dry-run: clean merge' });
@@ -246,6 +275,9 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
         return scrubResult({ status: 'pushed', sha });
       }
     }
+    // What each conflicted path looked like before claude, to tell which ones it resolved.
+    const before = new Map<string, string | null>();
+    for (const f of conflicted) before.set(f, await pathFingerprint(join(dir, f)));
     // Claude must never have a .git in its tree: move it to an unpredictable sibling dir.
     gitTmp = await mkdtemp(join(p.workDir, '.gd-'));
     gitDir = join(gitTmp, 'git');
@@ -294,6 +326,12 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
         ]
       : porcelainPaths(await gitAfter(['status', '--porcelain'], 'status'));
     if (touchesGithubDir(paths)) return { status: 'error', summary: 'refusing: change touches .github/ — needs a human' };
+    if (conflictMode) {
+      // A conflict without markers (modify/delete, binary) would otherwise be committed as whatever is on disk.
+      const untouched: string[] = [];
+      for (const [f, fp] of before) if ((await pathFingerprint(join(dir, f))) === fp) untouched.push(f);
+      if (untouched.length > 0) return scrubResult({ status: 'error', summary: `conflicts left unresolved in: ${untouched.slice(0, 5).join(', ')}` });
+    }
     const changed = paths.length > 0;
     if (p.dryRun) return scrubResult({ status: 'no-change', summary: `dry-run: ${summary || (changed ? 'changes detected' : 'no changes')}` });
     if (!changed) return scrubResult({ status: 'no-change', summary });
@@ -302,7 +340,7 @@ export async function runFix(p: FixParams, exec: ExecFn = defaultExec): Promise<
     if (conflictMode) {
       // git grep: exit 0 = markers found, 1 = none.
       const hits = await runCode(
-        [...HARDENED_GIT_ARGS, '-C', dir, 'grep', '--cached', '-l', '-E', MARKER_RE, '--', ...conflicted],
+        [...HARDENED_GIT_ARGS, '--literal-pathspecs', '-C', dir, 'grep', '--cached', '-l', '-E', MARKER_RE, '--', ...conflicted],
         dir,
         'grep',
         hardenedGitEnv(gitDir, dir),

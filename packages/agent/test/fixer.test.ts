@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { defaultExec, type ExecFn } from '../src/exec.js';
 import { buildConflictPrompt, buildFixPrompt } from '../src/fixer/prompt.js';
@@ -689,19 +689,27 @@ describe('runFix conflict mode (real git, push stubbed)', () => {
   const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
 
   /** Source repo with `main` and `dep` forked from one commit. */
-  async function source(o: { conflict: boolean; baseGithub?: boolean; baseWorkflow?: boolean }) {
+  /**
+   * Source repo with `main` and `dep` forked from one commit. `file`: the path both
+   * sides change (default a.txt); `depDeletes`: dep deletes it instead (modify/delete
+   * conflict); `upToDate`: main gets no commit after the fork.
+   */
+  async function source(o: { conflict: boolean; baseGithub?: boolean; baseWorkflow?: boolean; file?: string; depDeletes?: boolean; upToDate?: boolean }) {
+    const file = o.file ?? 'a.txt';
     const src = join(workDir, 'src');
-    await mkdir(src);
+    await mkdir(join(src, dirname(file)), { recursive: true });
     g(src, 'init', '-q', '-b', 'main');
-    await writeFile(join(src, 'a.txt'), 'one\n');
+    await writeFile(join(src, file), 'one\n');
     g(src, 'add', '-A');
     g(src, 'commit', '-qm', 'init');
     g(src, 'switch', '-qc', 'dep');
-    await writeFile(join(src, o.conflict ? 'a.txt' : 'dep.txt'), 'dep\n');
+    if (o.depDeletes) await rm(join(src, file));
+    else await writeFile(join(src, o.conflict ? file : 'dep.txt'), 'dep\n');
     g(src, 'add', '-A');
     g(src, 'commit', '-qm', 'dep');
     g(src, 'switch', '-q', 'main');
-    await writeFile(join(src, 'a.txt'), 'main\n');
+    if (o.upToDate) return src;
+    await writeFile(join(src, file), 'main\n');
     if (o.baseGithub) {
       await mkdir(join(src, '.github'));
       await writeFile(join(src, '.github', 'ci.yml'), 'on: push\n');
@@ -777,7 +785,8 @@ describe('runFix conflict mode (real git, push stubbed)', () => {
 
   test.skipIf(!hasGit)('leftover conflict markers are refused', async () => {
     const src = await source({ conflict: true });
-    const t = realExec(src, async () => undefined);
+    // claude edits the file but leaves the markers in.
+    const t = realExec(src, (cwd) => appendFile(join(cwd, 'a.txt'), 'note\n'));
     const r = await runFix(cparams(), t.exec);
     expect(r).toEqual({ status: 'error', summary: 'unresolved conflict markers in: a.txt' });
     expect(t.pushed).toEqual([]);
@@ -799,6 +808,45 @@ describe('runFix conflict mode (real git, push stubbed)', () => {
     const clean = realExec(await source({ conflict: false, baseWorkflow: true }));
     expect(await runFix(cparams(), clean.exec)).toEqual({ status: 'error', summary: WF });
     expect(clean.pushed).toEqual([]);
+  });
+
+  test.skipIf(!hasGit)('a conflicted path claude did not touch is refused (modify/delete, no markers)', async () => {
+    const src = await source({ conflict: true, depDeletes: true });
+    const t = realExec(src, async () => undefined);
+    expect(await runFix(cparams(), t.exec)).toEqual({ status: 'error', summary: 'conflicts left unresolved in: a.txt' });
+    expect(t.pushed).toEqual([]);
+  });
+
+  test.skipIf(!hasGit)('conflicts under .github are refused before claude runs', async () => {
+    const src = await source({ conflict: true, file: '.github/dependabot.yml' });
+    const t = realExec(src, (cwd) => writeFile(join(cwd, '.github', 'dependabot.yml'), 'x\n'));
+    expect(await runFix(cparams(), t.exec)).toEqual({ status: 'error', summary: 'refusing: conflicts under .github/ — needs a human' });
+    expect(t.claudeRan()).toBe(false);
+  });
+
+  test.skipIf(!hasGit)('a branch already up to date with the base is no-change, not a failure', async () => {
+    const src = await source({ conflict: false, upToDate: true });
+    const t = realExec(src);
+    expect(await runFix(cparams(), t.exec)).toEqual({ status: 'no-change', summary: 'already up to date with main' });
+    expect(t.pushed).toEqual([]);
+  });
+
+  test.skipIf(!hasGit)('conflict-mode clones one branch with a long timeout; path arguments are literal', async () => {
+    const src = await source({ conflict: true });
+    const seen: { args: string[]; timeoutMs: number }[] = [];
+    const t = realExec(src, (cwd) => writeFile(join(cwd, 'a.txt'), 'resolved\n'));
+    const exec: ExecFn = (cmd, args, opts) => {
+      seen.push({ args, timeoutMs: opts.timeoutMs });
+      return t.exec(cmd, args, opts);
+    };
+    expect((await runFix(cparams(), exec)).status).toBe('pushed');
+    const clone = seen.find((c) => c.args[0] === 'clone')!;
+    expect(clone.args).toContain('--single-branch');
+    expect(clone.timeoutMs).toBe(15 * 60_000);
+    // A conflicted file named like pathspec magic (`:(exclude)x`) must not change what grep searches.
+    const grep = seen.find((c) => c.args.includes('grep'))!;
+    expect(grep.args).toContain('a.txt');
+    expect(grep.args).toContain('--literal-pathspecs');
   });
 
   test.skipIf(!hasGit)('claude edits under .github are refused', async () => {

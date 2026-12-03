@@ -176,6 +176,7 @@ function setup(fixtures: RepoFixture[], s: Setup = {}) {
   const meta: ServerMeta = {
     lastFixAttempt: vi.fn(async () => null),
     lastLocalScan: vi.fn(async () => ago(1 * HOUR)),
+    conflictState: vi.fn(async () => null),
     ...s.meta,
   };
   const fix = vi.fn(async () => s.fix ?? ({ status: 'pushed', sha: 'fixsha' } as FixResult));

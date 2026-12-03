@@ -249,6 +249,56 @@ describe('createServerMeta', () => {
     await expect(createServerMeta(URL_, TOKEN, fetchFn).lastFixAttempt('demo', 1)).resolves.toBeNull();
   });
 
+  describe('conflictState', () => {
+    const STATE = { stuckSince: '2026-12-01T00:00:00.000Z', step: 1, stepAt: '2026-12-01T00:10:00.000Z', headSha: 'h', baseSha: 'b', files: ['a'] };
+    const reply = (r: () => Response | Promise<Response>) => vi.fn(async () => r()) as unknown as typeof fetch;
+
+    test('GETs /conflicts/:repo/:pr with bearer and parses the state', async () => {
+      const calls: FetchCall[] = [];
+      const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), init: init ?? {} });
+        return Response.json(STATE);
+      }) as unknown as typeof fetch;
+      await expect(createServerMeta(URL_, TOKEN, fetchFn).conflictState('my repo', 4)).resolves.toEqual(STATE);
+      expect(calls[0]!.url).toBe(`${URL_}/conflicts/my%20repo/4`);
+      expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+    });
+
+    test('null files pass through', async () => {
+      const fetchFn = reply(() => Response.json({ ...STATE, files: null }));
+      await expect(createServerMeta(URL_, TOKEN, fetchFn).conflictState('r', 4)).resolves.toEqual({ ...STATE, files: null });
+    });
+
+    test('404 → null (not stuck)', async () => {
+      await expect(createServerMeta(URL_, TOKEN, reply(() => Response.json({}, { status: 404 }))).conflictState('r', 4)).resolves.toBeNull();
+    });
+
+    test('500 → unavailable', async () => {
+      await expect(createServerMeta(URL_, TOKEN, reply(() => Response.json({}, { status: 500 }))).conflictState('r', 4)).resolves.toBe('unavailable');
+    });
+
+    test('network error → unavailable', async () => {
+      const fetchFn = vi.fn(async () => {
+        throw new Error('ECONNREFUSED');
+      }) as unknown as typeof fetch;
+      await expect(createServerMeta(URL_, TOKEN, fetchFn).conflictState('r', 4)).resolves.toBe('unavailable');
+    });
+
+    test('timeout → unavailable', async () => {
+      const fetchFn = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+      await expect(createServerMeta(URL_, TOKEN, fetchFn, { timeoutMs: 20 }).conflictState('r', 4)).resolves.toBe('unavailable');
+    });
+
+    test.each([
+      ['bad step', { ...STATE, step: 9 }],
+      ['missing stuckSince', { ...STATE, stuckSince: undefined }],
+      ['bad files', { ...STATE, files: [1] }],
+      ['not an object', [1]],
+    ])('malformed body (%s) → unavailable', async (_n, body) => {
+      await expect(createServerMeta(URL_, TOKEN, reply(() => Response.json(body))).conflictState('r', 4)).resolves.toBe('unavailable');
+    });
+  });
+
   test('lastLocalScan GETs /scan-meta/:repo', async () => {
     const calls: FetchCall[] = [];
     const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {

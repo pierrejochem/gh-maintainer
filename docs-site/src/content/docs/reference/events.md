@@ -56,6 +56,7 @@ Every event has the same envelope:
 | `pr.pending` | A Dependabot PR waits | `pr`, `title`, `reason` (`checks`, `blocked`, `head moved`, `fixer disabled`, `cooldown`, `time budget`, `conflict state unavailable` or `error`), `message` (only with `error`) |
 | `pr.conflict` | A Dependabot PR is stuck (sent every run while it is) | `pr`, `title`, `url`, `state` (`dirty` or `behind`), `files` (conflicting paths; `[]` for `behind`; `null` when the test merge failed), `filesTruncated` (more than 200), `filesError`, `step` (0–3), `stuckSince`, `nextStep` (`recreate`, `fix` or `null`), `nextStepAt`, `headSha`, `baseSha` |
 | `pr.conflict_resolved` | A PR the server listed as stuck is mergeable again | `pr`, `title` |
+| `repo.dependabot_prs` | Before the Dependabot module handles a repo | `prs` (open Dependabot PR numbers; the server drops stuck-PR rows of PRs not listed) |
 | `pr.rebase_requested` | The agent commented `@dependabot rebase` or `@dependabot recreate` on a stuck PR | `pr`, `command` (`rebase` or `recreate`; missing on older agents = `rebase`) |
 | `pr.fix_pushed` | The fixer pushed a commit | `pr`, `sha` (the new head), `kind` (`conflict` for a conflict fix) |
 | `pr.fix_failed` | A fix attempt did not produce a pushable fix | `pr`, `status` (`no-change`, `timeout` or `error`), `summary`, `kind` (`conflict` for a conflict fix) |
@@ -128,6 +129,7 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 | `POST /events` | no | bearer `EVENT_TOKEN` | Event ingest from the agent |
 | `GET /fix-attempts/:repo/:pr` | no | bearer `EVENT_TOKEN` | Last fix attempt for a PR (agent only) |
 | `GET /scan-meta/:repo` | no | bearer `EVENT_TOKEN` | Last local scan time (agent only) |
+| `GET /conflicts/:repo` | no | bearer `EVENT_TOKEN` | Conflict ladder state of the repo's stuck Dependabot PRs (agent only) |
 | `GET /healthz` | no | none | Readiness and liveness probe: `{"ok": true}` |
 
 ### GET /info

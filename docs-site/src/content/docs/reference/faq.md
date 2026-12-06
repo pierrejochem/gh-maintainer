@@ -1,6 +1,6 @@
 ---
 title: FAQ
-description: "Answers about gh-maintainer, the self-hosted Dependabot auto-merge bot: Claude costs, organizations, excluding repos, Kubernetes, stored data, uninstall."
+description: "Answers about gh-maintainer, the self-hosted Dependabot auto-merge bot: costs, organizations, excluding repos, Kubernetes, stored data, uninstall."
 ---
 
 ## Does it cost anything?
@@ -8,12 +8,15 @@ description: "Answers about gh-maintainer, the self-hosted Dependabot auto-merge
 gh-maintainer is free and open source under the MIT licence. You pay for what it runs on:
 
 - **Your cluster.** The agent requests 250m CPU and 512 Mi memory during a run (limits 2 CPU and 3 Gi); the status server requests 50m CPU and 128 Mi.
-- **Your Claude subscription.** The fixer runs Claude Code with the OAuth token from `claude setup-token`, so fix attempts count against your subscription's usage. Claude really runs in dry-run mode too. Each PR gets at most one attempt per `fixer.cooldownHours` (default 24). To avoid any Claude usage, set `fixer.enabled: false`.
 - **GitHub API quota.** The agent uses the REST quota of your token (5,000 requests per hour) and stops a run when fewer than 100 remain.
 
 ## Which repositories does it maintain?
 
 All repositories of the configured `owner` that are not archived and not forks. For a user, that is every repository the user owns, including private ones. For an organization, every repository of the organization. Narrow the scope with `repos.include` and `repos.exclude`. Only pull requests opened by `dependabot[bot]` are handled; other pull requests are never touched.
+
+## Does it fix failing or conflicting pull requests?
+
+Not by itself. It comments `@dependabot rebase` and later `@dependabot recreate` on a stuck PR. If that does not help, the PR is handed to you after `dependabot.conflicts.manualAfterHours` (48), and you resolve it in a terminal in the [fix console](/gh-maintainer/guides/manual/#fix-manually), if you set it up. A PR whose checks fail stays pending. Earlier versions had an AI fixer; it was removed.
 
 ## Does it work for GitHub organizations?
 
@@ -29,7 +32,7 @@ repos:
   exclude: [legacy-app, giant-monorepo]
 ```
 
-To keep a repository in the scans but stop the fixer there, use a `fixer.repos` allow-list instead. To protect single branches, add them to `branches.keep`. See the [configuration reference](/gh-maintainer/reference/configuration/).
+To protect single branches, add them to `branches.keep`. See the [configuration reference](/gh-maintainer/reference/configuration/).
 
 ## Can it run without Kubernetes?
 
@@ -40,7 +43,7 @@ Not out of the box. The project ships Kubernetes manifests only, and relies on t
 Dependabot auto-merge workflows in GitHub Actions work per repository and need a workflow file in each one. gh-maintainer:
 
 - works across all your repositories from one place, without adding files to them;
-- runs the fixer outside your CI, with your Claude subscription;
+- hands the pull requests it cannot fix to you with a ready checkout, outside your CI;
 - adds branch cleanup and security checks across repositories;
 - keeps a live view and an approval queue for everything that needs a human.
 
@@ -59,13 +62,13 @@ The status server keeps one SQLite database on its persistent volume:
 - repositories and their last status,
 - security findings (open and resolved), with title, location and a link to GitHub, never secret values,
 - approvals and their status,
-- fix-attempt times and local scan times.
+- the ladder state of stuck PRs, and local scan times.
 
-Nothing is sent anywhere except to GitHub, and to Anthropic when Claude Code runs a fix. The fixer sends the PR title, the failing CI log tail and the files Claude reads in the clone.
+Nothing is sent anywhere except to GitHub.
 
 ## How do I see what it would do before it changes anything?
 
-Leave `dryRun: true`, the shipped default. Every merge, comment, branch deletion and fixer push becomes an `action.would_*` event in the widget. See [Dry-run mode](/gh-maintainer/guides/manual/#dry-run-mode).
+Leave `dryRun: true`, the shipped default. Every merge, comment, branch deletion becomes an `action.would_*` event in the widget. See [Dry-run mode](/gh-maintainer/guides/manual/#dry-run-mode).
 
 ## A branch I needed was deleted. Can I get it back?
 

@@ -11,8 +11,7 @@ You need:
 
 - A Kubernetes cluster with an ingress controller (Traefik or ingress-nginx) and cert-manager for the default private-CA certificate. The base uses the cluster's default IngressClass and StorageClass; if your cluster has none, set them in your overlay. On [microk8s](https://microk8s.io/), for example: `microk8s enable dns ingress cert-manager hostpath-storage`. See [Installation](/gh-maintainer/guides/installation/#prerequisites).
 - A linux/amd64 node. The images are built for amd64 only.
-- `kubectl`, `git`, `openssl`, `htpasswd` (Debian/Ubuntu: `apache2-utils`) and the `claude` CLI on your workstation.
-- A Claude subscription. The fixer runs Claude Code with your subscription's OAuth token.
+- `kubectl`, `git`, `openssl`, `htpasswd` (Debian/Ubuntu: `apache2-utils`) on your workstation.
 
 ## 1. Create the GitHub token
 
@@ -23,7 +22,6 @@ Create a **fine-grained personal access token** at GitHub → Settings → Devel
 | Contents | Read and write |
 | Pull requests | Read and write |
 | Administration | Read-only |
-| Actions | Read-only |
 | Dependabot alerts | Read-only |
 | Code scanning alerts | Read-only |
 | Secret scanning alerts | Read-only |
@@ -43,15 +41,14 @@ cd gh-maintainer
 kubectl apply -f deploy/base/namespace.yaml
 ```
 
-Create the app secret with the three tokens:
+Create the app secret with the two tokens:
 
 ```sh
-claude setup-token                 # prints a long-lived Claude OAuth token
 openssl rand -hex 32               # generates the EVENT_TOKEN
 
 cp deploy/secret.example.yaml deploy/secret.yaml
 chmod 600 deploy/secret.yaml
-$EDITOR deploy/secret.yaml         # replace the three REPLACE_ME_* values
+$EDITOR deploy/secret.yaml         # replace the two REPLACE_ME_* values
 kubectl apply -f deploy/secret.yaml
 rm -f deploy/secret.yaml
 ```

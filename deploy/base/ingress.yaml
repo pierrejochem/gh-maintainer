@@ -1,8 +1,8 @@
 # UI only, behind basic auth. Routing is an explicit allow-list of UI paths
 # instead of `/` Prefix + a server-snippet deny: snippet annotations are
 # disabled by default in ingress-nginx (allow-snippet-annotations=false), and an
-# allow-list fails closed, so any new agent-only route (/events, /fix-attempts,
-# /scan-meta, ...) stays unreachable from outside unless it is added here. The
+# allow-list fails closed, so any new agent-only route (/events, /scan-meta,
+# /conflicts, ...) stays unreachable from outside unless it is added here. The
 # agent reaches those routes in-cluster via Service status-server:8080.
 apiVersion: networking.k8s.io/v1
 kind: Ingress

@@ -3,7 +3,7 @@ title: Installation
 description: "Install gh-maintainer on Kubernetes step by step: GitHub token permissions, secrets, the example overlay, Traefik or nginx auth, TLS, GHCR images and live mode."
 ---
 
-This guide covers a complete installation of gh-maintainer on Kubernetes: prerequisites, the three secrets, basic auth for Traefik and ingress-nginx, TLS with a private CA, deployment from GitHub Container Registry with your own copy of the example kustomize overlay, the switch from dry run to live, and the checks to run after the first job.
+This guide covers a complete installation of gh-maintainer on Kubernetes: prerequisites, the secrets, basic auth for Traefik and ingress-nginx, TLS with a private CA, deployment from GitHub Container Registry with your own copy of the example kustomize overlay, the switch from dry run to live, and the checks to run after the first job.
 
 If you want the shortest path, start with the [quick start](/gh-maintainer/quick-start/) and come back here for details.
 
@@ -54,12 +54,12 @@ You set the install-specific values (your GitHub owner, host, and optionally cla
 - `kubectl` (with built-in kustomize)
 - `htpasswd` (Debian/Ubuntu: `apache2-utils`) for the basic-auth file
 - `openssl` for the event token
-- the `claude` CLI, for `claude setup-token`
+- `jq`, only for the optional [fix console](#manual-fix-console-optional) secret commands
 - `docker`, only if you build the images yourself
 
 ## Create the secrets
 
-gh-maintainer needs three tokens in the Secret `gh-maintainer`, plus a basic-auth secret for the ingress.
+gh-maintainer needs two tokens in the Secret `gh-maintainer`, plus a basic-auth secret for the ingress.
 
 :::danger
 Never commit real values. The repository's `.gitignore` covers `deploy/secret.yaml` and `deploy/auth.htpasswd`. Don't paste tokens into the widget, issues or logs.
@@ -75,26 +75,17 @@ Create the token at GitHub → Settings → Developer settings → Fine-grained 
 
 | Permission | Access | Used for |
 |---|---|---|
-| Contents | Read and write | Cloning, pushing fixes to Dependabot branches, deleting branches |
+| Contents | Read and write | Reading branches and deleting stale ones |
 | Pull requests | Read and write | Listing, merging and commenting on pull requests |
 | Administration | Read-only | Reading branch protection for the hygiene check |
-| Actions | Read-only | Reading failed CI job logs for the fixer |
 | Dependabot alerts | Read-only | Security findings |
 | Code scanning alerts | Read-only | Security findings |
 | Secret scanning alerts | Read-only | Security findings |
 | Metadata | Read-only | Mandatory for every fine-grained token |
 
-**Do not grant Workflows.** The fixer refuses to push any change under `.github/`, because a push from the bot token could add or modify a workflow that then runs with the repository's secrets before a human approves it. Without the Workflows permission, GitHub also rejects such a push server-side.
+**Do not grant Workflows.** The agent never pushes code, and without the Workflows permission GitHub would reject a push that changes `.github/workflows` anyway.
 
 The status server uses the same token for **Approve** (merge) and **Reject** (comment).
-
-### Claude OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`)
-
-The fixer runs Claude Code with your Claude subscription:
-
-```sh
-claude setup-token        # prints a long-lived OAuth token for your subscription
-```
 
 ### Event token (`EVENT_TOKEN`)
 
@@ -113,7 +104,7 @@ kubectl apply -f deploy/base/namespace.yaml
 
 cp deploy/secret.example.yaml deploy/secret.yaml
 chmod 600 deploy/secret.yaml         # before any real value goes in
-$EDITOR deploy/secret.yaml           # replace the three REPLACE_ME_* values
+$EDITOR deploy/secret.yaml           # replace the two REPLACE_ME_* values
 kubectl apply -f deploy/secret.yaml
 shred -u deploy/secret.yaml 2>/dev/null || rm -f deploy/secret.yaml
 ```
@@ -123,7 +114,7 @@ Check the keys without printing the values:
 ```sh
 kubectl -n gh-maintainer get secret gh-maintainer \
   -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
-# expected: CLAUDE_CODE_OAUTH_TOKEN, EVENT_TOKEN, GITHUB_TOKEN
+# expected: EVENT_TOKEN, GITHUB_TOKEN
 ```
 
 The agent reads the tokens as files under `/secrets` (a secret volume with mode 0400), never from environment variables. The status server receives `EVENT_TOKEN` and `GITHUB_TOKEN` as environment variables.
@@ -331,6 +322,99 @@ Browsers that keep their own store need an extra step:
 
 To remove the CA later, delete the file and run `sudo update-ca-certificates --fresh`.
 
+## Manual fix console (optional)
+
+The console lets you resolve a stuck Dependabot PR in a terminal in the browser (see [Fix manually](/gh-maintainer/guides/manual/#fix-manually)). It is off by default and **needs extra setup**. It is remote code execution in your cluster namespace behind two secrets; read the [security model](/gh-maintainer/reference/security-model/#the-fix-console) first.
+
+### 1. Create a GitHub App
+
+At GitHub → Settings → Developer settings → GitHub Apps → New GitHub App:
+
+- **Repository permissions:** Contents **Read and write**, Metadata **Read-only**. Nothing else; in particular no Workflows.
+- **Webhook:** off. No user authorization or callback URL is needed.
+- **Where can this app be installed:** only on your account.
+
+Then install the App on the owner's repositories (all of them, or the ones you want to fix from the console), generate a private key (a `.pem` download) and note the App ID. The status server mints a token from it for one repository per session.
+
+### 2. Add the keys to the Secret first
+
+Add three keys to the existing Secret `gh-maintainer` in the namespace `gh-maintainer` (see the commented lines in `deploy/secret.example.yaml`):
+
+| Key | Value |
+|---|---|
+| `TERMINAL_TOKEN` | A bearer token for the terminal API: `openssl rand -hex 32` |
+| `GITHUB_APP_ID` | The App ID |
+| `GITHUB_APP_PRIVATE_KEY` | The PEM of the private key |
+
+Do not re-apply a file that holds only the new keys: `kubectl apply` would drop `GITHUB_TOKEN` and `EVENT_TOKEN`. Patch the Secret instead, with values read from shell variables so they stay out of the history and the screen:
+
+```sh
+TERMINAL_TOKEN=$(openssl rand -hex 32)               # never printed
+read -r GITHUB_APP_ID                                # the App ID is not secret
+kubectl -n gh-maintainer patch secret gh-maintainer --type merge \
+  -p "$(jq -n --arg t "$TERMINAL_TOKEN" --arg i "$GITHUB_APP_ID" '{stringData:{TERMINAL_TOKEN:$t,GITHUB_APP_ID:$i}}')"
+# the multi-line PEM, from the downloaded key file:
+kubectl -n gh-maintainer patch secret gh-maintainer --type merge \
+  -p "$(jq -n --rawfile k ./app-private-key.pem '{stringData:{GITHUB_APP_PRIVATE_KEY:$k}}')"
+unset TERMINAL_TOKEN GITHUB_APP_ID
+shred -u ./app-private-key.pem        # the cluster has it now; keep a copy in your password manager
+```
+
+The values appear briefly in the `kubectl` and `jq` process arguments, which local users can see with `ps`, so run this on a workstation you trust.
+
+Keep the `TERMINAL_TOKEN` value somewhere safe: you enter it in the widget the first time.
+
+**Do this before you apply the manifests.** The status server reads `TERMINAL_TOKEN` and `GITHUB_APP_ID` through required `secretKeyRef`s, so while the keys are missing the pod stays in `CreateContainerConfigError`.
+
+### 3. Enable the component in your overlay
+
+Add the component to your overlay's `kustomization.yaml` and pin the session image to the release you run (an env value is not rewritten by `images:`):
+
+```yaml
+components:
+  - ../../components/fix-console
+patches:
+  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: status-server }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: status-server
+                env:
+                  - name: FIX_SHELL_IMAGE
+                    value: ghcr.io/pierrejochem/gh-maintainer-fix-shell:<release>
+```
+
+Keep this patch after any JSON patch that addresses the env by index (such as the `OWNER` patch in the example overlay), and bump the tag together with the other two image tags on every release. The component adds:
+
+- a ServiceAccount, Role and RoleBinding that let the status server create, list and delete pods and their Secrets, and exec into pods, in its own namespace;
+- the env vars `POD_NAMESPACE`, `FIX_SHELL_IMAGE`, `GITHUB_APP_PRIVATE_KEY_FILE` (`/secrets/app.pem`, mounted from the Secret), `TERMINAL_TOKEN` and `GITHUB_APP_ID`;
+- the `/fix-sessions` path on the Ingress, and for ingress-nginx a one-hour proxy send timeout (Traefik needs nothing extra);
+- the NetworkPolicy `fix-shell-egress` for the session pods.
+
+The status server reads these variables. With **none** of `TERMINAL_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE` and `FIX_SHELL_IMAGE` set, the terminal is disabled and its routes answer `503 terminal disabled`. With only **some** of them set, the status server refuses to start and names the missing ones. `POD_NAMESPACE` defaults to `gh-maintainer`.
+
+:::caution
+The session pods only stay inside the egress policy if your CNI enforces NetworkPolicy. Check [Cluster prerequisites](#cluster) first.
+:::
+
+### 4. The session image must be pullable
+
+The session pods use the image `ghcr.io/pierrejochem/gh-maintainer-fix-shell`, published by the Release workflow together with the other images. The pods set no `imagePullSecrets`, so the GHCR package must be **public**. If you keep it private, add `imagePullSecrets` to the namespace's `default` ServiceAccount, which the session pods run as (see [Registry access](#registry-access)).
+
+### 5. Check it
+
+```sh
+kubectl -n gh-maintainer rollout status deployment/status-server
+kubectl -n gh-maintainer logs deploy/status-server | grep -i terminal   # no "fix terminal disabled"
+```
+
+Then open a stuck PR from the Conflicts panel. While a session runs, `kubectl -n gh-maintainer get pods,secrets -l app=fix-shell` shows its pod and token Secret; closing the session removes both.
+
 ## Switch from dry run to live
 
 The base ConfigMap ships with `dryRun: true`, and stays that way: it is the safe default for every new installation. Run in dry run for about a week and review the feed every day (see [Dry-run mode](/gh-maintainer/guides/manual/#dry-run-mode)).
@@ -344,7 +428,7 @@ kubectl -n gh-maintainer get configmap gh-maintainer-config \
   -o jsonpath='{.data.config\.yaml}' | grep dryRun
 ```
 
-The next job reads the new config; no restart is needed. **From then on the agent really merges pull requests, pushes fixes to Dependabot branches, posts comments and deletes branches.** To go back, set `dryRun: true` and apply again.
+The next job reads the new config; no restart is needed. **From then on the agent really merges pull requests, posts comments and deletes branches.** To go back, set `dryRun: true` and apply again.
 
 :::note
 Don't edit `deploy/base/configmap.yaml`: the base holds only placeholders, the next update resets it, and CI rejects install-specific values in the shared base. An overlay patch survives upgrades.

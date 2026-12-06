@@ -48,12 +48,9 @@ RUN set -eu \
 
 # ---- runtime
 FROM ${NODE_IMAGE}
-ARG CLAUDE_CODE_VERSION=2.1.332
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
- && npm cache clean --force \
  && groupadd -g 10001 ghm \
  && useradd -u 10001 -g 10001 -d /work/home -M -s /usr/sbin/nologin ghm
 COPY --from=tools /out/ /usr/local/bin/

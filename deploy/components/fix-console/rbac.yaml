@@ -1,0 +1,42 @@
+# What the status server may do in its own namespace to run fix sessions.
+# Least privilege for the calls in packages/status-server (kube-pods.ts, tty.ts):
+#   pods         create (session pod), get/list (reconcile, find by label), delete
+#   pods/exec    create (+get: the exec upgrade is a GET on some versions) for the terminal
+#   secrets      create (per-session token), list, delete; never get/update/patch
+#                (list is NOT label-scoped: RBAC cannot restrict it, the code filters by label)
+# `create` cannot be limited by resourceName, so the Role covers the namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: status-server
+  namespace: gh-maintainer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: status-server-fix-console
+  namespace: gh-maintainer
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: status-server-fix-console
+  namespace: gh-maintainer
+subjects:
+  - kind: ServiceAccount
+    name: status-server
+    namespace: gh-maintainer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: status-server-fix-console

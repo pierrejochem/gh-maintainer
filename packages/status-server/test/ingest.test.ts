@@ -1,8 +1,12 @@
 import type { AgentEvent, Finding, FindingSource, StoredEvent } from '@ghm/core';
 import { findingId } from '@ghm/core';
+import Database from 'better-sqlite3';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
-import { getState, repoConflicts, ingest, lastFixAttempt, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
+import { getState, repoConflicts, ingest, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
 
 const RUN1 = '2026-11-28T10:00:00.000Z';
 const RUN2 = '2026-11-28T12:00:00.000Z';
@@ -87,7 +91,7 @@ test('a second run.started aborts the first (killed agent pod)', () => {
 });
 
 test('run.finished sets finished, finishedAt and totals', () => {
-  const totals = { merged: 2, approvals: 1, fixes: 0, branchesDeleted: 3, errors: 0, rateLimited: 0 };
+  const totals = { merged: 2, approvals: 1, branchesDeleted: 3, errors: 0, rateLimited: 0 };
   run([ev('run.started', {}, undefined, { ts: RUN1 }), ev('run.finished', totals, undefined, { ts: '2026-11-28T10:30:00.000Z' })]);
   expect(getState(db).run).toEqual({ id: RUN1, status: 'finished', startedAt: RUN1, finishedAt: '2026-11-28T10:30:00.000Z', totals });
 });
@@ -101,7 +105,7 @@ test('run.rate_limited with null remaining is stored without other effects', () 
 test('repo.started creates a pending repo, but keeps the status of a known repo', () => {
   run([ev('repo.started', {}, 'a')]);
   expect(getState(db).repos).toEqual([{ name: 'a', status: 'pending', lastRunId: RUN1 }]);
-  run([ev('repo.done', { status: 'ok', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 }, 'a')]);
+  run([ev('repo.done', { status: 'ok', merged: 0, approvals: 0, branchesDeleted: 0 }, 'a')]);
   run([ev('repo.started', {}, 'a', { runId: RUN2 })]);
   expect(getState(db).repos).toEqual([{ name: 'a', status: 'ok', lastRunId: RUN2 }]);
 });
@@ -130,8 +134,8 @@ test('approval.requested upserts an open approval; pr.merged closes it; a re-req
   expect(getState(db).approvals).toEqual([]);
   expect(rows("SELECT status FROM approvals WHERE id = 'r#7'")).toEqual([{ status: 'merged' }]);
 
-  run([ev('approval.requested', { ...req, title: 'Fix y', reason: 'ai-fix' }, 'r')]);
-  expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: 'Fix y', url: req.url, reason: 'ai-fix', status: 'open' }]);
+  run([ev('approval.requested', { ...req, title: 'Fix y', reason: 'manual-fix' }, 'r')]);
+  expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: 'Fix y', url: req.url, reason: 'manual-fix', status: 'open' }]);
   expect(rows('SELECT COUNT(*) AS n FROM approvals')).toEqual([{ n: 1 }]);
 });
 
@@ -187,9 +191,9 @@ describe('approval.requested after a reject', () => {
     expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: 'Bump x from 1 to 3', url: req.url, reason: 'major', status: 'open' }]);
   });
 
-  test('changed reason (major -> ai-fix): reopened', () => {
-    run([ev('approval.requested', { ...req, reason: 'ai-fix' }, 'r')]);
-    expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: req.title, url: req.url, reason: 'ai-fix', status: 'open' }]);
+  test('changed reason (major -> manual-fix): reopened', () => {
+    run([ev('approval.requested', { ...req, reason: 'manual-fix' }, 'r')]);
+    expect(getState(db).approvals).toEqual([{ id: 'r#7', repo: 'r', pr: 7, title: req.title, url: req.url, reason: 'manual-fix', status: 'open' }]);
   });
 
   test('a closed approval still reopens on the same request', () => {
@@ -202,20 +206,6 @@ describe('approval.requested after a reject', () => {
 test('pr.merged without an approval creates none', () => {
   run([ev('pr.merged', { pr: 3, title: 't' }, 'r')]);
   expect(rows('SELECT COUNT(*) AS n FROM approvals')).toEqual([{ n: 0 }]);
-});
-
-test('pr.fix_pushed, pr.fix_failed and action.would_push_fix record fix attempts (dry run gets the cooldown too)', () => {
-  expect(lastFixAttempt(db, 'r', 5)).toBeNull();
-  run([ev('pr.fix_pushed', { pr: 5, sha: 'abc' }, 'r', { ts: '2026-11-28T10:00:05.000Z' })]);
-  expect(lastFixAttempt(db, 'r', 5)).toBe('2026-11-28T10:00:05.000Z');
-  run([ev('pr.fix_failed', { pr: 5, status: 'failed', summary: 's' }, 'r', { ts: '2026-11-28T11:00:00.000Z' })]);
-  expect(lastFixAttempt(db, 'r', 5)).toBe('2026-11-28T11:00:00.000Z');
-  run([ev('action.would_push_fix', { pr: 6, summary: 's' }, 'r', { ts: '2026-11-28T12:00:00.000Z' })]);
-  expect(lastFixAttempt(db, 'r', 6)).toBe('2026-11-28T12:00:00.000Z');
-  expect(lastFixAttempt(db, 'other', 5)).toBeNull();
-  // Malformed (no pr): stored, no attempt recorded.
-  run([ev('action.would_push_fix', { summary: 's' }, 'r')]);
-  expect(rows("SELECT COUNT(*) AS n FROM fix_attempts WHERE repo = 'r'")).toEqual([{ n: 3 }]);
 });
 
 test('repo.findings stores added findings and publishes finding.new derived events', () => {
@@ -282,12 +272,17 @@ test('repo.findings updates scan_meta only when a local scanner source is presen
   expect(lastLocalScan(db, 'other')).toBeNull();
 });
 
+test('approval.requested with the removed ai-fix reason is skipped', () => {
+  run([ev('approval.requested', { pr: 7, title: 't', url: 'u', reason: 'ai-fix' }, 'r')]);
+  expect(getState(db).approvals).toEqual([]);
+});
+
 test('malformed data on a known type is stored but skipped; the rest of the batch still applies', () => {
   const f1 = finding('r', 'hygiene', 'no-security-md');
   expect(() =>
     run([
       ev('approval.requested', { title: 't', url: 'u', reason: 'major' }, 'r'), // missing pr
-      ev('pr.fix_pushed', { sha: 'abc' }, 'r'), // missing pr
+      ev('approval.rejected', {}, 'r'), // missing pr
       ev('repo.done', { status: 'weird' }, 'r'),
       ev('repo.findings', { sources: ['hygiene'], findings: 'nope' }, 'r'),
       ev('repo.findings', { sources: ['hygiene'], findings: [f1, { id: 5 }] }, 'r'), // one bad finding
@@ -299,7 +294,7 @@ test('malformed data on a known type is stored but skipped; the rest of the batc
   ).not.toThrow();
   expect(published.map((e) => e.type)).toEqual([
     'approval.requested',
-    'pr.fix_pushed',
+    'approval.rejected',
     'repo.done',
     'repo.findings',
     'repo.findings',
@@ -314,7 +309,6 @@ test('malformed data on a known type is stored but skipped; the rest of the batc
   expect(state.approvals.map((a) => a.id)).toEqual(['r#9']);
   expect(state.repos).toEqual([]);
   expect(state.findings).toEqual([f1]);
-  expect(rows('SELECT COUNT(*) AS n FROM fix_attempts')).toEqual([{ n: 0 }]);
 });
 
 test('ingest runs in a single transaction: publish happens only after commit', () => {
@@ -349,6 +343,8 @@ describe('conflicts', () => {
     nextStepAt: null,
     headSha: 'h1',
     baseSha: 'b1',
+    headRef: 'dependabot/npm/a',
+    baseRef: 'main',
     ...over,
   });
   const at = (ts: string, runId = RUN1) => ({ ts, runId });
@@ -384,32 +380,45 @@ describe('conflicts', () => {
     expect(conflicts()).toEqual([]);
   });
 
-  test('conflict fix_pushed / fix_failed set step 3; a checks fix leaves the step', () => {
-    run([ev('pr.conflict', conflict(), 'r'), ev('pr.fix_pushed', { pr: 4, sha: 's' }, 'r')]);
-    expect(conflicts()[0]?.step).toBe(0);
-    run([ev('pr.fix_failed', { pr: 4, status: 'error', summary: 'x', kind: 'conflict' }, 'r')]);
-    expect(conflicts()[0]?.step).toBe(3);
-    expect(lastFixAttempt(db, 'r', 4)).not.toBeNull();
+  test('manual_required sets step 3 and stepAt; no row inserts nothing', () => {
+    run([ev('pr.manual_required', { pr: 9 }, 'r')]);
+    expect(conflicts()).toEqual([]);
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.manual_required', { pr: 4 }, 'r', at('2026-12-03T00:00:00.000Z'))]);
+    expect(conflicts()[0]).toMatchObject({ step: 3, stepAt: '2026-12-03T00:00:00.000Z' });
+    // A later report keeps step 3 (the server owns the step).
+    run([ev('pr.conflict', conflict({ step: 0 }), 'r', at('2026-12-04T00:00:00.000Z', RUN2))]);
+    expect(conflicts()[0]).toMatchObject({ step: 3 });
+    expect(repoConflicts(db, 'r')[4]).toMatchObject({ step: 3 });
   });
 
-  test('a dry-run conflict fix counts for the cooldown but does not advance the step', () => {
-    run([ev('pr.conflict', conflict(), 'r'), ev('action.would_push_fix', { pr: 4, summary: 'dry-run', kind: 'conflict' }, 'r')]);
-    expect(conflicts()[0]?.step).toBe(0);
-    expect(lastFixAttempt(db, 'r', 4)).not.toBeNull();
+  test('a stored row without refs (older database) is served with empty refs', () => {
+    run([ev('pr.conflict', conflict(), 'r')]);
+    db.prepare("UPDATE conflicts SET headRef = NULL, baseRef = NULL").run();
+    expect(conflicts()[0]).toMatchObject({ headRef: '', baseRef: '' });
   });
 
-  test('blocked is updated by each pr.conflict; conflict fix events record the outcome', () => {
-    run([ev('pr.conflict', conflict({ blocked: 'cooldown' }), 'r')]);
-    expect(conflicts()[0]?.blocked).toBe('cooldown');
-    run([ev('pr.conflict', conflict(), 'r'), ev('pr.fix_pushed', { pr: 4, sha: 's', kind: 'conflict' }, 'r')]);
-    expect(conflicts()[0]).toMatchObject({ step: 3, fixOutcome: 'pushed' });
-    expect(conflicts()[0]).not.toHaveProperty('blocked');
-    run([ev('pr.fix_failed', { pr: 4, status: 'error', summary: 'x', kind: 'conflict' }, 'r')]);
-    expect(conflicts()[0]?.fixOutcome).toBe('failed');
+  test('an existing database without the ref columns is upgraded, old columns ignored', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'ghm-')), 'old.db');
+    const old = new Database(path);
+    old.exec(`CREATE TABLE conflicts (id TEXT PRIMARY KEY, repo TEXT NOT NULL, pr INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL,
+      files TEXT, filesTruncated INTEGER NOT NULL DEFAULT 0, filesError TEXT, step INTEGER NOT NULL, stuckSince TEXT NOT NULL, stepAt TEXT, nextStep TEXT, nextStepAt TEXT,
+      blocked TEXT, fixOutcome TEXT, headSha TEXT NOT NULL, baseSha TEXT NOT NULL, runId TEXT NOT NULL, updatedAt TEXT NOT NULL)`);
+    old.prepare("INSERT INTO conflicts VALUES ('r#4','r',4,'t','u','dirty',NULL,0,NULL,1,?,NULL,NULL,NULL,'cooldown','failed','h','b','x','x')").run(T0);
+    old.close();
+    const upgraded = openDb(path);
+    expect(getState(upgraded).conflicts).toEqual([
+      { id: 'r#4', repo: 'r', pr: 4, title: 't', url: 'u', state: 'dirty', files: null, step: 1, stuckSince: T0, stepAt: null, nextStep: null, nextStepAt: null,
+        headSha: 'h', baseSha: 'b', headRef: '', baseRef: '', runId: 'x', updatedAt: 'x' },
+    ]);
+    upgraded.close();
   });
 
-  test('pr.conflict with a non-string blocked is rejected', () => {
-    run([ev('pr.conflict', conflict({ blocked: 3 }), 'r')]);
+  test.each([
+    ['missing headRef', { headRef: undefined }],
+    ['missing baseRef', { baseRef: undefined }],
+    ['non-string baseRef', { baseRef: 3 }],
+  ])('pr.conflict with %s is rejected', (_n, over) => {
+    run([ev('pr.conflict', conflict(over), 'r')]);
     expect(conflicts()).toEqual([]);
   });
 
@@ -443,6 +452,7 @@ describe('conflicts', () => {
   test.each([
     ['bad state', { state: 'weird' }],
     ['bad step', { step: 7 }],
+    ['bad nextStep', { nextStep: 'fix' }],
     ['bad files', { files: [1] }],
     ['missing url', { url: undefined }],
     ['missing stuckSince', { stuckSince: undefined }],
@@ -451,17 +461,17 @@ describe('conflicts', () => {
     expect(conflicts()).toEqual([]);
   });
 
-  test('a later ai-fix request keeps the conflict-fix reason', () => {
+  test('a later manual-fix request keeps the conflict-fix reason', () => {
     const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
-    run([req('conflict-fix'), req('ai-fix')]);
+    run([req('conflict-fix'), req('manual-fix')]);
     expect(getState(db).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
   });
 
-  test('a rejected conflict-fix stays rejected when the next run asks again as ai-fix', () => {
+  test('a rejected conflict-fix stays rejected when the next run asks again as manual-fix', () => {
     const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
     run([req('conflict-fix'), ev('approval.rejected', { pr: 4, reason: 'no' }, 'r')]);
     published = [];
-    run([req('ai-fix')]);
+    run([req('manual-fix')]);
     expect(getState(db).approvals).toEqual([]);
     expect(published[0]?.data).toMatchObject({ ignored: true });
   });

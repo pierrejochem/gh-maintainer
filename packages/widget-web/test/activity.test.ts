@@ -26,14 +26,14 @@ function finishedRun(runId: string) {
     ev(runId, 'approval.requested', 'web-shop', { pr: 88, title: 'bump react-router', reason: 'major' }),
     ev(runId, 'finding.new', 'web-shop', { severity: 'high', title: 'jwt bypass' }),
     ev(runId, 'repo.done', 'web-shop', { status: 'pending' }),
-    ev(runId, 'run.finished', undefined, { merged: 1, approvals: 1, fixes: 0, branchesDeleted: 1, errors: 1 }),
+    ev(runId, 'run.finished', undefined, { merged: 1, approvals: 1, branchesDeleted: 1, errors: 1 }),
   ];
 }
 
 describe('categoryOf()', () => {
   test.each([
     ['pr.merged', 'changes'],
-    ['pr.fix_pushed', 'changes'],
+    ['pr.manual_required', 'changes'],
     ['branch.deleted', 'changes'],
     ['pr.rebase_requested', 'changes'],
     ['pr.conflict_resolved', 'changes'],
@@ -45,7 +45,6 @@ describe('categoryOf()', () => {
     ['finding.new', 'findings'],
     ['finding.resolved', 'findings'],
     ['repo.error', 'errors'],
-    ['pr.fix_failed', 'errors'],
     ['run.rate_limited', 'errors'],
     ['pr.pending', 'info'],
     ['repo.started', null],
@@ -62,7 +61,7 @@ describe('groupActivity()', () => {
   test('one card per run with totals; repos with notable events, in the order they ran; noise folded away', () => {
     const [run] = groupActivity(feedOf(finishedRun('r1')));
     expect(run).toMatchObject({ runId: 'r1', kind: 'run', live: false, complete: true, dryRun: false });
-    expect(run!.totals).toEqual({ merged: 1, approvals: 1, fixes: 0, branchesDeleted: 1, errors: 1 });
+    expect(run!.totals).toEqual({ merged: 1, approvals: 1, branchesDeleted: 1, errors: 1 });
     expect(run!.repos.map((r) => r.repo)).toEqual(['billing-api', 'infra', 'web-shop']);
     expect(run!.repos.map((r) => r.status)).toEqual(['ok', 'error', 'pending']);
     // events of a repo are chronological

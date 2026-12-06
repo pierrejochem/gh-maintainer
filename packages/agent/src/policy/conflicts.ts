@@ -13,19 +13,19 @@ export function stuckKind(pr: Pick<PrSnapshot, 'mergeableState'>): ConflictKind 
 export type ConflictDecision =
   | { kind: 'rebase' }
   | { kind: 'recreate' }
-  | { kind: 'fix' }
-  | { kind: 'wait'; nextStep: 'recreate' | 'fix' | null; nextStepAt: string | null };
+  | { kind: 'manual' }
+  | { kind: 'wait'; nextStep: 'recreate' | 'manual' | null; nextStepAt: string | null };
 
 const WAIT_DONE: ConflictDecision = { kind: 'wait', nextStep: null, nextStepAt: null };
 
 /**
  * Next escalation step for a stuck Dependabot PR. The clock is `stuckSince`:
  * step 1 `@dependabot rebase` at once, step 2 `@dependabot recreate` after
- * recreateAfterHours, step 3 the AI conflict fix after fixAfterHours. A PR
- * with foreign commits goes straight to step 3 (rebase/recreate would refuse
- * or discard them). A PR still stuck at step 3 gets the fix again; the
- * fixer cooldown spaces the attempts. `enabled: false` allows only step 1
- * (no recreate, no AI fix); an unparseable stuckSince waits (conservative).
+ * recreateAfterHours, step 3 the hand-over to a person (`manual`) after
+ * manualAfterHours. A PR with foreign commits goes straight to step 3
+ * (rebase/recreate would refuse or discard them). `manual` is returned once:
+ * a PR at step 3 waits for good. `enabled: false` allows only step 1
+ * (no recreate, no hand-over); an unparseable stuckSince waits (conservative).
  */
 export function decideConflict(
   input: { foreignCommits: boolean; stuck: ConflictState | null },
@@ -38,12 +38,13 @@ export function decideConflict(
     // Only step 1, and never for a PR with foreign commits (rebase would refuse or drop them).
     return step === 0 && !foreignCommits ? { kind: 'rebase' } : WAIT_DONE;
   }
-  // Still stuck after a fix attempt: retry; the fixer cooldown spaces the attempts.
-  if (step === 3 || foreignCommits) return { kind: 'fix' };
+  // Handed over already: nothing more to do.
+  if (step === 3) return WAIT_DONE;
+  if (foreignCommits) return { kind: 'manual' };
   if (step === 0) return { kind: 'rebase' };
   const since = Date.parse(stuck?.stuckSince ?? '');
   if (Number.isNaN(since)) return WAIT_DONE;
-  const [next, hours] = step === 1 ? (['recreate', cfg.recreateAfterHours] as const) : (['fix', cfg.fixAfterHours] as const);
+  const [next, hours] = step === 1 ? (['recreate', cfg.recreateAfterHours] as const) : (['manual', cfg.manualAfterHours] as const);
   // A step taken late (server outage, reset) still leaves MIN_STEP_GAP_HOURS before the next one.
   const stepAt = Date.parse(stuck?.stepAt ?? '');
   const due = Math.max(since + hours * HOUR_MS, Number.isNaN(stepAt) ? 0 : stepAt + MIN_STEP_GAP_HOURS * HOUR_MS);

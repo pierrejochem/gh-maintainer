@@ -13,7 +13,7 @@ export const FILTERS: readonly ActivityFilter[] = ['all', 'changes', 'approvals'
 export function categoryOf(type: string): Category | 'info' | null {
   switch (type) {
     case 'pr.merged':
-    case 'pr.fix_pushed':
+    case 'pr.manual_required':
     case 'pr.rebase_requested':
     case 'pr.conflict_resolved':
     case 'branch.deleted':
@@ -26,7 +26,6 @@ export function categoryOf(type: string): Category | 'info' | null {
     case 'finding.resolved':
       return 'findings';
     case 'repo.error':
-    case 'pr.fix_failed':
     case 'run.rate_limited':
       return 'errors';
     case 'pr.pending':
@@ -63,7 +62,6 @@ export interface RepoActivity {
 export interface RunTotals {
   merged: number;
   approvals: number;
-  fixes: number;
   branchesDeleted: number;
   errors: number;
 }
@@ -159,7 +157,7 @@ export function groupActivity(feed: readonly StoredEvent[], filter: ActivityFilt
     if (finished) {
       run.finishedAt = finished.ts;
       const d = finished.data ?? {};
-      run.totals = { merged: num(d.merged), approvals: num(d.approvals), fixes: num(d.fixes), branchesDeleted: num(d.branchesDeleted), errors: num(d.errors) };
+      run.totals = { merged: num(d.merged), approvals: num(d.approvals), branchesDeleted: num(d.branchesDeleted), errors: num(d.errors) };
     }
     runs.push(run);
   }

@@ -6,9 +6,9 @@ import { safeHref } from '../url.js';
 
 /** Node / text colour of an event. */
 export function tone(type: string): 'bad' | 'warn' | 'good' | 'plain' {
-  if (type === 'repo.error' || type === 'pr.fix_failed' || type === 'run.rate_limited') return 'bad';
+  if (type === 'repo.error' || type === 'run.rate_limited') return 'bad';
   if (type === 'approval.requested' || type === 'finding.new') return 'warn';
-  if (type === 'pr.merged' || type === 'pr.fix_pushed' || type === 'finding.resolved') return 'good';
+  if (type === 'pr.merged' || type === 'finding.resolved') return 'good';
   return 'plain';
 }
 
@@ -32,7 +32,7 @@ const ICONS: Record<string, ReactNode> = {
 function iconFor(type: string): ReactNode {
   if (type === 'pr.merged') return ICONS.merge;
   if (type === 'branch.deleted') return ICONS.branchX;
-  if (type === 'pr.fix_pushed' || type === 'pr.fix_failed') return ICONS.wrench;
+  if (type === 'pr.manual_required') return ICONS.wrench;
   if (type === 'pr.rebase_requested') return ICONS.rebase;
   if (type.startsWith('approval.')) return ICONS.approval;
   if (type === 'finding.new') return ICONS.shield;
@@ -100,7 +100,6 @@ function RunTotalsChips({ run }: { run: RunActivity }) {
   if (!t) return null;
   const chips: [string, string][] = [];
   if (t.merged) chips.push([plural(t.merged, 'merged', 'merged'), 'good']);
-  if (t.fixes) chips.push([plural(t.fixes, 'fix', 'fixes'), 'good']);
   if (t.approvals) chips.push([plural(t.approvals, 'approval'), 'warn']);
   if (t.branchesDeleted) chips.push([plural(t.branchesDeleted, 'branch', 'branches') + ' pruned', 'plain']);
   if (t.errors) chips.push([plural(t.errors, 'error'), 'bad']);

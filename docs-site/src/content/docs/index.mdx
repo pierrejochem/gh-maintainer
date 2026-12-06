@@ -1,10 +1,10 @@
 ---
 title: gh-maintainer, the self-hosted GitHub maintenance bot
-description: "Self-hosted GitHub maintenance bot on Kubernetes. Auto-merge Dependabot PRs, fix failing ones with Claude Code, delete stale branches, scan for security issues."
+description: "Self-hosted GitHub maintenance bot on Kubernetes. Auto-merge Dependabot PRs, hand stuck ones to you, delete stale branches, scan for security issues."
 template: splash
 hero:
   title: Your repositories, maintained every two hours
-  tagline: gh-maintainer is a self-hosted GitHub bot that auto-merges green Dependabot pull requests, repairs failing ones with Claude Code, deletes stale branches and runs security checks. You approve anything risky from a live widget.
+  tagline: gh-maintainer is a self-hosted GitHub bot that auto-merges green Dependabot pull requests, hands stuck ones to you, deletes stale branches and runs security checks. You approve anything risky from a live widget.
   image:
     file: ../../assets/mark.svg
     alt: gh-maintainer logo
@@ -26,8 +26,8 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   <Card title="Merges green Dependabot bumps" icon="approve-check">
     Patch and minor bumps with green checks are squash-merged, pinned to the head SHA that was checked.
   </Card>
-  <Card title="Repairs failing Dependabot PRs" icon="puzzle">
-    Headless Claude Code makes one sandboxed fix attempt per PR per 24 hours. The fix always waits for your approval.
+  <Card title="Hands stuck PRs to you" icon="puzzle">
+    A conflicting PR gets `@dependabot rebase`, then `recreate`, then a terminal in your browser (optional) to resolve it yourself. Your fix waits for your approval.
   </Card>
   <Card title="Queues approvals" icon="list-format">
     Major bumps, unparseable bumps and every PR with a non-Dependabot commit go to an approval queue. You approve or reject them in the widget.

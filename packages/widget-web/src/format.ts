@@ -42,7 +42,7 @@ export function describeEvent(e: StoredEvent): string {
     case 'run.started':
       return d.dryRun === true ? 'run started (dry run)' : 'run started';
     case 'run.finished':
-      return `run finished: ${num(d.merged)} merged, ${num(d.approvals)} approvals, ${num(d.fixes)} fixes, ${num(d.branchesDeleted)} branches deleted, ${num(d.errors)} errors`;
+      return `run finished: ${num(d.merged)} merged, ${num(d.approvals)} approvals, ${num(d.branchesDeleted)} branches deleted, ${num(d.errors)} errors`;
     case 'run.rate_limited':
       return `rate limited (${typeof d.remaining === 'number' ? `${d.remaining} left` : 'remaining unknown'})`;
     case 'repo.started':
@@ -61,10 +61,8 @@ export function describeEvent(e: StoredEvent): string {
       return `@dependabot ${d.command === 'recreate' ? 'recreate' : 'rebase'} requested ${pr(d)}`;
     case 'pr.conflict_resolved':
       return `conflict resolved ${pr(d)} ${text(d.title)}`;
-    case 'pr.fix_pushed':
-      return `fix pushed ${pr(d)}`;
-    case 'pr.fix_failed':
-      return `fix failed ${pr(d)}: ${text(d.summary) || text(d.status)}`;
+    case 'pr.manual_required':
+      return `manual fix needed ${pr(d)}`;
     case 'approval.requested':
       return `approval needed ${pr(d)} (${text(d.reason)}) ${text(d.title)}`;
     case 'approval.rejected':
@@ -85,16 +83,15 @@ export function describeEvent(e: StoredEvent): string {
   }
 }
 
-const STEP_DONE: Record<number, string> = { 1: 'rebase requested', 2: 'recreate requested', 3: 'AI fix attempted' };
-const NEXT_LABEL: Record<string, string> = { recreate: 'recreate', fix: 'AI fix' };
+const STEP_DONE: Record<number, string> = { 1: 'rebase requested', 2: 'recreate requested' };
+const NEXT_LABEL: Record<string, string> = { recreate: 'recreate', manual: 'manual fix' };
 
 /** Where a stuck PR is on the ladder: "rebase requested 3h 0m ago · recreate in 21h 0m". */
 export function ladderText(c: ConflictRow, now: number): string {
   if (c.step === 0) return 'rebase pending';
-  const done = c.step === 3 && c.fixOutcome ? `AI fix ${c.fixOutcome}` : (STEP_DONE[c.step] ?? '');
+  if (c.step === 3) return 'needs manual fix';
+  const done = STEP_DONE[c.step] ?? '';
   const head = c.stepAt ? `${done} ${formatAge(c.stepAt, now)} ago` : done;
-  if (c.step === 3 && c.fixOutcome === 'pushed') return `${head} · awaiting approval`;
-  if (c.blocked) return `${head} · ${c.step === 3 ? 'retry' : 'AI fix'} blocked (${c.blocked})`;
   if (!c.nextStep || !c.nextStepAt) return head;
   const at = Date.parse(c.nextStepAt);
   const label = NEXT_LABEL[c.nextStep] ?? c.nextStep;

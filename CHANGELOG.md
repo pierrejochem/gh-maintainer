@@ -4,6 +4,79 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Manual fix console. A Dependabot PR that stays stuck (conflict or out of
+  date) is handed to you after `dependabot.conflicts.manualAfterHours` (48,
+  must exceed `recreateAfterHours`): new event `pr.manual_required`, ladder
+  step 3, "needs manual fix" in the widget's Conflicts panel. The **Fix
+  manually** button asks for a terminal token and opens a terminal in a
+  per-session pod that has cloned the PR branch and started the merge of the
+  base. You resolve the conflicts, `git add`, `git commit`, `git push origin
+  HEAD`; the next agent run puts the PR in the approval queue (`manual-fix`).
+  Press Esc twice to leave the terminal. A session idles out after 30 minutes
+  and ends after 55 minutes (the GitHub token is revoked when it ends); one session per PR, one console at a time per
+  session (a second window takes over).
+- The pod runs the new image `gh-maintainer-fix-shell` as a non-root user with
+  no service account token, egress only to DNS and public port 443, and a
+  GitHub App token for one repository (1 hour, Contents write; no Workflows,
+  so `.github/workflows` changes are refused).
+- Opt-in kustomize component `deploy/components/fix-console` (RBAC, the
+  `/fix-sessions` ingress path, the egress NetworkPolicy), enabled in
+  `deploy/overlays/pjo-vpn`. New Secret keys `TERMINAL_TOKEN`,
+  `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, and status-server variables
+  `TERMINAL_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE`,
+  `FIX_SHELL_IMAGE` and `POD_NAMESPACE`. With none of the four required ones
+  set the terminal is off (`503 terminal disabled`); with only some set the
+  status server exits at start.
+- `pr.conflict` carries `headRef` and `baseRef`.
+- Security model: a section on the console (remote code execution behind two
+  secrets, ticket and origin checks) and the recommendation to enable Pod
+  Security Admission (`restricted`) on the namespace, which this repository
+  does not apply.
+
+### Docs
+
+- Screenshots show the previous UI and are regenerated with
+  `pnpm --filter @ghm/docs-site screenshots` at release.
+
+### Changed
+
+- **Breaking:** the AI fixer is removed. The `fixer.*` config section is gone
+  and `dependabot.conflicts.fixAfterHours` is renamed `manualAfterHours`. The
+  config is validated strictly, so a config that still contains `fixer:` or
+  `fixAfterHours` is rejected at startup: remove them before you upgrade.
+- **Breaking:** the approval reason `ai-fix` is renamed `manual-fix`. The
+  reason `conflict-fix` is no longer created; old open approvals keep it.
+- **Breaking:** the events `pr.fix_pushed`, `pr.fix_failed` and
+  `action.would_push_fix` are removed, `GET /fix-attempts/:repo/:pr` is
+  removed, and the `fixes` totals of `repo.done` and `run.finished` are gone.
+  `pr.conflict` no longer has `blocked` or `fixOutcome`, and its `nextStep` is
+  `recreate`, `manual` or `null`.
+- A Dependabot PR with failing checks stays pending (`pr.pending` reason
+  `checks-failed`); nothing changes on it. A PR with a foreign commit goes to
+  approval as `manual-fix`; when it is stuck it goes straight to the
+  hand-over.
+- `CLAUDE_CODE_OAUTH_TOKEN` is no longer used and can be deleted from the
+  Secret; the agent image no longer contains Claude Code. The token also no
+  longer needs the Actions permission.
+- Stored conflict rows keep working. New columns are added by migration;
+  `headRef` and `baseRef` appear after the next agent run.
+
+### Upgrading
+
+1. Remove `fixer:` and `fixAfterHours` from your overlay's config.
+2. To use the console, create the three Secret keys and the GitHub App
+   **before** you apply the new manifests (otherwise the status server stays in
+   `CreateContainerConfigError`), pin `FIX_SHELL_IMAGE` to the release, and
+   make the GHCR package `gh-maintainer-fix-shell` public.
+3. Re-apply `deploy/base/namespace.yaml`: it now labels the namespace
+   `pod-security.kubernetes.io/enforce: restricted` (try
+   `kubectl label --dry-run=server --overwrite namespace gh-maintainer
+   pod-security.kubernetes.io/enforce=restricted` first).
+
 ## [1.4.1] - 2026-12-03
 
 ### Fixed

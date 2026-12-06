@@ -61,7 +61,7 @@ test('conflict wins over checks', () => expect(dp(pr({ conflict: true, mergeable
 test('green minor merges', () => expect(dp(pr({ title: 'Bump a from 1.0.0 to 1.1.0' }), ['patch', 'minor'])).toEqual({ kind: 'merge' }));
 test('green major needs approval', () => expect(dp(pr({ title: 'Bump a from 1.0.0 to 2.0.0' }), ['patch', 'minor'])).toEqual({ kind: 'approve', reason: 'major' }));
 test('pending skips', () => expect(dp(pr({ checks: 'pending' }), ['patch']).kind).toBe('pending'));
-test('failure fixes', () => expect(dp(pr({ checks: 'failure' }), ['patch']).kind).toBe('fix'));
+test('failing checks stay pending', () => expect(dp(pr({ checks: 'failure' }), ['patch'])).toEqual({ kind: 'pending', reason: 'checks-failed' }));
 test('mergeable null treated as pending', () => expect(dp(pr({ mergeable: null }), ['patch', 'minor']).kind).toBe('pending'));
 test('mergeable false without conflict treated as pending', () => expect(dp(pr({ mergeable: false, conflict: false }), ['patch', 'minor']).kind).toBe('pending'));
 
@@ -69,14 +69,14 @@ const both = ['patch', 'minor'] as const;
 test('pending checks carry reason checks', () => expect(dp(pr({ checks: 'pending' }), both)).toEqual({ kind: 'pending', reason: 'checks' }));
 test('mergeable null carries reason checks', () => expect(dp(pr({ mergeable: null }), both)).toEqual({ kind: 'pending', reason: 'checks' }));
 
-// C1: AI-fixed (or otherwise edited) PRs are never auto-merged.
+// C1: manually fixed (or otherwise edited) PRs are never auto-merged.
 test.each([
   ['green patch', {}],
   ['failing checks', { checks: 'failure' as const }],
   ['pending checks', { checks: 'pending' as const }],
   ['blocked', { mergeableState: 'blocked' }],
-])('foreign commits → approve ai-fix (%s)', (_name, over) =>
-  expect(dp(pr({ title: 'Bump lodash from 4.17.20 to 4.17.21', foreignCommits: true, ...over }), both)).toEqual({ kind: 'approve', reason: 'ai-fix' }),
+])('foreign commits → approve manual-fix (%s)', (_name, over) =>
+  expect(dp(pr({ title: 'Bump lodash from 4.17.20 to 4.17.21', foreignCommits: true, ...over }), both)).toEqual({ kind: 'approve', reason: 'manual-fix' }),
 );
 
 // I1: only clean / has_hooks are auto-merged.
@@ -95,10 +95,10 @@ test('behind major → conflict behind (rebased before it reaches approval)', ()
   expect(dp(pr({ title: 'Bump a from 1.0.0 to 2.0.0', mergeableState: 'behind' }), both)).toEqual({ kind: 'conflict', state: 'behind' }));
 test('dirty PR with foreign commits → conflict, not approval', () =>
   expect(dp(pr({ foreignCommits: true, mergeable: false, mergeableState: 'dirty' }), both)).toEqual({ kind: 'conflict', state: 'dirty' }));
-test('clean PR with foreign commits still → approve ai-fix', () =>
-  expect(dp(pr({ foreignCommits: true }), both)).toEqual({ kind: 'approve', reason: 'ai-fix' }));
-test('failing checks on an unstable PR still go to the fixer', () =>
-  expect(dp(pr({ checks: 'failure', mergeableState: 'unstable' }), both)).toEqual({ kind: 'fix' }),
+test('clean PR with foreign commits still → approve manual-fix', () =>
+  expect(dp(pr({ foreignCommits: true }), both)).toEqual({ kind: 'approve', reason: 'manual-fix' }));
+test('failing checks on an unstable PR stay pending', () =>
+  expect(dp(pr({ checks: 'failure', mergeableState: 'unstable' }), both)).toEqual({ kind: 'pending', reason: 'checks-failed' }),
 );
 
 // Corrected I1 ruling: majors reach the approval queue whatever mergeable_state says.
@@ -114,8 +114,8 @@ test('green minor that is blocked → pending blocked', () =>
 test('green minor not in autoMergeTypes, blocked → approve as today', () =>
   expect(dp(pr({ title: 'Bump a from 1.0.0 to 1.1.0', mergeableState: 'blocked' }), ['patch'])).toEqual({ kind: 'approve', reason: 'major' }),
 );
-test('failing checks with mergeable false (no conflict) → fix', () =>
-  expect(dp(pr({ checks: 'failure', mergeable: false, mergeableState: 'blocked' }), both)).toEqual({ kind: 'fix' }),
+test('failing checks with mergeable false (no conflict) → pending', () =>
+  expect(dp(pr({ checks: 'failure', mergeable: false, mergeableState: 'blocked' }), both)).toEqual({ kind: 'pending', reason: 'checks-failed' }),
 );
 
 describe('commitBumps', () => {
@@ -127,9 +127,9 @@ describe('commitBumps', () => {
   test('default (no list) → approve', () => expect(dp(kk(), both)).toEqual({ kind: 'approve', reason: 'major' }));
   test('allow-listed but blocked → pending blocked', () =>
     expect(dp(kk({ mergeableState: 'blocked' }), both, ['kiosk-kit'])).toEqual({ kind: 'pending', reason: 'blocked' }));
-  test('allow-listed with foreign commits → approve ai-fix', () =>
-    expect(dp(kk({ foreignCommits: true }), both, ['kiosk-kit'])).toEqual({ kind: 'approve', reason: 'ai-fix' }));
-  test('allow-listed with failing checks → fix', () => expect(dp(kk({ checks: 'failure' }), both, ['kiosk-kit']).kind).toBe('fix'));
+  test('allow-listed with foreign commits → approve manual-fix', () =>
+    expect(dp(kk({ foreignCommits: true }), both, ['kiosk-kit'])).toEqual({ kind: 'approve', reason: 'manual-fix' }));
+  test('allow-listed with failing checks → pending', () => expect(dp(kk({ checks: 'failure' }), both, ['kiosk-kit']).kind).toBe('pending'));
   test('allow-listed name in a version bump uses semver', () =>
     expect(dp(pr({ title: 'Bump kiosk-kit from 1.0.0 to 2.0.0' }), both, ['kiosk-kit'])).toEqual({ kind: 'approve', reason: 'major' }));
   test('name must match exactly', () =>
@@ -152,7 +152,7 @@ describe('minimum release age', () => {
   test('young allow-listed commit bump → too-new', () =>
     expect(decidePr(pr({ title: 'Bump kiosk-kit from `ef323d4` to `76052bf`', createdAt: ago(1) }), policy({ minReleaseAgeHours: 72, commitBumps: ['kiosk-kit'] }), NOW))
       .toEqual({ kind: 'pending', reason: 'too-new' }));
-  test('young PR with failing checks still goes to the fixer', () => expect(decidePr(patch(ago(1), { checks: 'failure' }), age72, NOW)).toEqual({ kind: 'fix' }));
+  test('young PR with failing checks still stays pending', () => expect(decidePr(patch(ago(1), { checks: 'failure' }), age72, NOW)).toEqual({ kind: 'pending', reason: 'checks-failed' }));
 });
 
 test.each([

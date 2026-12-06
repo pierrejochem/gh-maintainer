@@ -498,7 +498,97 @@ a:hover {
   font-size: 0.8em;
 }
 
-.chip-ai-fix {
+a.btn {
+  display: inline-block;
+  text-decoration: none;
+}
+.conflict-fix {
+  margin-top: 6px;
+}
+
+/* Manual fix console (#/fix/<repo>/<pr>) */
+.main.fix {
+  display: block;
+}
+.fix h2 {
+  overflow-wrap: anywhere;
+}
+.fix h3 {
+  margin: 8px 0 4px;
+  font-size: 0.9em;
+}
+.fix-files ul {
+  margin: 0;
+  padding-left: 18px;
+  font-family: var(--mono);
+  font-size: 0.8em;
+}
+.fix-more {
+  margin: 2px 0 0;
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+.fix-notice,
+.fix-note {
+  margin: 8px 0;
+  color: var(--muted);
+}
+.fix-token {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+.fix-token input {
+  min-width: 16em;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+  padding: 4px 8px;
+}
+.fix-token .fix-note,
+.fix-token .fix-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+.fix-error,
+.fix-status-error {
+  color: var(--bad);
+}
+.fix-status-connected {
+  color: var(--ok);
+}
+.fix-status {
+  margin: 8px 0;
+  font-size: 0.9em;
+}
+.fix-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.fix-terminal {
+  height: 60vh;
+  min-height: 240px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--inset);
+  overflow: hidden;
+}
+.fix-terminal[hidden] {
+  display: none;
+}
+.fix-terminal:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.chip-manual-fix {
   color: var(--done);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--done) 55%, transparent);
   background: color-mix(in srgb, var(--done) 12%, transparent);
@@ -1580,4 +1670,14 @@ a.pr-link {
   .tab::after {
     transition: none;
   }
+}
+.fix-banner {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--pending);
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--pending) 12%, transparent);
+}
+.fix-leave {
+  margin-top: 8px;
 }

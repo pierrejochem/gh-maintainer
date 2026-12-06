@@ -103,7 +103,7 @@ describe('applyEvent', () => {
     const started = ev('run.started', { dryRun: false }, undefined, { runId: 'run-9', ts: '2026-11-28T11:00:00.000Z' });
     let s = apply(emptyState(), started);
     expect(s.run).toEqual({ id: 'run-9', status: 'running', startedAt: '2026-11-28T11:00:00.000Z' });
-    s = apply(s, ev('run.finished', { merged: 2, approvals: 1, fixes: 0, branchesDeleted: 3, errors: 0, rateLimited: false }, undefined, { runId: 'run-9' }));
+    s = apply(s, ev('run.finished', { merged: 2, approvals: 1, branchesDeleted: 3, errors: 0, rateLimited: false }, undefined, { runId: 'run-9' }));
     expect(s.run?.status).toBe('finished');
     expect(s.run?.totals).toMatchObject({ merged: 2, approvals: 1, branchesDeleted: 3 });
   });
@@ -135,7 +135,7 @@ describe('applyEvent', () => {
   });
 
   test('approval.rejected and approval.closed remove the approval', () => {
-    const req = (pr: number) => ev('approval.requested', { pr, title: 't', url: 'u', reason: 'ai-fix' }, 'r');
+    const req = (pr: number) => ev('approval.requested', { pr, title: 't', url: 'u', reason: 'manual-fix' }, 'r');
     let s = apply(emptyState(), req(1), req(2));
     s = apply(s, ev('approval.rejected', { pr: 1, reason: 'no' }, 'r'));
     expect(s.approvals.map((a) => a.id)).toEqual(['r#2']);
@@ -194,7 +194,7 @@ describe('conflicts', () => {
   const SINCE = '2026-12-01T00:00:00.000Z';
   const data = (over: Record<string, unknown> = {}) => ({
     pr: 4, title: 'Bump a', url: 'https://github.com/o/r/pull/4', state: 'dirty', files: ['x'], step: 0,
-    stuckSince: SINCE, nextStep: null, nextStepAt: null, headSha: 'h', baseSha: 'b', ...over,
+    stuckSince: SINCE, nextStep: null, nextStepAt: null, headSha: 'h', baseSha: 'b', headRef: 'dependabot/x', baseRef: 'main', ...over,
   });
   const stuck = (over: Record<string, unknown> = {}, repo = 'r', o: Partial<StoredEvent> = {}) => ev('pr.conflict', data(over), repo, o);
 
@@ -211,13 +211,14 @@ describe('conflicts', () => {
     expect(s.conflicts['r#4']).toMatchObject({ stuckSince: SINCE, step: 1, files: ['y'], runId: 'run-2' });
   });
 
-  test('recreate → step 2; conflict fix events → step 3; a checks fix changes nothing', () => {
+  test('recreate → step 2; manual_required → step 3; historical fix events are ignored', () => {
     let s = apply(emptyState(), stuck(), ev('pr.rebase_requested', { pr: 4, command: 'recreate' }, 'r'));
     expect(s.conflicts['r#4']?.step).toBe(2);
-    s = apply(s, ev('pr.fix_pushed', { pr: 4, sha: 'x' }, 'r'));
-    expect(s.conflicts['r#4']?.step).toBe(2);
-    s = apply(s, ev('pr.fix_failed', { pr: 4, kind: 'conflict' }, 'r'));
-    expect(s.conflicts['r#4']?.step).toBe(3);
+    const before = s;
+    s = apply(s, ev('pr.fix_pushed', { pr: 4, sha: 'x', kind: 'conflict' }, 'r'), ev('pr.fix_failed', { pr: 4, kind: 'conflict' }, 'r'));
+    expect(s.conflicts).toEqual(before.conflicts);
+    s = apply(s, ev('pr.manual_required', { pr: 4 }, 'r', { ts: '2026-12-03T00:00:00.000Z' }));
+    expect(s.conflicts['r#4']).toMatchObject({ step: 3, stepAt: '2026-12-03T00:00:00.000Z' });
   });
 
   test('pr.conflict_resolved and pr.merged remove the entry', () => {
@@ -235,25 +236,15 @@ describe('conflicts', () => {
 
   test('malformed pr.conflict is ignored, as on the server', () => {
     const bad = [
-      { state: 'weird' }, { files: 'x' }, { headSha: undefined }, { baseSha: 3 }, { nextStep: 'explode' },
-      { nextStepAt: 5 }, { blocked: 1 }, { url: undefined },
+      { state: 'weird' }, { files: 'x' }, { headSha: undefined }, { baseSha: 3 }, { nextStep: 'explode' }, { nextStep: 'fix' },
+      { nextStepAt: 5 }, { headRef: undefined }, { baseRef: 3 }, { url: undefined },
     ];
     expect(apply(emptyState(), ...bad.map((b) => stuck(b))).conflicts).toEqual({});
   });
 
-  test('blocked comes from each pr.conflict; fix events record the outcome', () => {
-    let s = apply(emptyState(), stuck({ blocked: 'cooldown' }));
-    expect(s.conflicts['r#4']?.blocked).toBe('cooldown');
-    s = apply(s, stuck(), ev('pr.fix_pushed', { pr: 4, sha: 'x', kind: 'conflict' }, 'r'));
-    expect(s.conflicts['r#4']).toMatchObject({ step: 3, fixOutcome: 'pushed' });
-    expect(s.conflicts['r#4']).not.toHaveProperty('blocked');
-    s = apply(s, ev('pr.fix_failed', { pr: 4, kind: 'conflict' }, 'r'));
-    expect(s.conflicts['r#4']?.fixOutcome).toBe('failed');
-  });
-
-  test('a later ai-fix request keeps the conflict-fix reason', () => {
+  test('a later manual-fix request keeps the conflict-fix reason', () => {
     const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
-    expect(apply(emptyState(), req('conflict-fix'), req('ai-fix')).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
+    expect(apply(emptyState(), req('conflict-fix'), req('manual-fix')).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
   });
 
   test('approval.requested accepts conflict-fix', () => {

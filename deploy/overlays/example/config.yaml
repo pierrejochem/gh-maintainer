@@ -14,7 +14,4 @@ data:
     repos: { include: [], exclude: [] }
     dependabot: { autoMergeTypes: [patch, minor] }
     branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
-    # A fixer push runs the PR's CI with your Actions secrets (RUNBOOK §9).
-    # Prefer an allow-list of repos without Actions secrets: add `repos: [name, ...]`.
-    fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true }
     security: { localScanIntervalHours: 24 }

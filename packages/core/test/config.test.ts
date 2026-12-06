@@ -7,19 +7,15 @@ test('loadConfig applies spec defaults', () => {
   expect(c.branches.staleDays).toBe(90);
   expect(c.dependabot.autoMergeTypes).toEqual(['patch', 'minor']);
   expect(c.dependabot.commitBumps).toEqual([]);
-  expect(c.fixer).toEqual({ timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true });
-  expect(c.fixer.repos).toBeUndefined();
   expect(c.branches.keep).toEqual(['main', 'master', 'develop', 'release/*']);
 });
 
 test('loadConfig rejects unknown merge type', () =>
   expect(() => loadConfig('owner: x\ndependabot: {autoMergeTypes: [huge]}')).toThrow());
 
-test('fixer.enabled and fixer.repos allow-list parse', () => {
-  const c = loadConfig('owner: octocat\nfixer: {enabled: false, repos: [a, b]}');
-  expect(c.fixer.enabled).toBe(false);
-  expect(c.fixer.repos).toEqual(['a', 'b']);
-  expect(() => loadConfig('fixer: {repos: a}')).toThrow();
+test('a fixer section is rejected: the fixer is gone', () => {
+  expect(() => loadConfig('owner: octocat\nfixer: {enabled: false}')).toThrow();
+  expect(() => loadConfig('owner: octocat\nfixer: {}')).toThrow();
 });
 
 test('owner is required: no built-in default account', () => {
@@ -63,12 +59,13 @@ test('override keys are strict and release age is non-negative', () => {
 
 test('dependabot.conflicts defaults', () => {
   const c = loadConfig('owner: me');
-  expect(c.dependabot.conflicts).toEqual({ enabled: true, recreateAfterHours: 24, fixAfterHours: 48 });
+  expect(c.dependabot.conflicts).toEqual({ enabled: true, recreateAfterHours: 24, manualAfterHours: 48 });
 });
 
-test('dependabot.conflicts rejects fixAfterHours <= recreateAfterHours', () => {
-  expect(() => loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 24, fixAfterHours: 24}}')).toThrow();
-  expect(loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 2, fixAfterHours: 3}}').dependabot.conflicts.fixAfterHours).toBe(3);
+test('dependabot.conflicts rejects manualAfterHours <= recreateAfterHours; fixAfterHours is rejected', () => {
+  expect(() => loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 24, manualAfterHours: 24}}')).toThrow();
+  expect(() => loadConfig('owner: me\ndependabot: {conflicts: {fixAfterHours: 72}}')).toThrow();
+  expect(loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 2, manualAfterHours: 3}}').dependabot.conflicts.manualAfterHours).toBe(3);
 });
 
 test('dependabot.conflicts rejects unknown key and non-positive hours', () => {

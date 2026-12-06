@@ -201,16 +201,18 @@ curl -s -u <user> https://gh-maintainer.example.com/state \
 
 **Fix:** nothing. The next run continues, and the repository order rotates every run. An occasional rate limit on a first run across many repositories is normal. If it happens on every run, narrow the scope with `repos.include` or `repos.exclude`, or check whether other tools use the same token.
 
-### The fixer never runs
+### A Dependabot PR is not merged and nothing fixes it
 
-**Cause:** one of the fixer's gates is closed. Look at the `pr.pending` reason for the PR:
+**Cause:** gh-maintainer only merges green patch and minor bumps, and it has no automatic fixer (earlier versions did; it was removed). Look at the `pr.pending` reason for the PR:
 
 | Reason | Cause | Fix |
 |---|---|---|
-| `fixer disabled` | `fixer.enabled` is `false`, or `fixer.repos` is set and does not contain this repository | Enable it, or add the repository name (not `owner/name`) to `fixer.repos` |
-| `cooldown` | A fix was already attempted within `fixer.cooldownHours` (dry-run attempts count too) | Wait for the cooldown |
-| `time budget` | The run was older than 45 minutes when it reached this PR | Wait; the repository order rotates |
 | `checks` | CI has not finished, or the PR has no CI at all | Wait, or add CI to the repository |
+| `checks-failed` | CI failed | Fix it yourself, or wait for Dependabot to update the PR |
+| `blocked` | GitHub does not allow the merge (branch protection, required review, draft) | Resolve it on GitHub |
+| `conflict state unavailable` | The agent could not reach the status server | See the status server logs |
+
+A PR that is `dirty` or `behind` follows the ladder in [Stuck pull requests](/gh-maintainer/guides/manual/#stuck-pull-requests) and ends as **needs manual fix**.
 
 **Confirm:**
 
@@ -218,8 +220,6 @@ curl -s -u <user> https://gh-maintainer.example.com/state \
 curl -s -u <user> https://gh-maintainer.example.com/state \
   | jq '.recentEvents[] | select(.type=="pr.pending") | {repo, pr: .data.pr, reason: .data.reason}'
 ```
-
-The fixer also only handles PRs opened by `dependabot[bot]` with **failing** checks. A PR with a foreign commit goes to the approval queue instead.
 
 ### A Dependabot PR stays pending with reason `checks`
 
@@ -231,7 +231,7 @@ The fixer also only handles PRs opened by `dependabot[bot]` with **failing** che
 
 **Cause:** the agent retries a POST whose response was lost (for example a timeout), and the server has no idempotency key. The same events are stored twice.
 
-**Fix:** none needed; it is cosmetic. Fix-attempt bookkeeping may also count twice, which can only lengthen a cooldown.
+**Fix:** none needed; it is cosmetic.
 
 ### The agent pod is OOMKilled and the run is `aborted`
 
@@ -245,6 +245,55 @@ kubectl -n gh-maintainer describe pod <pod-name> | grep -i oomkilled
 ```
 
 **Fix:** add the repository to `repos.exclude`, or raise the memory limit in your overlay.
+
+## Fix console
+
+### The status server is stuck in `CreateContainerConfigError`
+
+**Cause:** the fix console component reads `TERMINAL_TOKEN` and `GITHUB_APP_ID` from the Secret `gh-maintainer`, and one of the keys is missing. This happens when the manifests are applied before the Secret keys exist.
+
+**Confirm:**
+
+```sh
+kubectl -n gh-maintainer describe pod -l app=status-server | grep -A2 -i "couldn't find key"
+kubectl -n gh-maintainer get secret gh-maintainer \
+  -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
+```
+
+**Fix:** add `TERMINAL_TOKEN`, `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` to the Secret, see [Manual fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional). The pod starts by itself once the keys exist.
+
+### The status server exits with "the fix terminal needs ..."
+
+**Cause:** only some of `TERMINAL_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE` and `FIX_SHELL_IMAGE` are set. The log names the missing ones. Set all four (use the component) or none.
+
+### Fix manually answers "terminal disabled"
+
+**Cause:** the status server runs without the console (503 `terminal disabled`). Enable the `fix-console` component and the Secret keys.
+
+### The session pod does not start (`ImagePullBackOff`)
+
+**Cause:** the image `gh-maintainer-fix-shell` does not exist at the tag in `FIX_SHELL_IMAGE`, or its GHCR package is private. The pods set no `imagePullSecrets`.
+
+**Confirm:**
+
+```sh
+kubectl -n gh-maintainer get pods -l app=fix-shell
+kubectl -n gh-maintainer describe pod -l app=fix-shell | tail -15
+```
+
+**Fix:** pin `FIX_SHELL_IMAGE` to a published release, and make the package public or add `imagePullSecrets` to the `default` ServiceAccount.
+
+### The console shows an error instead of a terminal
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| The token form comes back | Wrong terminal token | Enter the `TERMINAL_TOKEN` of the Secret |
+| "branch refs unknown" (409) | The PR reached step 3 before an agent with this version saw it | Wait for the next agent run |
+| "github app not installed on this repo" (409) | The App is not installed on that repository | Add the repository to the App's installation |
+| "this PR no longer needs a manual fix" | The PR is mergeable again, or was closed | Nothing to do |
+| The terminal does not connect (403 `forbidden origin`) | The `Origin` and `Host` headers differ (a proxy that rewrites `Host`) | Make the proxy pass the original `Host` |
+| The terminal does not connect behind nginx | A short proxy timeout | Check that the component's `proxy-send-timeout` annotation is applied |
+| The pod stays in `Pending` or the clone fails | The NetworkPolicy blocks it, or `github.com:443` is unreachable from the node | Check `kubectl -n gh-maintainer logs <pod>` |
 
 ## Desktop app
 

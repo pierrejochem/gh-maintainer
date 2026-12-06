@@ -6,7 +6,7 @@ const SITE = 'https://pierrejochem.github.io';
 const BASE = '/gh-maintainer';
 const REPO = 'https://github.com/pierrejochem/gh-maintainer';
 const DESCRIPTION =
-  'gh-maintainer is a self-hosted GitHub maintenance bot: it auto-merges green Dependabot PRs, fixes failing ones with Claude Code, deletes stale branches and runs security scans, with a live web widget and desktop tray app.';
+  'gh-maintainer is a self-hosted GitHub maintenance bot: it auto-merges green Dependabot PRs, hands stuck ones to you, deletes stale branches and runs security scans, with a live web widget and desktop tray app.';
 
 // Structured data (schema.org SoftwareApplication) for search engines.
 const jsonLd = {
@@ -43,7 +43,7 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image:height', content: '640' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: `${SITE}${BASE}/og.png` } },
-        { tag: 'meta', attrs: { name: 'keywords', content: 'github automation, dependabot auto merge, dependabot bot, stale branch cleanup, github security scanning, claude code, kubernetes cronjob, self-hosted github bot, repository maintenance' } },
+        { tag: 'meta', attrs: { name: 'keywords', content: 'github automation, dependabot auto merge, dependabot bot, stale branch cleanup, github security scanning, kubernetes cronjob, self-hosted github bot, repository maintenance' } },
         { tag: 'script', attrs: { type: 'application/ld+json' }, content: JSON.stringify(jsonLd) },
       ],
       sidebar: [

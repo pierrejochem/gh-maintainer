@@ -6,10 +6,11 @@ import { ConflictsPanel } from './components/ConflictsPanel.js';
 import { Header } from './components/Header.js';
 import { RepoTiles } from './components/RepoTiles.js';
 import { SecurityPanel } from './components/SecurityPanel.js';
-import { useRoute } from './route.js';
+import { useFixTarget, useRoute } from './route.js';
 import { emptyState, type UiState } from './state.js';
 import { AboutView } from './views/AboutView.js';
 import { ConfigView } from './views/ConfigView.js';
+import { FixView } from './views/FixView.js';
 
 /** Re-render every `ms` so relative times stay current. */
 function useNow(ms: number): number {
@@ -27,6 +28,7 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
   const [connected, setConnected] = useState<boolean | undefined>(undefined);
   const now = useNow(15_000);
   const route = useRoute();
+  const fix = useFixTarget();
 
   useEffect(() => connect(baseUrl, setState, { onConnectionChange: setConnected }), [baseUrl]);
 
@@ -35,6 +37,8 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
       <Header run={state.run} reposDone={state.reposDone?.length ?? null} dryRun={state.dryRun} connected={connected} now={now} route={route} />
       {route === 'config' ? (
         <ConfigView baseUrl={baseUrl} />
+      ) : route === 'fix' && fix ? (
+        <FixView key={`${fix.repo}#${fix.pr}`} repo={fix.repo} pr={fix.pr} conflict={state.conflicts[`${fix.repo}#${fix.pr}`]} baseUrl={baseUrl} />
       ) : route === 'about' ? (
         <AboutView baseUrl={baseUrl} now={now} />
       ) : (

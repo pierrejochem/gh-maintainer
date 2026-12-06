@@ -17,9 +17,8 @@ const info: InfoResponse = {
     owner: 'acme',
     dryRun: true,
     repos: { include: [], exclude: ['legacy'] },
-    dependabot: { autoMergeTypes: ['patch', 'minor'], mergeMethod: 'squash', commitBumps: [], minReleaseAgeHours: 0, overrides: [], conflicts: { enabled: true, recreateAfterHours: 24, fixAfterHours: 48 } },
+    dependabot: { autoMergeTypes: ['patch', 'minor'], mergeMethod: 'squash', commitBumps: [], minReleaseAgeHours: 0, overrides: [], conflicts: { enabled: true, recreateAfterHours: 24, manualAfterHours: 48 } },
     branches: { staleDays: 45, keep: ['main', 'release/*'] },
-    fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true },
     security: { localScanIntervalHours: 24 },
   },
 };
@@ -94,19 +93,18 @@ describe('ConfigView', () => {
     expect(within(branches).getByText('45 days')).toBeTruthy();
     const chips = within(branches).getAllByRole('listitem').map((li) => li.textContent);
     expect(chips).toEqual(['main', 'release/*']);
-    expect(screen.getByText(/Major bumps and AI fixes always need your approval/)).toBeTruthy();
+    expect(screen.getByText(/Major bumps and manual fixes always need your approval/)).toBeTruthy();
     const docs = screen.getByRole('link', { name: 'Configuration reference' });
     expect(docs.getAttribute('href')).toBe(CONFIG_DOCS_URL);
     expect(docs.getAttribute('target')).toBe('_blank');
     expect(docs.getAttribute('rel')).toBe('noopener noreferrer');
   });
 
-  test('live mode and a fixer allow-list', async () => {
-    stubFetch(() => json(200, { ...info, config: { ...info.config!, dryRun: false, fixer: { ...info.config!.fixer, repos: ['web-shop'] } } }));
+  test('live mode', async () => {
+    stubFetch(() => json(200, { ...info, config: { ...info.config!, dryRun: false } }));
     render(<ConfigView />);
     expect(await screen.findByText('Live')).toBeTruthy();
     expect(screen.queryByText('DRY-RUN')).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Fixer' })).getByText('web-shop')).toBeTruthy();
   });
 
   test('release age, overrides and merge method', async () => {
@@ -124,9 +122,9 @@ describe('ConfigView', () => {
     const { unmount } = render(<ConfigView />);
     let dep = await screen.findByRole('region', { name: 'Dependabot' });
     expect(within(dep).getByText('Stuck PRs')).toBeTruthy();
-    expect(within(dep).getByText('rebase at once · recreate after 24 hours · AI fix after 48 hours')).toBeTruthy();
+    expect(within(dep).getByText('rebase at once · recreate after 24 hours · manual after 48 hours')).toBeTruthy();
     unmount();
-    const off = { ...info.config!.dependabot, conflicts: { enabled: false, recreateAfterHours: 24, fixAfterHours: 48 } };
+    const off = { ...info.config!.dependabot, conflicts: { enabled: false, recreateAfterHours: 24, manualAfterHours: 48 } };
     stubFetch(() => json(200, { ...info, config: { ...info.config!, dependabot: off } }));
     render(<ConfigView />);
     dep = await screen.findByRole('region', { name: 'Dependabot' });

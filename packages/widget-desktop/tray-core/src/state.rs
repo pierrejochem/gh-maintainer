@@ -100,7 +100,7 @@ impl TrayState {
                 let valid = d.get("ignored").and_then(Value::as_bool) != Some(true)
                     && s(d, "title").is_some()
                     && s(d, "url").is_some()
-                    && matches!(s(d, "reason"), Some("major" | "ai-fix" | "conflict-fix"));
+                    && matches!(s(d, "reason"), Some("major" | "manual-fix" | "conflict-fix"));
                 if let (true, Some(id)) = (valid, approval_id(e)) {
                     newly_opened_approval = self.approvals.insert(id);
                 }
@@ -504,7 +504,7 @@ mod tests {
         let mut s = TrayState::default();
         let mut newer = approval_data(1);
         newer["title"] = json!("Bump x to 3");
-        newer["reason"] = json!("ai-fix");
+        newer["reason"] = json!("manual-fix");
         let out = titles(
             &mut s,
             &[
@@ -529,8 +529,8 @@ mod tests {
             out,
             vec![
                 "Approval needed (major)",
-                "Approval needed (ai-fix)",
-                "Approval needed (ai-fix)"
+                "Approval needed (manual-fix)",
+                "Approval needed (manual-fix)"
             ]
         );
     }

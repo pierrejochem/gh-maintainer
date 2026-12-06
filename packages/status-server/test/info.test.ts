@@ -36,7 +36,7 @@ describe('GET /info', () => {
     expect(body).toMatchObject({ version: '1.2.3', commit: 'abc123', owner: 'octocat', startedAt: '2026-11-29T10:00:00.000Z' });
     expect(body.config.dryRun).toBe(false);
     expect(body.config.branches).toEqual({ staleDays: 30, keep: ['main', 'master', 'develop', 'release/*'] });
-    expect(body.config.fixer.maxTurns).toBe(40);
+    expect(body.config.dependabot.conflicts.manualAfterHours).toBe(48);
     expect(body.configError).toBeUndefined();
   });
 

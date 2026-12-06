@@ -17,7 +17,6 @@ import {
 import { RateLimitedError, type AlertsResult, type GitHub, type PrDetails, type RepoSummary } from '@ghm/github';
 import { runAll, type RunDeps } from '../src/run.js';
 import type { Emitter, ServerMeta } from '../src/emitter.js';
-import type { FixResult } from '../src/fixer/fixer.js';
 
 const NOW = new Date('2026-11-28T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -147,6 +146,7 @@ const pr = (number: number, over: Partial<PrSnapshot> = {}): PrSnapshot => ({
   conflict: false,
   mergeableState: 'clean',
   headSha: `head-${number}`,
+  headRef: `dependabot/npm/pr-${number}`,
   baseRef: 'main',
   baseSha: 'base-sha',
   foreignCommits: false,
@@ -166,7 +166,6 @@ const branch = (name: string, over: Partial<BranchInfo> = {}): BranchInfo => ({
 interface Setup {
   cfg?: Partial<Config> | string;
   meta?: Partial<ServerMeta>;
-  fix?: FixResult;
   scanFindings?: Finding[];
   now?: () => Date;
   rate?: () => number;
@@ -178,12 +177,10 @@ function setup(fixtures: RepoFixture[], s: Setup = {}) {
   const { emit, events } = fakeEmitter();
   const cfg = typeof s.cfg === 'string' ? loadConfig(`owner: pierrejochem\n${s.cfg}`) : { ...loadConfig('owner: pierrejochem\ndryRun: false'), ...s.cfg };
   const meta: ServerMeta = {
-    lastFixAttempt: vi.fn(async () => null),
     lastLocalScan: vi.fn(async () => ago(1 * HOUR)),
     conflictStates: vi.fn(async () => new Map<number, ConflictState>()),
     ...s.meta,
   };
-  const fix = vi.fn(async () => s.fix ?? ({ status: 'pushed', sha: 'fixsha' } as FixResult));
   const scan = vi.fn(async () => s.scanFindings ?? []);
   const clonedDirs: string[] = [];
   const clone = vi.fn(async (repo: string) => {
@@ -197,14 +194,13 @@ function setup(fixtures: RepoFixture[], s: Setup = {}) {
     cfg,
     emit,
     meta,
-    fix: fix as unknown as RunDeps['fix'],
     scan: scan as unknown as RunDeps['scan'],
     clone,
     conflictFiles,
     now: s.now ?? (() => NOW),
     token: TOKEN,
   };
-  return { deps, events, reads, writes, fix, scan, clone, clonedDirs, meta, conflictFiles };
+  return { deps, events, reads, writes, scan, clone, clonedDirs, meta, conflictFiles };
 }
 
 const ofType = (events: Ev[], type: EventType, repo?: string) =>
@@ -366,7 +362,7 @@ describe('runAll: dependabot module', () => {
     expect(t.writes).toEqual([{ op: 'mergePr', args: ['a', 1, 'squash', 'head-1'] }]);
     expect(ofType(t.events, 'pr.merged')[0]?.data).toEqual({ pr: 1, title: pr(1).title });
     expect(res.merged).toBe(1);
-    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 1, approvals: 0, fixes: 0, branchesDeleted: 0 });
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 1, approvals: 0, branchesDeleted: 0 });
   });
 
   test('major PR requests approval and is never merged', async () => {
@@ -391,77 +387,13 @@ describe('runAll: dependabot module', () => {
     expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('pending');
   });
 
-  test('fix cooldown: lastFixAttempt 2h ago → no fix call, pr.pending reason cooldown', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(5, { checks: 'failure' })] }], {
-      meta: { lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
-    });
+  test('failing checks stay pending: no fixer, no approval, no merge', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [pr(5, { checks: 'failure' })] }]);
     await runAll(t.deps);
-    expect(t.fix).not.toHaveBeenCalled();
-    expect(t.meta.lastFixAttempt).toHaveBeenCalledWith('a', 5);
-    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 5, title: pr(5).title, reason: 'cooldown' });
-  });
-
-  test('fix attempt older than the cooldown runs the fixer', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(5, { checks: 'failure' })] }], {
-      meta: { lastFixAttempt: vi.fn(async () => ago(25 * HOUR)) },
-    });
-    await runAll(t.deps);
-    expect(t.fix).toHaveBeenCalledTimes(1);
-  });
-
-  test('fixed PR → pr.fix_pushed + approval.requested ai-fix, never mergePr', async () => {
-    const title = 'Bump lodash from 4.17.20 to 4.17.21';
-    const t = setup([
-      {
-        summary: { name: 'a' },
-        prs: [pr(6, { checks: 'failure', title })],
-        details: { 6: { headRef: 'dependabot/npm_and_yarn/lodash-4.17.21' } },
-        logs: 'TS2345',
-      },
-    ]);
-    const res = await runAll(t.deps);
-    expect(t.reads.find((r) => r.op === 'failedJobLogs')?.args).toEqual(['a', 6, 300]);
-    expect(t.fix).toHaveBeenCalledWith({
-      repo: 'a',
-      owner: 'pierrejochem',
-      pr: 6,
-      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
-      title,
-      logs: 'TS2345',
-      workDir: '/work/fix',
-      token: TOKEN,
-      timeoutMs: 15 * 60_000,
-      maxTurns: 40,
-      dryRun: false,
-    });
-    expect(ofType(t.events, 'pr.fix_pushed')[0]?.data).toEqual({ pr: 6, sha: 'fixsha' });
-    expect(ofType(t.events, 'approval.requested')[0]?.data).toEqual({
-      pr: 6,
-      title,
-      url: 'https://github.com/pierrejochem/a/pull/6',
-      reason: 'ai-fix',
-    });
-    expect(t.writes.filter((w) => w.op === 'mergePr')).toEqual([]);
-    expect(res).toMatchObject({ fixes: 1, approvals: 1, merged: 0 });
+    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 5, title: pr(5).title, reason: 'checks-failed' });
+    expect(ofType(t.events, 'approval.requested')).toEqual([]);
+    expect(t.writes).toEqual([]);
     expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('pending');
-  });
-
-  test('failed fix → pr.fix_failed and repo status failing', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(7, { checks: 'failure' })] }], {
-      fix: { status: 'no-change', summary: 'could not fix' },
-    });
-    const res = await runAll(t.deps);
-    expect(ofType(t.events, 'pr.fix_failed')[0]?.data).toEqual({ pr: 7, status: 'no-change', summary: 'could not fix' });
-    expect(ofType(t.events, 'approval.requested')).toHaveLength(0);
-    expect(res.fixes).toBe(0);
-    expect(ofType(t.events, 'repo.done')[0]?.data.status).toBe('failing');
-  });
-
-  test('fixWorkDir dep overrides the fixer work dir', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(8, { checks: 'failure' })] }]);
-    await runAll({ ...t.deps, fixWorkDir: '/tmp/x/fix' });
-    expect(t.fix.mock.calls[0]).toBeDefined();
-    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ workDir: '/tmp/x/fix' });
   });
 });
 
@@ -491,36 +423,10 @@ describe('runAll: dry run', () => {
     expect(ofType(t.events, 'pr.merged')).toEqual([]);
     expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
     expect(ofType(t.events, 'branch.deleted')).toEqual([]);
-    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'pending', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 });
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'pending', merged: 0, approvals: 0, branchesDeleted: 0 });
     expect(ofType(t.events, 'run.finished')[0]?.data).toMatchObject({ merged: 0, branchesDeleted: 0 });
   });
 
-  test('dry-run fix → action.would_push_fix, not pr.fix_failed; repo status unaffected', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(3, { checks: 'failure' })] }], {
-      cfg: 'dryRun: true',
-      fix: { status: 'no-change', summary: 'dry-run: Updated the call site.' },
-    });
-    const res = await runAll(t.deps);
-    expect(ofType(t.events, 'action.would_push_fix')).toEqual([
-      { type: 'action.would_push_fix', repo: 'a', data: { pr: 3, summary: 'dry-run: Updated the call site.' } },
-    ]);
-    expect(ofType(t.events, 'pr.fix_failed')).toEqual([]);
-    expect(ofType(t.events, 'pr.fix_pushed')).toEqual([]);
-    expect(res.fixes).toBe(0);
-    expect(ofType(t.events, 'repo.done', 'a')[0]?.data.status).toBe('ok');
-  });
-
-  test('claudeOAuthToken dep is passed to the fixer', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(3, { checks: 'failure' })] }]);
-    await runAll({ ...t.deps, claudeOAuthToken: 'oauth-x' });
-    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ claudeOAuthToken: 'oauth-x' });
-  });
-
-  test('dryRun is passed to the fixer', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(3, { checks: 'failure' })] }], { cfg: 'dryRun: true' });
-    await runAll(t.deps);
-    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ dryRun: true });
-  });
 });
 
 describe('runAll: branch module', () => {
@@ -745,9 +651,9 @@ describe('runAll: event order', () => {
     expect(ev.at(-1)).toEqual({
       type: 'run.finished',
       repo: undefined,
-      data: { merged: 1, approvals: 0, fixes: 0, branchesDeleted: 1, errors: 1, rateLimited: false },
+      data: { merged: 1, approvals: 0, branchesDeleted: 1, errors: 1, rateLimited: false },
     });
-    expect(res).toEqual({ merged: 1, approvals: 0, fixes: 0, branchesDeleted: 1, errors: 1, rateLimited: false });
+    expect(res).toEqual({ merged: 1, approvals: 0, branchesDeleted: 1, errors: 1, rateLimited: false });
 
     for (const repo of ['a', 'b', 'c']) {
       const idx = ev.map((e, i) => (e.repo === repo ? i : -1)).filter((i) => i >= 0);
@@ -777,7 +683,6 @@ describe('runAll: event order', () => {
     expect(ofType(t.events, 'run.finished')[0]?.data).toEqual({
       merged: 0,
       approvals: 0,
-      fixes: 0,
       branchesDeleted: 0,
       errors: 1,
       rateLimited: false,
@@ -789,16 +694,15 @@ describe('runAll: final fix wave', () => {
   const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
 
   // C1
-  test('green patch PR with a foreign (fixer) commit → approval.requested ai-fix, never merged or re-fixed', async () => {
+  test('green patch PR with a foreign (human) commit → approval.requested manual-fix, never merged', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { foreignCommits: true })] }]);
     const res = await runAll(t.deps);
     expect(t.writes).toEqual([]);
-    expect(t.fix).not.toHaveBeenCalled();
     expect(ofType(t.events, 'approval.requested')[0]?.data).toEqual({
       pr: 1,
       title: pr(1).title,
       url: 'https://github.com/pierrejochem/a/pull/1',
-      reason: 'ai-fix',
+      reason: 'manual-fix',
     });
     expect(ofType(t.events, 'pr.merged')).toEqual([]);
     expect(res).toMatchObject({ merged: 0, approvals: 1 });
@@ -847,34 +751,6 @@ describe('runAll: final fix wave', () => {
     expect(res.errors).toBe(0);
   });
 
-  test('a read failure while preparing a fix is per-PR too', async () => {
-    const t = setup([
-      { summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' }), pr(2, { title: 'Bump react from 17.0.2 to 18.0.0' })], fail: { failedJobLogs: new Error('logs gone') } },
-    ]);
-    await runAll(t.deps);
-    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'error', message: 'logs gone' });
-    expect(ofType(t.events, 'approval.requested')).toHaveLength(1);
-    expect(ofType(t.events, 'repo.error')).toEqual([]);
-  });
-
-  // I2
-  test('no new fixes once the run is older than 45 minutes → pr.pending time budget', async () => {
-    let calls = 0;
-    const now = () => (calls++ === 0 ? NOW : new Date(NOW.getTime() + 46 * 60_000));
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] }], { now });
-    await runAll(t.deps);
-    expect(t.fix).not.toHaveBeenCalled();
-    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'time budget' });
-  });
-
-  test('fixes still start 44 minutes into the run', async () => {
-    let calls = 0;
-    const now = () => (calls++ === 0 ? NOW : new Date(NOW.getTime() + 44 * 60_000));
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] }], { now });
-    await runAll(t.deps);
-    expect(t.fix).toHaveBeenCalledTimes(1);
-  });
-
   test('repo order rotates by run (2-hour slot since epoch mod N)', async () => {
     const fixtures = [{ summary: { name: 'a' } }, { summary: { name: 'b' } }, { summary: { name: 'c' } }];
     const orderAt = async (offsetHours: number) => {
@@ -890,37 +766,10 @@ describe('runAll: final fix wave', () => {
     expect(await orderAt(6)).toEqual(['a', 'b', 'c']);
   });
 
-  // I4
-  test('fixer.enabled false → pr.pending fixer disabled, fixer never called', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] }], { cfg: 'dryRun: false\nfixer:\n  enabled: false' });
-    await runAll(t.deps);
-    expect(t.fix).not.toHaveBeenCalled();
-    expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'fixer disabled' });
-    expect(ofType(t.events, 'approval.requested')).toEqual([]);
-  });
-
-  test('fixer.repos allow-list: fixer runs only there; elsewhere pr.pending fixer disabled', async () => {
-    const t = setup(
-      [
-        { summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] },
-        { summary: { name: 'b' }, prs: [pr(2, { checks: 'failure' })] },
-      ],
-      { cfg: 'dryRun: false\nfixer:\n  repos: [b]' },
-    );
-    await runAll(t.deps);
-    expect(t.fix).toHaveBeenCalledTimes(1);
-    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ repo: 'b', pr: 2 });
-    expect(ofType(t.events, 'pr.pending', 'a')[0]?.data).toEqual({ pr: 1, title: pr(1).title, reason: 'fixer disabled' });
-  });
-
-  test('extraSecrets (EVENT_TOKEN) reach the fixer and are scrubbed from error messages', async () => {
+  test('extraSecrets (EVENT_TOKEN) are scrubbed from error messages', async () => {
     const EV = 'evt_SECRET_456';
-    const t = setup([
-      { summary: { name: 'a' }, prs: [pr(1, { checks: 'failure' })] },
-      { summary: { name: 'b' }, fail: { listBranches: new Error(`boom ${EV}`) } },
-    ]);
+    const t = setup([{ summary: { name: 'b' }, fail: { listBranches: new Error(`boom ${EV}`) } }]);
     await runAll({ ...t.deps, extraSecrets: [EV] });
-    expect((t.fix.mock.calls[0] as unknown[])[0]).toMatchObject({ extraSecrets: [EV] });
     const msg = String(ofType(t.events, 'repo.error', 'b')[0]?.data.message);
     expect(msg).not.toContain(EV);
     expect(msg).toContain('***');
@@ -976,6 +825,7 @@ describe('runAll: conflict ladder', () => {
     expect(ofType(t.events, 'pr.conflict')[0]?.data).toEqual({
       pr: 4, title: pr(4).title, url: URL4, state: 'dirty', files: ['pnpm-lock.yaml'], step: 0,
       stuckSince: NOW.toISOString(), nextStep: null, nextStepAt: null, headSha: 'head-4', baseSha: 'base-sha',
+      headRef: 'dependabot/npm/pr-4', baseRef: 'main',
     });
     expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
     expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4, command: 'rebase' });
@@ -998,57 +848,29 @@ describe('runAll: conflict ladder', () => {
     expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4, command: 'recreate' });
   });
 
-  test('step 2 after 48h runs the conflict fix and requests conflict-fix approval', async () => {
+  test('step 2 after 48h: hands over to a person with pr.manual_required, no comment', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(2, { stuckSince: ago(49 * HOUR) })));
     await runAll(t.deps);
-    expect(t.fix).toHaveBeenCalledWith(expect.objectContaining({ pr: 4, mode: 'conflict', baseRef: 'main', headRef: 'dependabot/npm/pr-4', logs: '' }));
-    expect(ofType(t.events, 'pr.fix_pushed')[0]?.data).toEqual({ pr: 4, sha: 'fixsha', kind: 'conflict' });
-    expect(ofType(t.events, 'approval.requested')[0]?.data).toEqual({ pr: 4, title: pr(4).title, url: URL4, reason: 'conflict-fix' });
     expect(t.writes).toEqual([]);
-  });
-
-  test('a failed conflict fix emits pr.fix_failed with kind conflict', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { ...withState(stored(2, { stuckSince: ago(49 * HOUR) })), fix: { status: 'error', summary: 'nope' } });
-    await runAll(t.deps);
-    expect(ofType(t.events, 'pr.fix_failed')[0]?.data).toEqual({ pr: 4, status: 'error', summary: 'nope', kind: 'conflict' });
     expect(ofType(t.events, 'approval.requested')).toEqual([]);
+    expect(ofType(t.events, 'pr.manual_required')[0]?.data).toEqual({ pr: 4 });
+    const types = t.events.map((e) => e.type);
+    expect(types.indexOf('pr.conflict')).toBeLessThan(types.indexOf('pr.manual_required'));
   });
 
-  test('step 3 fix is gated by the fixer settings, and pr.conflict says why', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { ...withState(stored(2, { stuckSince: ago(49 * HOUR) })), cfg: 'dryRun: false\nfixer: {enabled: false}' });
-    await runAll(t.deps);
-    expect(t.fix).not.toHaveBeenCalled();
-    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ pr: 4, blocked: 'fixer disabled' });
-    expect(ofType(t.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'fixer disabled' });
-  });
-
-  test('an unblocked fix carries no blocked field and checks the cooldown once', async () => {
-    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(2, { stuckSince: ago(49 * HOUR) })));
-    await runAll(t.deps);
-    expect(ofType(t.events, 'pr.conflict')[0]?.data).not.toHaveProperty('blocked');
-    expect(t.meta.lastFixAttempt).toHaveBeenCalledTimes(1);
-    expect(t.fix).toHaveBeenCalledOnce();
-  });
-
-  test('still stuck at step 3: the fix is retried only after the fixer cooldown', async () => {
-    const recent = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
-      meta: { conflictStates: states(stored(3)), lastFixAttempt: vi.fn(async () => ago(2 * HOUR)) },
-    });
-    await runAll(recent.deps);
-    expect(recent.fix).not.toHaveBeenCalled();
-    expect(ofType(recent.events, 'pr.pending')[0]?.data).toMatchObject({ pr: 4, reason: 'cooldown' });
-    const old = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], {
-      meta: { conflictStates: states(stored(3)), lastFixAttempt: vi.fn(async () => ago(25 * HOUR)) },
-    });
-    await runAll(old.deps);
-    expect(old.fix).toHaveBeenCalledWith(expect.objectContaining({ mode: 'conflict' }));
-  });
-
-  test('a dirty PR with foreign commits goes straight to the conflict fix', async () => {
+  test('foreign commits on a newly stuck PR: manual at once, no comment', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4, { foreignCommits: true })] }]);
     await runAll(t.deps);
     expect(t.writes).toEqual([]);
-    expect(t.fix).toHaveBeenCalledWith(expect.objectContaining({ mode: 'conflict' }));
+    expect(ofType(t.events, 'pr.manual_required')[0]?.data).toEqual({ pr: 4 });
+  });
+
+  test('step 3 stays quiet: no repeat of pr.manual_required', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(3, { stuckSince: ago(100 * HOUR) })));
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'pr.manual_required')).toEqual([]);
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ step: 3, nextStep: null, nextStepAt: null });
   });
 
   test('behind PR: no test merge, files []', async () => {
@@ -1091,11 +913,10 @@ describe('runAll: conflict ladder', () => {
     expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ files: ['a'], filesTruncated: true });
   });
 
-  test('status server unavailable: no comment, no fix, pending reason', async () => {
+  test('status server unavailable: no comment, pending reason', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState('unavailable'));
     await runAll(t.deps);
     expect(t.writes).toEqual([]);
-    expect(t.fix).not.toHaveBeenCalled();
     expect(ofType(t.events, 'pr.conflict')).toEqual([]);
     expect(ofType(t.events, 'pr.pending')[0]?.data).toEqual({ pr: 4, title: pr(4).title, reason: 'conflict state unavailable' });
   });
@@ -1126,5 +947,11 @@ describe('runAll: conflict ladder', () => {
     expect(t.writes).toEqual([]);
     expect(ofType(t.events, 'action.would_comment')[0]?.data).toMatchObject({ pr: 4, body: '@dependabot rebase' });
     expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
+  });
+
+  test('dry run: the manual hand-over emits no step event (the step does not advance)', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { ...withState(stored(2, { stuckSince: ago(49 * HOUR) })), cfg: 'dryRun: true' });
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.manual_required')).toEqual([]);
   });
 });

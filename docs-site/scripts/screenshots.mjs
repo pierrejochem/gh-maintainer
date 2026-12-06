@@ -33,9 +33,8 @@ writeFileSync(
     `owner: ${'acme'}`,
     'dryRun: false',
     'repos: { include: [], exclude: [legacy-site, sandbox] }',
-    'dependabot: { autoMergeTypes: [patch, minor] }',
+    'dependabot: { autoMergeTypes: [patch, minor], conflicts: { enabled: true, recreateAfterHours: 24, manualAfterHours: 48 } }',
     'branches: { staleDays: 60, keep: [main, develop, "release/*", "hotfix/*"] }',
-    'fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true, repos: [billing-api, web-shop] }',
     'security: { localScanIntervalHours: 24 }',
     '',
   ].join('\n'),
@@ -99,7 +98,7 @@ const finding = (repo, source, rule, severity, title, location) => ({
 function completedRun(runId) {
   const ev = (type, repo, data = {}) => ({ runId, ts: ts(), type, ...(repo ? { repo } : {}), data });
   const repoDone = (repo, status, totals = {}) =>
-    ev('repo.done', repo, { status, merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0, ...totals });
+    ev('repo.done', repo, { status, merged: 0, approvals: 0, branchesDeleted: 0, ...totals });
   return [
     ev('run.started', undefined, { dryRun: false }),
 
@@ -118,10 +117,9 @@ function completedRun(runId) {
 
     ev('repo.started', 'web-shop'),
     ev('approval.requested', 'web-shop', { pr: 88, title: 'chore(deps): bump react-router from 6.30.1 to 7.9.4', url: pr('web-shop', 88), reason: 'major' }),
-    ev('pr.fix_pushed', 'web-shop', { pr: 91, sha: '9c2f7aa' }),
-    ev('approval.requested', 'web-shop', { pr: 91, title: 'chore(deps-dev): bump eslint from 9.39.1 to 10.2.0', url: pr('web-shop', 91), reason: 'ai-fix' }),
+    ev('approval.requested', 'web-shop', { pr: 91, title: 'chore(deps-dev): bump eslint from 9.39.1 to 10.2.0', url: pr('web-shop', 91), reason: 'manual-fix' }),
     ev('pr.merged', 'web-shop', { pr: 90, title: 'chore(deps): bump @tanstack/react-query from 5.90.1 to 5.90.5' }),
-    repoDone('web-shop', 'pending', { merged: 1, approvals: 2, fixes: 1 }),
+    repoDone('web-shop', 'pending', { merged: 1, approvals: 2 }),
 
     ev('repo.started', 'infra-terraform'),
     ev('pr.pending', 'infra-terraform', { pr: 57, title: 'chore(deps): bump hashicorp/aws from 6.12.0 to 6.14.0', reason: 'checks' }),
@@ -151,7 +149,7 @@ function completedRun(runId) {
     ev('repo.started', 'docs'),
     repoDone('docs', 'ok'),
 
-    ev('run.finished', undefined, { merged: 4, approvals: 3, fixes: 1, branchesDeleted: 3, errors: 0, rateLimited: false }),
+    ev('run.finished', undefined, { merged: 4, approvals: 3, branchesDeleted: 3, errors: 0, rateLimited: false }),
   ];
 }
 
@@ -162,7 +160,7 @@ function runningRun(runId) {
     ev('run.started', undefined, { dryRun: false }),
     ev('repo.started', 'billing-api'),
     ev('pr.merged', 'billing-api', { pr: 415, title: 'chore(deps): bump pino from 10.1.0 to 10.1.1' }),
-    ev('repo.done', 'billing-api', { status: 'ok', merged: 1, approvals: 0, fixes: 0, branchesDeleted: 0 }),
+    ev('repo.done', 'billing-api', { status: 'ok', merged: 1, approvals: 0, branchesDeleted: 0 }),
     ev('repo.started', 'web-shop'),
     ev('pr.rebase_requested', 'web-shop', { pr: 92 }),
   ];

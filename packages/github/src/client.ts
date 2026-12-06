@@ -12,7 +12,7 @@ export interface RepoSummary {
 }
 
 /** headSha (from PrSnapshot): the head commit the checks were read for; pass it to mergePr to pin the merge. */
-export type PrDetails = PrSnapshot & { state: 'open' | 'closed'; merged: boolean; headRef: string };
+export type PrDetails = PrSnapshot & { state: 'open' | 'closed'; merged: boolean };
 
 export interface AlertsResult {
   findings: Finding[];
@@ -352,6 +352,7 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
           conflict: d.conflict,
           mergeableState: d.mergeableState,
           headSha: d.headSha,
+          headRef: d.headRef,
           baseRef: d.baseRef,
           baseSha: d.baseSha,
           foreignCommits: d.foreignCommits,

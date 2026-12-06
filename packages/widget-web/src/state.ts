@@ -44,7 +44,7 @@ export function fromSnapshot(s: StateSnapshot): UiState {
 /** Statuses a repo.done may carry (as the server's ingest); anything else leaves the repo unchanged. */
 const REPO_DONE_STATUSES = new Set<RepoRow['status']>(['ok', 'pending', 'failing']);
 const SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
-const REASONS = new Set<ApprovalReason>(['major', 'ai-fix', 'conflict-fix']);
+const REASONS = new Set<ApprovalReason>(['major', 'manual-fix', 'conflict-fix']);
 const CONFLICT_STATES = new Set(['dirty', 'behind']);
 const LADDER_STEPS = new Set([0, 1, 2, 3]);
 
@@ -67,20 +67,15 @@ function withoutConflict(s: UiState, id: string): Record<string, ConflictRow> {
 }
 
 /** Sets the ladder step of a known stuck PR (unknown PRs are left alone, as on the server). */
-function withStep(s: UiState, id: string, step: ConflictRow['step'], ts: string, fixOutcome?: ConflictRow['fixOutcome']): Record<string, ConflictRow> {
+function withStep(s: UiState, id: string, step: ConflictRow['step'], ts: string): Record<string, ConflictRow> {
   const c = s.conflicts[id];
-  if (!c) return s.conflicts;
-  if (fixOutcome === undefined) return { ...s.conflicts, [id]: { ...c, step, stepAt: ts } };
-  // A fix ran, so it is no longer blocked.
-  const row: ConflictRow = { ...c, step, stepAt: ts, fixOutcome };
-  delete row.blocked;
-  return { ...s.conflicts, [id]: row };
+  return c ? { ...s.conflicts, [id]: { ...c, step, stepAt: ts } } : s.conflicts;
 }
 
 /**
  * A `pr.conflict` as a row; null when malformed (same rules as the server's
- * ingest). Keeps a known row's stuckSince, step, stepAt and fix outcome (the
- * server owns them).
+ * ingest). Keeps a known row's stuckSince, step and stepAt (the server owns
+ * them).
  */
 function toConflict(s: UiState, e: StoredEvent, repo: string, d: Record<string, unknown>): ConflictRow | null {
   const title = str(d.title);
@@ -88,18 +83,18 @@ function toConflict(s: UiState, e: StoredEvent, repo: string, d: Record<string, 
   const stuckSince = str(d.stuckSince);
   const headSha = str(d.headSha);
   const baseSha = str(d.baseSha);
+  const headRef = str(d.headRef);
+  const baseRef = str(d.baseRef);
   const files = d.files;
   const filesOk = files === null || (Array.isArray(files) && files.every((f) => typeof f === 'string'));
-  if (!isPr(d.pr) || title === undefined || url === undefined || stuckSince === undefined || headSha === undefined || baseSha === undefined || !filesOk) return null;
+  if (!isPr(d.pr) || title === undefined || url === undefined || stuckSince === undefined || headSha === undefined || baseSha === undefined || headRef === undefined || baseRef === undefined || !filesOk) return null;
   if (!CONFLICT_STATES.has(d.state as string) || !LADDER_STEPS.has(d.step as number)) return null;
-  if (d.nextStep !== undefined && d.nextStep !== null && d.nextStep !== 'recreate' && d.nextStep !== 'fix') return null;
+  if (d.nextStep !== undefined && d.nextStep !== null && d.nextStep !== 'recreate' && d.nextStep !== 'manual') return null;
   if (d.nextStepAt !== undefined && d.nextStepAt !== null && typeof d.nextStepAt !== 'string') return null;
-  if (d.blocked !== undefined && typeof d.blocked !== 'string') return null;
   const id = `${repo}#${d.pr}`;
   const prev = s.conflicts[id];
   const nextStep = d.nextStep ?? null;
   const filesError = str(d.filesError);
-  const blocked = str(d.blocked);
   return {
     id,
     repo,
@@ -115,10 +110,10 @@ function toConflict(s: UiState, e: StoredEvent, repo: string, d: Record<string, 
     stepAt: prev?.stepAt ?? null,
     nextStep,
     nextStepAt: str(d.nextStepAt) ?? null,
-    ...(blocked !== undefined ? { blocked } : {}),
-    ...(prev?.fixOutcome ? { fixOutcome: prev.fixOutcome } : {}),
     headSha,
     baseSha,
+    headRef,
+    baseRef,
     runId: e.runId,
     updatedAt: e.ts,
   };
@@ -184,8 +179,8 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
       if (d.ignored === true || !repo || !isPr(d.pr) || title === undefined || url === undefined || !REASONS.has(reason)) return base;
       const id = `${repo}#${d.pr}`;
       const i = s.approvals.findIndex((a) => a.id === id);
-      // As on the server: an open conflict-fix approval keeps its reason when the next run asks as ai-fix.
-      const kept = i !== -1 && s.approvals[i]?.reason === 'conflict-fix' && reason === 'ai-fix' ? 'conflict-fix' : reason;
+      // As on the server: an open conflict-fix approval keeps its reason when the next run asks as manual-fix.
+      const kept = i !== -1 && s.approvals[i]?.reason === 'conflict-fix' && reason === 'manual-fix' ? 'conflict-fix' : reason;
       const approval: Approval = { id, repo, pr: d.pr, title, url, reason: kept, status: 'open' };
       const approvals = i === -1 ? [...s.approvals, approval] : s.approvals.map((a, j) => (j === i ? approval : a));
       return { ...base, approvals };
@@ -219,11 +214,8 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
     case 'pr.rebase_requested':
       return repo && isPr(d.pr) ? { ...base, conflicts: withStep(s, `${repo}#${d.pr}`, d.command === 'recreate' ? 2 : 1, e.ts) } : base;
 
-    case 'pr.fix_pushed':
-    case 'pr.fix_failed':
-      return repo && isPr(d.pr) && d.kind === 'conflict'
-        ? { ...base, conflicts: withStep(s, `${repo}#${d.pr}`, 3, e.ts, type === 'pr.fix_pushed' ? 'pushed' : 'failed') }
-        : base;
+    case 'pr.manual_required':
+      return repo && isPr(d.pr) ? { ...base, conflicts: withStep(s, `${repo}#${d.pr}`, 3, e.ts) } : base;
 
     case 'finding.new': {
       if (!isFinding(d)) return base;

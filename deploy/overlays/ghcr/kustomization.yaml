@@ -11,6 +11,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
+# The manual fix console is opt-in: a derived overlay adds
+# components: [../../components/fix-console] (see that component's header).
 images:
   - name: gh-maintainer/agent
     newName: ghcr.io/pierrejochem/gh-maintainer-agent

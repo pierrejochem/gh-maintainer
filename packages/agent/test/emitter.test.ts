@@ -232,23 +232,6 @@ describe('createEmitter', () => {
 });
 
 describe('createServerMeta', () => {
-  test('lastFixAttempt GETs /fix-attempts/:repo/:pr with bearer and URL-encoded repo', async () => {
-    const calls: FetchCall[] = [];
-    const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-      calls.push({ url: String(url), init: init ?? {} });
-      return Response.json({ lastAttemptAt: '2026-11-28T10:00:00.000Z' });
-    }) as unknown as typeof fetch;
-    const meta = createServerMeta(URL_, TOKEN, fetchFn);
-    await expect(meta.lastFixAttempt('my repo', 7)).resolves.toBe('2026-11-28T10:00:00.000Z');
-    expect(calls[0]!.url).toBe(`${URL_}/fix-attempts/my%20repo/7`);
-    expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
-  });
-
-  test('lastFixAttempt passes null through', async () => {
-    const fetchFn = vi.fn(async () => Response.json({ lastAttemptAt: null })) as unknown as typeof fetch;
-    await expect(createServerMeta(URL_, TOKEN, fetchFn).lastFixAttempt('demo', 1)).resolves.toBeNull();
-  });
-
   describe('conflictStates', () => {
     const STATE = { stuckSince: '2026-12-01T00:00:00.000Z', step: 1, stepAt: '2026-12-01T00:10:00.000Z', headSha: 'h', baseSha: 'b', files: ['a'] };
     const reply = (r: () => Response | Promise<Response>) => vi.fn(async () => r()) as unknown as typeof fetch;
@@ -318,16 +301,12 @@ describe('createServerMeta', () => {
       return Response.json({ lastAttemptAt: null, lastLocalScanAt: null });
     }) as unknown as typeof fetch;
     const meta = createServerMeta(URL_, TOKEN, fetchFn);
-    await meta.lastFixAttempt('demo', 1);
     await meta.lastLocalScan('demo');
     for (const c of calls) expect(c.init.signal).toBeInstanceOf(AbortSignal);
   });
 
-  test('a hung server times out: lastFixAttempt returns now, lastLocalScan returns null', async () => {
+  test('a hung server times out: lastLocalScan returns null', async () => {
     const meta = createServerMeta(URL_, TOKEN, hangingFetch(), { timeoutMs: 20 });
-    const before = Date.now();
-    const fix = await meta.lastFixAttempt('demo', 1);
-    expect(Date.parse(fix!)).toBeGreaterThanOrEqual(before - 1);
     await expect(meta.lastLocalScan('demo')).resolves.toBeNull();
   });
 
@@ -336,15 +315,9 @@ describe('createServerMeta', () => {
     ['HTTP 500', () => Promise.resolve(new Response('err', { status: 500 }))],
     ['invalid JSON', () => Promise.resolve(new Response('not json', { status: 200 }))],
     ['wrong shape', () => Promise.resolve(Response.json({ lastAttemptAt: 42, lastLocalScanAt: 42 }))],
-  ])('on %s: lastFixAttempt returns now (skip fix), lastLocalScan returns null (scan)', async (_name, impl) => {
+  ])('on %s: lastLocalScan returns null (scan)', async (_name, impl) => {
     const fetchFn = vi.fn(impl) as unknown as typeof fetch;
     const meta = createServerMeta(URL_, TOKEN, fetchFn);
-    const before = Date.now();
-    const fix = await meta.lastFixAttempt('demo', 3);
-    expect(fix).not.toBeNull();
-    const t = Date.parse(fix!);
-    expect(t).toBeGreaterThanOrEqual(before - 1);
-    expect(t).toBeLessThanOrEqual(Date.now() + 1);
     await expect(meta.lastLocalScan('demo')).resolves.toBeNull();
   });
 });

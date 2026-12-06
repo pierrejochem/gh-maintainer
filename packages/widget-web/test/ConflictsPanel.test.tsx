@@ -9,7 +9,7 @@ const NOW = Date.parse('2026-12-02T03:00:00.000Z');
 const row = (over: Partial<ConflictRow> = {}): ConflictRow => ({
   id: 'demo#4', repo: 'demo', pr: 4, title: 'Bump vite from 5.1.0 to 5.4.2', url: 'https://github.com/o/demo/pull/4',
   state: 'dirty', files: ['pnpm-lock.yaml'], step: 1, stuckSince: '2026-12-02T00:00:00.000Z', stepAt: '2026-12-02T00:00:00.000Z',
-  nextStep: 'recreate', nextStepAt: '2026-12-03T00:00:00.000Z', headSha: 'h', baseSha: 'b', runId: 'x', updatedAt: 'x', ...over,
+  nextStep: 'recreate', nextStepAt: '2026-12-03T00:00:00.000Z', headSha: 'h', baseSha: 'b', headRef: 'dependabot/x', baseRef: 'main', runId: 'x', updatedAt: 'x', ...over,
 });
 const panel = (rows: ConflictRow[]) => render(<ConflictsPanel conflicts={Object.fromEntries(rows.map((r) => [r.id, r]))} now={NOW} />);
 
@@ -46,4 +46,13 @@ test('a failed test merge says the file list is unavailable', () => {
 test('an unsafe url is not linked', () => {
   panel([row({ url: 'javascript:alert(1)' })]);
   expect(screen.queryByRole('link')).toBeNull();
+});
+
+test('"Fix manually" link only on step-3 rows, to #/fix/<encoded repo>/<pr>', () => {
+  panel([row({ id: 'acme/api#9', repo: 'acme/api', pr: 9, step: 3, nextStep: null, nextStepAt: null }), row({ id: 'demo#4', step: 2 })]);
+  const links = screen.getAllByRole('link', { name: /manually/ });
+  expect(links).toHaveLength(1);
+  expect(links[0]!.getAttribute('href')).toBe('#/fix/acme%2Fapi/9');
+  expect(links[0]!.getAttribute('aria-label')).toBe('Fix acme/api#9 manually');
+  expect(links[0]!.textContent).toBe('Fix manually');
 });

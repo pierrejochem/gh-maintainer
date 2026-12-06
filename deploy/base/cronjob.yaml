@@ -33,12 +33,12 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           initContainers:
-            # The rootfs is read-only; claude needs HOME=/work/home, the fixer
-            # clones under /work/fix, scans under /work/scan, trivy caches in /work.
+            # The rootfs is read-only; HOME=/work/home, scans under /work/scan,
+            # trivy caches in /work.
             - name: init-work
               image: gh-maintainer/agent
               imagePullPolicy: Never
-              command: ["sh", "-c", "mkdir -p /work/home /work/fix /work/scan /work/trivy-cache"]
+              command: ["sh", "-c", "mkdir -p /work/home /work/scan /work/trivy-cache"]
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
@@ -100,4 +100,3 @@ spec:
                 items:
                   - { key: GITHUB_TOKEN, path: GITHUB_TOKEN }
                   - { key: EVENT_TOKEN, path: EVENT_TOKEN }
-                  - { key: CLAUDE_CODE_OAUTH_TOKEN, path: CLAUDE_CODE_OAUTH_TOKEN }

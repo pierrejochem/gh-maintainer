@@ -5,7 +5,6 @@ import { createGitHub } from '@ghm/github';
 import { createClone } from './clone.js';
 import { createConflictFiles } from './conflicts.js';
 import { createEmitter, createServerMeta } from './emitter.js';
-import { runFix } from './fixer/fixer.js';
 import { runAll, scrubSecrets } from './run.js';
 import { runScanners } from './scanners/run.js';
 
@@ -37,13 +36,10 @@ async function main(): Promise<number> {
   let cfg: Config;
   let ghToken: string;
   let eventToken: string;
-  let claudeOAuthToken: string;
   try {
     cfg = loadConfig(await readFile(configPath, 'utf8'));
     ghToken = await readSecret(secretsDir, 'GITHUB_TOKEN');
     eventToken = await readSecret(secretsDir, 'EVENT_TOKEN');
-    // No secret enters process.env; the fixer injects the OAuth token into claude's env only.
-    claudeOAuthToken = await readSecret(secretsDir, 'CLAUDE_CODE_OAUTH_TOKEN');
   } catch (e) {
     console.error(`gh-maintainer: startup failed: ${e instanceof Error ? e.message : String(e)}`);
     return 1;
@@ -58,19 +54,16 @@ async function main(): Promise<number> {
       cfg,
       emit,
       meta: createServerMeta(statusUrl, eventToken),
-      fix: runFix,
       scan: runScanners,
       clone: createClone(cfg.owner, ghToken, workDir),
       conflictFiles: createConflictFiles(cfg.owner, ghToken, workDir),
       now: () => new Date(),
       token: ghToken,
-      claudeOAuthToken,
       extraSecrets: [eventToken],
-      fixWorkDir: join(workDir, 'fix'),
     });
     console.log(`gh-maintainer: run ${runId} finished ${JSON.stringify(res)}`);
   } catch (e) {
-    const msg = scrubSecrets(e instanceof Error ? e.message : String(e), [ghToken, claudeOAuthToken, eventToken]);
+    const msg = scrubSecrets(e instanceof Error ? e.message : String(e), [ghToken, eventToken]);
     console.error(`gh-maintainer: run failed: ${msg}`);
     if (statusOf(e) === 401) code = 1;
   }

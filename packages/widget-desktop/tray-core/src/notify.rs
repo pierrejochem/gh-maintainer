@@ -150,7 +150,7 @@ mod tests {
         let e = ev(
             "approval.requested",
             Some("o/a"),
-            json!({ "pr": 1, "title": long, "url": "u", "reason": "ai-fix" }),
+            json!({ "pr": 1, "title": long, "url": "u", "reason": "manual-fix" }),
         );
         let (_, body) = notification_for(&e).unwrap();
         assert_eq!(body.chars().count(), BODY_MAX);

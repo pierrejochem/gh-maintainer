@@ -1,6 +1,6 @@
 import type { StateSnapshot, StoredEvent } from '@ghm/core';
 import { describe, expect, test, vi } from 'vitest';
-import { approve, connect, reject, RECONNECT_MS, type EventSourceLike } from '../src/api.js';
+import { approve, closeFixSession, connect, fixSessionSocketUrl, openFixSession, reject, RECONNECT_MS, type EventSourceLike } from '../src/api.js';
 import type { UiState } from '../src/state.js';
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -210,5 +210,65 @@ describe('connect', () => {
     await flush();
     stop();
     expect(FakeEventSource.instances[0]!.closed).toBe(true);
+  });
+});
+
+describe('fix sessions', () => {
+  const ok = (body: unknown, status = 200) => vi.fn<typeof fetch>(async () => jsonResponse(status, body));
+
+  test('openFixSession POSTs {repo, pr} with the token header and returns id + ticket', async () => {
+    const fetchFn = ok({ id: 's1', ticket: 't1' });
+    expect(await openFixSession('acme/api', 142, 'tok', { fetch: fetchFn })).toEqual({ ok: true, id: 's1', ticket: 't1' });
+    expect(fetchFn).toHaveBeenCalledWith('/fix-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-terminal-token': 'tok' },
+      body: JSON.stringify({ repo: 'acme/api', pr: 142 }),
+    });
+  });
+
+  test.each([
+    [401, {}, 'terminal token rejected'],
+    [404, {}, 'this PR no longer needs a manual fix'],
+    [409, { error: 'app not installed' }, 'app not installed'],
+    [409, {}, 'cannot start a session for this PR'],
+    [502, {}, 'could not start the session'],
+    [503, {}, 'the terminal is not enabled on this server'],
+    [500, {}, 'HTTP 500'],
+  ])('status %i maps to a reason', async (status, body, reason) => {
+    expect(await openFixSession('r', 1, 't', { fetch: ok(body, status) })).toEqual({ ok: false, status, reason });
+  });
+
+  test('never throws: network error and bad body', async () => {
+    const down = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    expect(await openFixSession('r', 1, 't', { fetch: down })).toEqual({ ok: false, status: 0, reason: 'offline' });
+    expect(await openFixSession('r', 1, 't', { fetch: ok({ nope: 1 }) })).toMatchObject({ ok: false });
+    const text = vi.fn(async () => new Response('<html>', { status: 200 }));
+    expect(await openFixSession('r', 1, 't', { fetch: text })).toMatchObject({ ok: false });
+  });
+
+  test('openFixSession honours baseUrl', async () => {
+    const fetchFn = ok({ id: 's', ticket: 't' });
+    await openFixSession('r', 1, 't', { baseUrl: 'http://h:1', fetch: fetchFn });
+    expect(fetchFn.mock.calls[0]![0]).toBe('http://h:1/fix-sessions');
+  });
+
+  test('closeFixSession DELETEs with the token and never throws', async () => {
+    const fetchFn = vi.fn(async () => new Response(null, { status: 204 }));
+    expect(await closeFixSession('s 1', 'tok', { fetch: fetchFn })).toEqual({ ok: true });
+    expect(fetchFn).toHaveBeenCalledWith('/fix-sessions/s%201', { method: 'DELETE', headers: { 'x-terminal-token': 'tok' } });
+    const down = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    expect(await closeFixSession('s', 't', { fetch: down })).toEqual({ ok: false, reason: 'offline' });
+    expect(await closeFixSession('s', 't', { fetch: ok({}, 401) })).toEqual({ ok: false, reason: 'terminal token rejected' });
+  });
+
+  test('fixSessionSocketUrl: ws for http, wss for https, host from baseUrl, ticket encoded', () => {
+    expect(fixSessionSocketUrl('s1', 'a b', { protocol: 'http:', host: 'x:8080' })).toBe('ws://x:8080/fix-sessions/s1/tty?ticket=a%20b');
+    expect(fixSessionSocketUrl('s1', 't', { protocol: 'https:', host: 'x.example' })).toBe('wss://x.example/fix-sessions/s1/tty?ticket=t');
+    expect(fixSessionSocketUrl('s1', 't', { protocol: 'https:', host: 'page' }, 'http://api:9')).toBe('ws://api:9/fix-sessions/s1/tty?ticket=t');
+    expect(fixSessionSocketUrl('s1', 't', { protocol: 'http:', host: 'page' }, 'https://api.example')).toBe('wss://api.example/fix-sessions/s1/tty?ticket=t');
   });
 });

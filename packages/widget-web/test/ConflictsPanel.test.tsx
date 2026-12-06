@@ -47,3 +47,12 @@ test('an unsafe url is not linked', () => {
   panel([row({ url: 'javascript:alert(1)' })]);
   expect(screen.queryByRole('link')).toBeNull();
 });
+
+test('"Fix manually" link only on step-3 rows, to #/fix/<encoded repo>/<pr>', () => {
+  panel([row({ id: 'acme/api#9', repo: 'acme/api', pr: 9, step: 3, nextStep: null, nextStepAt: null }), row({ id: 'demo#4', step: 2 })]);
+  const links = screen.getAllByRole('link', { name: /manually/ });
+  expect(links).toHaveLength(1);
+  expect(links[0]!.getAttribute('href')).toBe('#/fix/acme%2Fapi/9');
+  expect(links[0]!.getAttribute('aria-label')).toBe('Fix acme/api#9 manually');
+  expect(links[0]!.textContent).toBe('Fix manually');
+});

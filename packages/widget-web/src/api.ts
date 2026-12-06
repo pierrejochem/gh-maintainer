@@ -165,3 +165,69 @@ export function connect(baseUrl: string, onState: (s: UiState) => void, deps: Co
     hasTimer = false;
   };
 }
+
+export type OpenFixResult = { ok: true; id: string; ticket: string } | { ok: false; status: number; reason: string };
+
+function fixReason(status: number, serverError: unknown): string {
+  switch (status) {
+    case 401:
+      return 'terminal token rejected';
+    case 404:
+      return 'this PR no longer needs a manual fix';
+    case 409:
+      return typeof serverError === 'string' && serverError !== '' ? serverError : 'cannot start a session for this PR';
+    case 502:
+      return 'could not start the session';
+    case 503:
+      return 'the terminal is not enabled on this server';
+    default:
+      return `HTTP ${status}`;
+  }
+}
+
+async function jsonOrNull(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/** POST /fix-sessions: start (or re-attach to) the manual fix session of a stuck PR. Never throws. */
+export async function openFixSession(repo: string, pr: number, token: string, opts: ApiOptions = {}): Promise<OpenFixResult> {
+  const fetchFn = opts.fetch ?? globalThis.fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(`${opts.baseUrl ?? ''}/fix-sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-terminal-token': token },
+      body: JSON.stringify({ repo, pr }),
+    });
+  } catch (err) {
+    return { ok: false, status: 0, reason: err instanceof Error ? err.message : String(err) };
+  }
+  const body = (await jsonOrNull(res)) as { id?: unknown; ticket?: unknown; error?: unknown } | null;
+  if (!res.ok) return { ok: false, status: res.status, reason: fixReason(res.status, body?.error) };
+  if (!body || typeof body.id !== 'string' || typeof body.ticket !== 'string') return { ok: false, status: res.status, reason: 'invalid response' };
+  return { ok: true, id: body.id, ticket: body.ticket };
+}
+
+/** DELETE /fix-sessions/:id: end the session for good. Never throws. */
+export async function closeFixSession(id: string, token: string, opts: ApiOptions = {}): Promise<ActionResult> {
+  const fetchFn = opts.fetch ?? globalThis.fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(`${opts.baseUrl ?? ''}/fix-sessions/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'x-terminal-token': token } });
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+  if (res.ok) return { ok: true };
+  return { ok: false, reason: fixReason(res.status, ((await jsonOrNull(res)) as { error?: unknown } | null)?.error) };
+}
+
+/** ws(s) URL of a session's terminal; same origin as the page unless `baseUrl` is given. Carries only the one-time ticket. */
+export function fixSessionSocketUrl(id: string, ticket: string, location: { protocol: string; host: string } = globalThis.location, baseUrl = ''): string {
+  const where = baseUrl !== '' ? new URL(baseUrl) : location;
+  const scheme = where.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${where.host}/fix-sessions/${encodeURIComponent(id)}/tty?ticket=${encodeURIComponent(ticket)}`;
+}

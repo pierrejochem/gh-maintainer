@@ -59,6 +59,11 @@ export function ConflictsPanel({ conflicts, now }: { conflicts: Record<string, C
                 )}
               </div>
               <p className="conflict-ladder">{ladderText(c, now)}</p>
+              {c.step === 3 && (
+                <a className="btn conflict-fix" href={`#/fix/${encodeURIComponent(c.repo)}/${c.pr}`} aria-label={`Fix ${c.repo}#${c.pr} manually`}>
+                  Fix manually
+                </a>
+              )}
               <Files c={c} />
             </li>
           );

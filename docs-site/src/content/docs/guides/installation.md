@@ -54,6 +54,7 @@ You set the install-specific values (your GitHub owner, host, and optionally cla
 - `kubectl` (with built-in kustomize)
 - `htpasswd` (Debian/Ubuntu: `apache2-utils`) for the basic-auth file
 - `openssl` for the event token
+- `jq`, only for the optional [fix console](#manual-fix-console-optional) secret commands
 - `docker`, only if you build the images yourself
 
 ## Create the secrets
@@ -358,6 +359,8 @@ kubectl -n gh-maintainer patch secret gh-maintainer --type merge \
 unset TERMINAL_TOKEN GITHUB_APP_ID
 shred -u ./app-private-key.pem        # the cluster has it now; keep a copy in your password manager
 ```
+
+The values appear briefly in the `kubectl` and `jq` process arguments, which local users can see with `ps`, so run this on a workstation you trust.
 
 Keep the `TERMINAL_TOKEN` value somewhere safe: you enter it in the widget the first time.
 

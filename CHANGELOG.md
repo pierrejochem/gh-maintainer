@@ -17,7 +17,7 @@ All notable changes to gh-maintainer. The format follows
   base. You resolve the conflicts, `git add`, `git commit`, `git push origin
   HEAD`; the next agent run puts the PR in the approval queue (`manual-fix`).
   Press Esc twice to leave the terminal. A session idles out after 30 minutes
-  and ends after 2 hours; one session per PR, one console at a time per
+  and ends after 55 minutes (the GitHub token is revoked when it ends); one session per PR, one console at a time per
   session (a second window takes over).
 - The pod runs the new image `gh-maintainer-fix-shell` as a non-root user with
   no service account token, egress only to DNS and public port 443, and a

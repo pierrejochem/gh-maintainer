@@ -53,6 +53,8 @@ if (termEnv.kind === 'enabled') {
   const sessions: FixSessions = createFixSessions({
     kube: createKubePods({ namespace: termEnv.namespace }),
     mint: minter.mint,
+    revoke: minter.revoke,
+    log: (msg, fields) => app.log.info(fields, msg),
     now: () => new Date(),
     image: termEnv.image,
     owner,

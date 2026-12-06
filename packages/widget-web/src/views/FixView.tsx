@@ -9,6 +9,25 @@ import { clearTerminalToken, getTerminalToken, setTerminalToken } from '../termi
 const FILES_SHOWN = 20;
 const RESIZE_DEBOUNCE_MS = 100;
 const WS_OPEN = 1;
+/**
+ * Max UTF-16 code units per `in` frame. The server closes the socket (1009) on
+ * frames over 64 KiB; 8192 units is at most 48 KiB even if every unit is a
+ * control character that JSON escapes to 6 bytes.
+ */
+export const IN_CHUNK_UNITS = 8192;
+
+/** Split pasted input into frame-sized pieces without splitting a surrogate pair. */
+export function chunkInput(data: string, max = IN_CHUNK_UNITS): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < data.length; ) {
+    let end = Math.min(i + max, data.length);
+    const last = data.charCodeAt(end - 1);
+    if (end < data.length && last >= 0xd800 && last <= 0xdbff) end = end - 1 > i ? end - 1 : end + 1; // keep a surrogate pair together
+    out.push(data.slice(i, end));
+    i = end;
+  }
+  return out;
+}
 /** Two Esc presses within this window leave the terminal (the first still reaches the shell). */
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
 export const ESC_WINDOW_MS = 600;
@@ -209,7 +228,7 @@ function Console({ repo, pr, baseUrl, stale }: { repo: string; pr: number; baseU
       r.fit = fit;
       r.onData = term.onData((d) => {
         const ws = run.current.ws;
-        if (ws && ws.readyState === WS_OPEN) ws.send(JSON.stringify({ type: 'in', data: d }));
+        if (ws && ws.readyState === WS_OPEN) for (const part of chunkInput(d)) ws.send(JSON.stringify({ type: 'in', data: part }));
       });
     } else {
       r.term.reset();

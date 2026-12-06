@@ -104,7 +104,7 @@ The console is optional and off until you set it up: [Manual fix console](/gh-ma
 
 1. In the widget's **Conflicts** panel, a PR at step 3 shows **needs manual fix** and a **Fix manually** button. The button appears for every PR at step 3. If the server does not know the PR's branch names yet (old rows from before the upgrade have none), clicking it answers "branch refs unknown, wait for the next agent run".
 2. The first time, the widget asks for the **terminal token** (the `TERMINAL_TOKEN` of the Secret). It is kept in this browser's `localStorage`, never in a URL, and **Forget token** removes it. A wrong token shows the form again.
-3. The status server creates a **session pod** for the PR and the terminal connects to it. The server mints a GitHub token for that one repository and puts it in the pod, which clones the Dependabot branch, fetches the base branch and starts `git merge --no-ff --no-commit` of the base into it. You land in a shell in the checkout, with the conflicted files listed by `git status`. The pod prints the next steps.
+3. The status server creates a **session pod** for the PR and the terminal connects to it. The server mints a GitHub token for that one repository and puts it in the pod, which clones the Dependabot branch, fetches the base branch and starts `git merge --no-ff --no-commit` of the base into it. The terminal waits until the checkout is ready, prints a summary and the next steps, then opens a shell in the checkout, with the conflicted files listed by `git status`. If the clone or fetch fails, the reason is printed instead and the session ends.
 4. Resolve the conflicts with `nano` (or any command in the image), then:
 
    ```sh
@@ -125,7 +125,7 @@ The terminal takes every key, including Tab. **Press Esc twice** quickly to give
 | Limit | Value |
 |---|---|
 | Idle time | 30 minutes without terminal activity, then the session closes. A status-server restart also ends live sessions. |
-| Total time | 2 hours, then the pod is deleted |
+| Total time | 55 minutes, then the pod is deleted and its GitHub token revoked (the token itself lasts one hour) |
 | Consoles per session | One at a time. A second window takes over and the first one is disconnected. |
 | Sessions per PR | One. Opening the PR again re-attaches to the running session. |
 | Ticket | The terminal connection uses a single-use ticket valid for 60 seconds |
@@ -134,7 +134,7 @@ The terminal takes every key, including Tab. **Press Esc twice** quickly to give
 
 - The image `gh-maintainer-fix-shell`: Node 22 (Debian slim) with `git`, `nano` and `less`. It runs as a non-root user (uid 10001) with all capabilities dropped, a seccomp profile, and 500m CPU and 512 MiB of memory at most.
 - No Kubernetes service account token is mounted, so the shell cannot talk to the cluster API.
-- A NetworkPolicy lets the pod open connections only to DNS and to the public internet on port 443 (GitHub and package registries). Private, link-local and CGNAT ranges are blocked, so it cannot reach other pods, the status server or node services. This needs a CNI that enforces NetworkPolicy.
+- A NetworkPolicy lets the pod open connections only to DNS and to the public internet on port 443 (GitHub and package registries). Private, link-local and CGNAT ranges are blocked, so it cannot reach other pods, the status server or private node addresses (a node or API server on a public IP stays reachable on 443). This needs a CNI that enforces NetworkPolicy.
 - The GitHub token is a GitHub App installation token scoped to **one repository**, valid for **one hour**, with **Contents write** and Metadata read. It sits in a per-session Secret mounted as a file, and git reads it through a credential helper for `github.com` only. It never appears in the pod's environment or in the process arguments.
 - The App has no Workflows permission: a push that changes `.github/workflows` is refused by GitHub. Fix such a PR on your own machine.
 - Your commits are made as `gh-maintainer fix shell <noreply@github.com>`, not as you. Run `git config user.name` and `git config user.email` in the shell to change that before you commit. The agent treats any commit that is not Dependabot's as foreign, whoever made it.

@@ -52,7 +52,7 @@ describe('createPodExec', () => {
     expect(readPod).toHaveBeenCalledWith('fix-shell-a');
     expect(h.onData.mock.calls.filter(([d]) => d === 'waiting for the session pod...\r\n')).toHaveLength(1);
     const { args, stdout, stdin } = fake.calls[0]!;
-    expect(args.slice(0, 4)).toEqual(['ns', 'fix-shell-a', 'shell', ['/bin/bash', '-c', 'cd "/work/$REPO" && exec env TERM=xterm-256color bash -l']]);
+    expect(args.slice(0, 4)).toEqual(['ns', 'fix-shell-a', 'shell', ['/bin/bash', '-c', 'cat /work/.motd 2>/dev/null; cd "/work/$REPO" && exec env TERM=xterm-256color bash -l']]);
     expect(args[5]).toBeNull(); // a tty merges stderr into stdout
     expect(args[7]).toBe(true);
     expect([stdout.columns, stdout.rows]).toEqual([100, 30]);

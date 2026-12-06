@@ -199,3 +199,22 @@ describe('createAppTokenMinter', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe('revoke', () => {
+  it('DELETEs /installation/token with the token as bearer', async () => {
+    const { fetchMock, minter } = setup([new Response(null, { status: 204 })]);
+    await minter.revoke(TOKEN);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.github.com/installation/token');
+    expect(init.method).toBe('DELETE');
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('never throws, on network errors or error statuses', async () => {
+    const failing = setup([]); // fetch mock throws "unexpected request"
+    await expect(failing.minter.revoke(TOKEN)).resolves.toBeUndefined();
+    const bad = setup([new Response('nope', { status: 401 })]);
+    await expect(bad.minter.revoke(TOKEN)).resolves.toBeUndefined();
+  });
+});

@@ -56,7 +56,7 @@ describe('createKubePods', () => {
     expect(s.restartPolicy).toBe('Never');
     expect(s.enableServiceLinks).toBe(false);
     expect(s.automountServiceAccountToken).toBe(false);
-    expect(s.activeDeadlineSeconds).toBe(7200);
+    expect(s.activeDeadlineSeconds).toBe(3300);
     expect(s.securityContext).toEqual({
       runAsNonRoot: true,
       runAsUser: 10001,
@@ -81,13 +81,14 @@ describe('createKubePods', () => {
       { name: 'REPO', value: 'r' },
       { name: 'HOME', value: '/work/home' },
     ]);
+    expect(c.readinessProbe).toEqual({ exec: { command: ['test', '-e', '/work/.ready'] }, periodSeconds: 1 });
     expect(c.volumeMounts).toEqual([
       { name: 'secrets', mountPath: '/secrets', readOnly: true },
       { name: 'work', mountPath: '/work' },
       { name: 'tmp', mountPath: '/tmp' },
     ]);
     expect(s.volumes).toEqual([
-      { name: 'secrets', secret: { secretName: 'fix-a', defaultMode: 0o400 } },
+      { name: 'secrets', secret: { secretName: 'fix-a', defaultMode: 0o440 } },
       { name: 'work', emptyDir: { sizeLimit: '1Gi' } },
       { name: 'tmp', emptyDir: { sizeLimit: '64Mi' } },
     ]);

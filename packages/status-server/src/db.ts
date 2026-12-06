@@ -94,6 +94,9 @@ const ADDED_CONFLICT_COLUMNS = ['headRef', 'baseRef'];
 function migrate(db: Db): void {
   const have = new Set((db.pragma('table_info(conflicts)') as { name: string }[]).map((c) => c.name));
   for (const col of ADDED_CONFLICT_COLUMNS) if (!have.has(col)) db.exec(`ALTER TABLE conflicts ADD COLUMN ${col} TEXT`);
+  // The AI fixer was replaced by the manual console: rename its stored values (idempotent).
+  db.exec("UPDATE approvals SET reason = 'manual-fix' WHERE reason = 'ai-fix'");
+  db.exec("UPDATE conflicts SET nextStep = 'manual' WHERE nextStep = 'fix'");
 }
 
 /** Opens (or creates) the status database. Use ':memory:' for tests. */

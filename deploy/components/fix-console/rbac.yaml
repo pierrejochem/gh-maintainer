@@ -2,7 +2,8 @@
 # Least privilege for the calls in packages/status-server (kube-pods.ts, tty.ts):
 #   pods         create (session pod), get/list (reconcile, find by label), delete
 #   pods/exec    create (+get: the exec upgrade is a GET on some versions) for the terminal
-#   secrets      create (per-session token), list (by label), delete; never get/update/patch
+#   secrets      create (per-session token), list, delete; never get/update/patch
+#                (list is NOT label-scoped: RBAC cannot restrict it, the code filters by label)
 # `create` cannot be limited by resourceName, so the Role covers the namespace.
 apiVersion: v1
 kind: ServiceAccount

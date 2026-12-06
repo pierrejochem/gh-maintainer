@@ -53,7 +53,7 @@ export interface ExecLike {
 export interface PodExecOptions {
   namespace: string;
   kubeConfig?: KubeConfig;
-  /** How long to wait for the pod's shell container to become ready (default 90 s). */
+  /** How long to wait for the pod's shell container to become ready (default 180 s: image pull plus clone and merge). */
   waitReadyMs?: number;
   /** Readiness poll interval (default 1 s). */
   pollMs?: number;
@@ -63,7 +63,7 @@ export interface PodExecOptions {
 }
 
 const CONTAINER = 'shell';
-const COMMAND = ['/bin/bash', '-c', 'cd "/work/$REPO" && exec env TERM=xterm-256color bash -l'];
+const COMMAND = ['/bin/bash', '-c', 'cat /work/.motd 2>/dev/null; cd "/work/$REPO" && exec env TERM=xterm-256color bash -l'];
 const WAITING = 'waiting for the session pod...\r\n';
 const NOT_READY = 'session pod did not become ready';
 const ATTACH_FAILED = 'could not attach to the session';
@@ -84,7 +84,7 @@ const isDead = (p: PodLike): boolean => p.status?.phase === 'Failed' || p.status
  */
 export function createPodExec(opts: PodExecOptions): PodExec {
   const ns = opts.namespace;
-  const waitReadyMs = opts.waitReadyMs ?? 90_000;
+  const waitReadyMs = opts.waitReadyMs ?? 180_000;
   const pollMs = opts.pollMs ?? 1000;
   // The client library is loaded on first use: importing this module stays cheap.
   let clients: Promise<{ readPod: (name: string) => Promise<PodLike>; exec: ExecLike }> | undefined;

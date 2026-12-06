@@ -33,7 +33,7 @@ export function podManifest(spec: FixPodSpec): Record<string, unknown> {
       restartPolicy: 'Never',
       enableServiceLinks: false,
       automountServiceAccountToken: false,
-      activeDeadlineSeconds: 7200,
+      activeDeadlineSeconds: 3300,
       securityContext: {
         runAsNonRoot: true,
         runAsUser: 10001,
@@ -55,6 +55,9 @@ export function podManifest(spec: FixPodSpec): Record<string, unknown> {
             requests: { cpu: '100m', memory: '128Mi' },
             limits: { cpu: '500m', memory: '512Mi' },
           },
+          // Ready only once the entrypoint has finished (or failed) the checkout and
+          // written /work/.motd, so the terminal bridge never attaches mid-clone.
+          readinessProbe: { exec: { command: ['test', '-e', '/work/.ready'] }, periodSeconds: 1 },
           volumeMounts: [
             { name: 'secrets', mountPath: '/secrets', readOnly: true },
             { name: 'work', mountPath: '/work' },
@@ -63,7 +66,7 @@ export function podManifest(spec: FixPodSpec): Record<string, unknown> {
         },
       ],
       volumes: [
-        { name: 'secrets', secret: { secretName: spec.secretName, defaultMode: 0o400 } },
+        { name: 'secrets', secret: { secretName: spec.secretName, defaultMode: 0o440 } },
         { name: 'work', emptyDir: { sizeLimit: '1Gi' } },
         { name: 'tmp', emptyDir: { sizeLimit: '64Mi' } },
       ],

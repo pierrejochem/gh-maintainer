@@ -4,6 +4,7 @@ import { isGitHubLogin } from '@ghm/core';
 const API = 'https://api.github.com';
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 const DEFAULT_TIMEOUT_MS = 15_000;
+const REVOKE_TIMEOUT_MS = 10_000;
 
 /** The GitHub App is not installed on the requested repository. */
 export class AppNotInstalledError extends Error {
@@ -36,6 +37,8 @@ const b64url = (data: string | Buffer): string => Buffer.from(data).toString('ba
 /** Mints installation tokens (GitHub issues them for about an hour) scoped to a single repository (contents write). */
 export function createAppTokenMinter(opts: AppTokenMinterOptions): {
   mint(repo: string, owner: string): Promise<{ token: string; expiresAt: string }>;
+  /** Best-effort revoke of an installation token (DELETE /installation/token). Never throws, never logs. */
+  revoke(token: string): Promise<void>;
 } {
   const doFetch = opts.fetch ?? globalThis.fetch;
   const now = opts.now ?? (() => new Date());
@@ -88,6 +91,23 @@ export function createAppTokenMinter(opts: AppTokenMinterOptions): {
   }
 
   return {
+    async revoke(token) {
+      try {
+        await doFetch(`${API}/installation/token`, {
+          method: 'DELETE',
+          signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'gh-maintainer',
+            Authorization: `Bearer ${token}`,
+          },
+        });
+      } catch {
+        /* best effort: the token expires on its own */
+      }
+    },
+
     async mint(repo, owner) {
       if (!isGitHubLogin(owner)) throw new AppTokenError('invalid owner');
       if (!REPO_NAME.test(repo) || repo === '.' || repo === '..') throw new AppTokenError('invalid repo name');

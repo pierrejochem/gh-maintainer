@@ -1,8 +1,9 @@
 # Session pods (label app=fix-shell): no ingress, egress only to DNS and to the
 # public internet on 443 (github.com, registry.npmjs.org). Private, link-local
 # (cloud metadata 169.254.169.254) and CGNAT ranges are excluded, so a session
-# cannot reach the cluster, the Kubernetes API, the status server or node
-# services. NetworkPolicy cannot filter by hostname: 443 to the public internet
+# cannot reach the cluster network, the status server or node-local services
+# on private addresses (a node or API server on a public IP:443 stays
+# reachable). NetworkPolicy cannot filter by hostname: 443 to the public internet
 # is the narrowest portable rule. The CNI must enforce NetworkPolicy; on one that
 # does not (e.g. plain flannel) this policy is silently ignored.
 # If your pod or service CIDR is public address space, add it to `except`.

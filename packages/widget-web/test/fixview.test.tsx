@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { clearTerminalToken } from '../src/terminal-token.js';
-import { FixView, NOTICE_DELAY_MS } from '../src/views/FixView.js';
+import { chunkInput, FixView, NOTICE_DELAY_MS } from '../src/views/FixView.js';
 
 const xt = vi.hoisted(() => {
   class FakeTerminal {
@@ -610,4 +610,30 @@ test('keyup and keypress of other keys neither reset nor start the chord', async
   expect(term.keyHandler!(new KeyboardEvent('keypress', { key: 'a' }))).toBe(true);
   expect(term.keyHandler!(esc())).toBe(false);
   expect(term.blurred).toBe(1);
+});
+
+test('a large paste is sent as several bounded in frames that rejoin to the input', async () => {
+  const ws = await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  const before = ws.sent.length;
+  const paste = 'a'.repeat(100_000);
+  term.dataHandler!(paste);
+  const frames = ws.sent.slice(before).map((x) => JSON.parse(x) as { type: string; data: string });
+  expect(frames.length).toBeGreaterThan(1);
+  for (const f of frames) {
+    expect(f.type).toBe('in');
+    expect(new TextEncoder().encode(JSON.stringify(f)).length).toBeLessThan(64 * 1024);
+  }
+  expect(frames.map((f) => f.data).join('')).toBe(paste);
+});
+
+test('chunkInput never splits a surrogate pair', () => {
+  const s = '😀'.repeat(10);
+  for (const max of [1, 2, 3, 5]) {
+    const parts = chunkInput(s, max);
+    expect(parts.join('')).toBe(s);
+    for (const p of parts) expect(p.length).toBeGreaterThanOrEqual(1);
+    for (const p of parts) expect(p.charCodeAt(0) >= 0xdc00 && p.charCodeAt(0) <= 0xdfff).toBe(false);
+  }
+  expect(chunkInput('')).toEqual([]);
 });

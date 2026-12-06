@@ -206,7 +206,7 @@ describe('DELETE /fix-sessions/:id', () => {
     for (const id of ['sess1', 'unknown']) {
       const res = await app.inject({ method: 'DELETE', url: `/fix-sessions/${id}`, headers: { 'x-terminal-token': TERMINAL_TOKEN } });
       expect(res.statusCode).toBe(204);
-      expect(sessions.close).toHaveBeenLastCalledWith(id);
+      expect(sessions.close).toHaveBeenLastCalledWith(id, 'requested');
     }
   });
 });
@@ -449,6 +449,7 @@ test('logs never contain the terminal token, the ticket or the Authorization hea
     await s.listen({ host: '127.0.0.1', port: 0 });
     await s.inject({ method: 'POST', url: '/fix-sessions', headers: { ...AUTH, authorization: `Bearer ${EVENT_TOKEN}` }, payload: { repo: 'r', pr: 1 } });
     await s.inject({ method: 'POST', url: '/fix-sessions', headers: { ...JSON_HEADERS, 'x-terminal-token': 'wrong-terminal-xyz' }, payload: { repo: 'r', pr: 1 } });
+    await s.inject({ method: 'POST', url: '/fix-sessions', headers: AUTH, payload: { repo: 'r', pr: 1 } });
     sessions.open.mockRejectedValueOnce(new AppTokenError('failed'));
     await s.inject({ method: 'POST', url: '/fix-sessions', headers: AUTH, payload: { repo: 'r', pr: 1 } });
     await s.inject({ method: 'DELETE', url: '/fix-sessions/sess1', headers: { 'x-terminal-token': TERMINAL_TOKEN } });
@@ -463,5 +464,7 @@ test('logs never contain the terminal token, the ticket or the Authorization hea
   const text = log.text();
   expect(text).toContain('/fix-sessions/sess1/tty');
   expect(text).toContain('fix session open failed');
+  expect(text).toContain('fix session opened');
+  expect(text).toMatch(/"session":"sess1"/);
   for (const secret of [TERMINAL_TOKEN, TICKET, EVENT_TOKEN, 'wrong-terminal-xyz']) expect(text).not.toContain(secret);
 });

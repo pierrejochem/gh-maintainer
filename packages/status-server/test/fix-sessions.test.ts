@@ -3,7 +3,7 @@ import { createFixSessions, type FixPodSpec, type KubePods } from '../src/fix-se
 
 const TOKEN = 'ghs_SECRETTOKENVALUE';
 
-function setup(over: { failSecret?: boolean; failPod?: boolean; failMint?: boolean; failDeletePod?: boolean; leakErr?: boolean } = {}) {
+function setup(over: { failRevoke?: boolean; failSecret?: boolean; failPod?: boolean; failMint?: boolean; failDeletePod?: boolean; leakErr?: boolean } = {}) {
   let t = 1_000_000;
   const calls: string[] = [];
   const pods = new Map<string, { spec: FixPodSpec; createdAt: string }>();
@@ -50,6 +50,8 @@ function setup(over: { failSecret?: boolean; failPod?: boolean; failMint?: boole
     },
   };
   let n = 0;
+  const revoked: string[] = [];
+  const logs: { msg: string; fields: Record<string, unknown> }[] = [];
   const mintCalls: [string, string][] = [];
   const sessions = createFixSessions({
     kube,
@@ -58,12 +60,17 @@ function setup(over: { failSecret?: boolean; failPod?: boolean; failMint?: boole
       if (over.failMint) throw new Error('mint boom');
       return { token: TOKEN, expiresAt: 'x' };
     },
+    revoke: async (token) => {
+      revoked.push(token);
+      if (over.failRevoke) throw new Error('revoke boom');
+    },
+    log: (msg, fields) => logs.push({ msg, fields }),
     now: () => new Date(t),
     image: 'img:1',
     owner: 'me',
     randomId: () => `id${++n}`,
   });
-  return { sessions, kube, secretLabels, extraSecrets, hooks, calls, pods, secrets, extra, mintCalls, advance: (ms: number) => (t += ms) };
+  return { revoked, logs, sessions, kube, secretLabels, extraSecrets, hooks, calls, pods, secrets, extra, mintCalls, advance: (ms: number) => (t += ms) };
 }
 const refs = { headRef: 'dependabot/x', baseRef: 'main' };
 const MIN = 60_000;
@@ -186,6 +193,44 @@ describe('fix sessions', () => {
     await expect(s.sessions.open('r', 1, refs)).rejects.toThrow('createPod failed');
     expect(s.secrets.size).toBe(0);
     expect(s.calls.some((c) => c.startsWith('deleteSecret'))).toBe(true);
+  });
+
+  it('createPod failure also deletes a possibly created pod and revokes the token', async () => {
+    const s = setup({ failPod: true });
+    await expect(s.sessions.open('r', 1, refs)).rejects.toThrow('createPod failed');
+    const i = s.calls.findIndex((c) => c.startsWith('deletePod'));
+    expect(i).toBeGreaterThan(-1);
+    expect(i).toBeLessThan(s.calls.findIndex((c) => c.startsWith('deleteSecret')));
+    expect(s.revoked).toEqual([TOKEN]);
+  });
+
+  it('the hard limit defaults to 55 minutes, shorter than the token lifetime', async () => {
+    const s = setup();
+    const a = await s.sessions.open('r', 1, refs);
+    for (let i = 0; i < 5; i++) {
+      s.advance(10 * MIN);
+      s.sessions.touch(a.id);
+    }
+    expect(await s.sessions.reap()).toBe(0);
+    s.advance(5.5 * MIN);
+    s.sessions.touch(a.id);
+    expect(await s.sessions.reap()).toBe(1);
+  });
+
+  it('close and reap revoke the session token (best effort) and log the reason', async () => {
+    const s = setup({ failRevoke: true });
+    const a = await s.sessions.open('r', 1, refs);
+    await s.sessions.close(a.id, 'requested');
+    expect(s.revoked).toEqual([TOKEN]);
+    const b = await s.sessions.open('r', 2, refs);
+    s.advance(31 * MIN);
+    await s.sessions.reap();
+    expect(s.revoked).toEqual([TOKEN, TOKEN]);
+    expect(s.logs.map((l) => [l.msg, l.fields.session, l.fields.reason])).toEqual([
+      ['fix session closed', a.id, 'requested'],
+      ['fix session closed', b.id, 'idle'],
+    ]);
+    expect(JSON.stringify(s.logs)).not.toContain(TOKEN);
   });
 
   it('createSecret failure creates no pod', async () => {

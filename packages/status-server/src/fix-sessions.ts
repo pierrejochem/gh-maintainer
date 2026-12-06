@@ -22,7 +22,7 @@ export interface FixSessions {
   open(repo: string, pr: number, refs: { headRef: string; baseRef: string }): Promise<{ id: string; ticket: string }>;
   redeem(id: string, ticket: string): boolean;
   touch(id: string): void;
-  close(id: string): Promise<void>;
+  close(id: string, reason?: string): Promise<void>;
   reap(): Promise<number>;
   adopt(): Promise<number>;
   podName(id: string): string | undefined;
@@ -31,6 +31,10 @@ export interface FixSessions {
 export interface FixSessionsDeps {
   kube: KubePods;
   mint: AppTokenMinter['mint'];
+  /** Best-effort revoke of the session's installation token when the session ends. */
+  revoke?: AppTokenMinter['revoke'];
+  /** Audit hook for session lifecycle lines. Fields never carry tokens or tickets. */
+  log?: (msg: string, fields: Record<string, unknown>) => void;
   now: () => Date;
   image: string;
   owner: string;
@@ -46,6 +50,9 @@ interface Session {
   key: string;
   podName: string;
   secretName: string;
+  repo: string;
+  pr: number;
+  token: string;
   createdAt: number;
   lastActive: number;
   ticketHash?: Buffer;
@@ -67,7 +74,7 @@ const sha = (s: string): Buffer => createHash('sha256').update(s).digest();
 
 export function createFixSessions(deps: FixSessionsDeps): FixSessions {
   const idleMs = deps.idleMs ?? 30 * 60_000;
-  const maxMs = deps.maxMs ?? 2 * 60 * 60_000;
+  const maxMs = deps.maxMs ?? 55 * 60_000;
   const ticketTtlMs = deps.ticketTtlMs ?? 60_000;
   const newId = deps.randomId ?? (() => randomBytes(16).toString('hex'));
 
@@ -98,6 +105,7 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
   async function create(
     key: string,
     repo: string,
+    pr: number,
     refs: { headRef: string; baseRef: string },
   ): Promise<Session> {
     const { token } = await deps.mint(repo, deps.owner);
@@ -120,24 +128,39 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
         labels: { app: 'fix-shell', session: id },
       });
     } catch (err) {
+      // The pod may exist even though the call failed (e.g. a timeout): remove it too.
+      await del('pod', name);
       await del('secret', secretName);
+      await revokeToken(token);
       throw sanitized('createPod', err);
     }
     const t = nowMs();
-    const s: Session = { id, key, podName: name, secretName, createdAt: t, lastActive: t, ticketExpires: 0 };
+    const s: Session = { id, key, podName: name, secretName, repo, pr, token, createdAt: t, lastActive: t, ticketExpires: 0 };
     byId.set(id, s);
     byKey.set(key, s);
     return s;
   }
 
-  async function close(id: string): Promise<void> {
+  async function revokeToken(token: string): Promise<void> {
+    try {
+      await deps.revoke?.(token);
+    } catch {
+      /* best effort */
+    }
+  }
+
+  async function close(id: string, reason = 'closed'): Promise<void> {
     const s = byId.get(id);
     if (!s) return;
     byId.delete(id);
     if (byKey.get(s.key) === s) byKey.delete(s.key);
     await del('pod', s.podName);
     await del('secret', s.secretName);
+    await revokeToken(s.token);
+    deps.log?.('fix session closed', { repo: s.repo, pr: s.pr, session: s.id, reason });
   }
+
+  const staleReason = (s: Session, t: number): string => (t - s.createdAt > maxMs ? 'max-age' : 'idle');
 
   return {
     async open(repo, pr, refs) {
@@ -145,13 +168,13 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
       for (;;) {
         let s = byKey.get(key);
         if (s && isStale(s, nowMs())) {
-          await close(s.id);
+          await close(s.id, staleReason(s, nowMs()));
           s = undefined;
         }
         if (!s) {
           let p = inflight.get(key);
           if (!p) {
-            p = create(key, repo, refs).finally(() => inflight.delete(key));
+            p = create(key, repo, pr, refs).finally(() => inflight.delete(key));
             inflight.set(key, p);
           }
           s = await p;
@@ -187,7 +210,7 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
       let n = 0;
       for (const s of [...byId.values()]) {
         if (byId.get(s.id) !== s || !isStale(s, nowMs())) continue;
-        await close(s.id);
+        await close(s.id, staleReason(s, nowMs()));
         n++;
       }
       return n;

@@ -306,6 +306,7 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
     if (!row.headRef || !row.baseRef) return reply.code(409).send({ error: 'branch refs unknown, wait for the next agent run' });
     try {
       const { id, ticket } = await sessions.open(repo, pr, { headRef: row.headRef, baseRef: row.baseRef });
+      req.log.info({ repo, pr, session: id }, 'fix session opened');
       return reply.code(200).send({ id, ticket });
     } catch (err) {
       req.log.error({ err: errSummary(err), repo, pr }, 'fix session open failed');
@@ -317,7 +318,7 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
 
   // A custom-header DELETE cannot be sent cross-site without a CORS preflight we never answer.
   app.delete<{ Params: { id: string } }>('/fix-sessions/:id', { onRequest: requireTerminalToken }, async (req, reply) => {
-    await sessions.close(req.params.id);
+    await sessions.close(req.params.id, 'requested');
     return reply.code(204).send();
   });
 

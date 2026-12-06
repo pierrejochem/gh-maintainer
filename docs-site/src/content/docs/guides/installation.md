@@ -176,7 +176,7 @@ The [Release workflow](https://github.com/pierrejochem/gh-maintainer/actions/wor
 |---|---|
 | `main` | The latest build of the main branch |
 | `sha-<short>` | One specific commit, such as `sha-0893c6b` |
-| `<version>`, `<major>.<minor>` | A tagged release, such as `1.4.1` and `1.4`. Recommended for production. |
+| `<version>`, `<major>.<minor>` | A tagged release, such as `1.5.0` and `1.5`. Recommended for production. |
 
 The overlay `deploy/overlays/ghcr` reuses `deploy/base` with these images and `imagePullPolicy: IfNotPresent`. Like the base, it contains placeholders (`owner: CHANGE_ME`, `OWNER=CHANGE_ME`, host `gh-maintainer.example.com`), so don't apply it directly. Build your own overlay on top of it.
 
@@ -205,7 +205,7 @@ Create the [secrets](#create-the-secrets) before the first apply.
 | `kustomization.yaml`, status-server patch | `value: CHANGE_ME` | The **same** name. The status server uses it to merge and comment on approvals. |
 | `kustomization.yaml`, Ingress patch | `gh-maintainer.example.com` (twice) | Your hostname. DNS must point at the ingress controller. |
 | `kustomization.yaml`, Certificate patch | `gh-maintainer.example.com` (twice) | The same hostname. Delete this patch if you remove the private CA component. |
-| `kustomization.yaml`, `images:` | `newTag: "1.4.1"` | The release you want (see [releases](https://github.com/pierrejochem/gh-maintainer/releases)), or a build tag such as `sha-0893c6b`. Avoid `main` in production: with `IfNotPresent`, a node keeps the image it already has. |
+| `kustomization.yaml`, `images:` | `newTag: "1.5.0"` | The release you want (see [releases](https://github.com/pierrejochem/gh-maintainer/releases)), or a build tag such as `sha-0893c6b`. Avoid `main` in production: with `IfNotPresent`, a node keeps the image it already has. |
 
 `config.yaml` replaces the whole `config.yaml` value of the base ConfigMap, so it must contain every setting you want, not only the changed ones. It starts with `dryRun: true`. All configuration keys are described in the [configuration reference](/gh-maintainer/reference/configuration/).
 
@@ -258,10 +258,10 @@ The NetworkPolicy matters: the status server only accepts traffic from the ingre
 Every `vX.Y.Z` GitHub release carries the rendered manifests for that version, built from `deploy/overlays/ghcr`:
 
 ```sh
-gh release download v1.4.1 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.4.1.yaml'
+gh release download v1.5.0 -R pierrejochem/gh-maintainer -p 'gh-maintainer-1.5.0.yaml'
 ```
 
-The release manifest contains the same placeholders as the base: `CHANGE_ME` for the owner (twice), `gh-maintainer.example.com` for the host, `dryRun: true`, and neither the Traefik nor the private CA component. Edit those values in the file before `kubectl apply -f gh-maintainer-1.4.1.yaml`, or, better, use an overlay and pin `newTag: 1.2.3`.
+The release manifest contains the same placeholders as the base: `CHANGE_ME` for the owner (twice), `gh-maintainer.example.com` for the host, `dryRun: true`, and neither the Traefik nor the private CA component. Edit those values in the file before `kubectl apply -f gh-maintainer-1.5.0.yaml`, or, better, use an overlay and pin `newTag: 1.2.3`.
 
 ### Registry access
 

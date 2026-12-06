@@ -102,7 +102,7 @@ The console is optional and off until you set it up: [Manual fix console](/gh-ma
 
 ### The flow
 
-1. In the widget's **Conflicts** panel, a PR at step 3 shows **needs manual fix** and a **Fix manually** button. The button only appears for such PRs, and only once the agent has run since the update and knows the PR's branch names.
+1. In the widget's **Conflicts** panel, a PR at step 3 shows **needs manual fix** and a **Fix manually** button. The button appears for every PR at step 3. If the server does not know the PR's branch names yet (old rows from before the upgrade have none), clicking it answers "branch refs unknown, wait for the next agent run".
 2. The first time, the widget asks for the **terminal token** (the `TERMINAL_TOKEN` of the Secret). It is kept in this browser's `localStorage`, never in a URL, and **Forget token** removes it. A wrong token shows the form again.
 3. The status server creates a **session pod** for the PR and the terminal connects to it. The server mints a GitHub token for that one repository and puts it in the pod, which clones the Dependabot branch, fetches the base branch and starts `git merge --no-ff --no-commit` of the base into it. You land in a shell in the checkout, with the conflicted files listed by `git status`. The pod prints the next steps.
 4. Resolve the conflicts with `nano` (or any command in the image), then:
@@ -124,9 +124,9 @@ The terminal takes every key, including Tab. **Press Esc twice** quickly to give
 
 | Limit | Value |
 |---|---|
-| Idle time | 30 minutes without input, then the session closes |
+| Idle time | 30 minutes without terminal activity, then the session closes. A status-server restart also ends live sessions. |
 | Total time | 2 hours, then the pod is deleted |
-| Consoles per session | One. A second browser window cannot attach while the first is. |
+| Consoles per session | One at a time. A second window takes over and the first one is disconnected. |
 | Sessions per PR | One. Opening the PR again re-attaches to the running session. |
 | Ticket | The terminal connection uses a single-use ticket valid for 60 seconds |
 
@@ -234,7 +234,7 @@ Each repository is a block in a small isometric "city", coloured and raised by t
 |---|---|
 | `ok` | Nothing pending |
 | `pending` | Something waits: an approval, a pending PR, or the repository was interrupted by a rate limit |
-| `failing` | Reserved: the agent no longer reports it (it used to mean a failed fix attempt) |
+| `failing` | Reserved: the agent no longer reports it (it used to flag a failed AI fix) |
 | `error` | The repository failed with `repo.error`; hover for the message |
 
 The heading counts failing and pending repositories.
@@ -255,7 +255,7 @@ The filter chips (**All**, **Changes**, **Approvals**, **Findings**, **Errors**,
 
 The **Agent config** tab shows the configuration the agent runs with, read-only: owner, live or dry-run mode, which repositories are included or excluded, which Dependabot update types are merged automatically, the stale-branch rules, the stuck-PR ladder and the local scan interval. The status server reads it from the same `gh-maintainer-config` ConfigMap as the agent (via [`GET /info`](/gh-maintainer/reference/events/#get-info)), so it always matches what the next run uses. To change it, edit your overlay; see the [configuration reference](/gh-maintainer/reference/configuration/).
 
-![gh-maintainer widget Agent config tab showing owner, dry-run mode, repository filters, Dependabot auto-merge types, stale branch rules, stuck-PR ladder and scan interval](../../../assets/screenshots/widget-config.png)
+![gh-maintainer widget Agent config tab showing owner, dry-run mode, repository filters, Dependabot auto-merge types, stale branch rules and scan interval](../../../assets/screenshots/widget-config.png)
 
 ### About
 

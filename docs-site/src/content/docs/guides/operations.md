@@ -136,7 +136,7 @@ Following the `main` tag with `imagePullPolicy: IfNotPresent` does not upgrade a
 
 ## Back up the database
 
-All history lives in one SQLite file, `/data/state.db`, on the PVC `status-server-data`: events (30 days), runs, repositories, findings, approvals, fix attempts and scan times. On a hostpath volume, it lives on one node's disk.
+All history lives in one SQLite file, `/data/state.db`, on the PVC `status-server-data`: events (30 days), runs, repositories, findings, approvals and scan times. On a hostpath volume, it lives on one node's disk.
 
 Make a consistent online copy with SQLite's backup API inside the running pod, then copy it out:
 
@@ -149,7 +149,7 @@ kubectl -n gh-maintainer exec deploy/status-server -- rm /data/state-backup.db
 
 The database runs in WAL mode, so copying only `state.db` from the volume while the server runs can miss recent writes. Use the backup API, or stop the server first.
 
-If you lose the database, gh-maintainer still works: the next run rebuilds repositories, findings and open approvals. You lose the event history, rejected approvals (they come back as open) and the fix-attempt cooldowns.
+If you lose the database, gh-maintainer still works: the next run rebuilds repositories, findings and open approvals. You lose the event history, rejected approvals (they come back as open) and the scan-time bookkeeping.
 
 ## Rotate tokens
 

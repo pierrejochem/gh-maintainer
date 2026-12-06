@@ -38,18 +38,18 @@ The manual fix console (see [Fix manually](/gh-maintainer/guides/manual/#fix-man
 
 | Secret | Protects | Where it lives |
 |---|---|---|
-| Ingress basic auth | The whole widget and API, including `/fix-sessions`. Without it nobody reaches the status server. | The `gh-maintainer-auth` or `gh-maintainer-traefik-auth` Secret |
+| Ingress basic auth | The whole widget and API, including `/fix-sessions`, from outside the cluster. Inside the cluster the base NetworkPolicy lets agent pods and the ingress and `kube-system` namespaces reach the status server directly, without basic auth. | The `gh-maintainer-auth` or `gh-maintainer-traefik-auth` Secret |
 | `TERMINAL_TOKEN` | Opening and closing a session. A valid basic-auth login is not enough to get a shell. | The Secret `gh-maintainer`, and the browser's `localStorage` |
 
-If either one leaks alone, the console stays closed. Treat both like root access to the namespace: use a strong `TERMINAL_TOKEN` (`openssl rand -hex 32`) and rotate it by changing the Secret and restarting the status server. With none of the four terminal variables set, the routes answer `503 terminal disabled` and no code path creates a pod.
+If only the basic-auth login leaks, the console stays closed. If only `TERMINAL_TOKEN` leaks, it stays closed from outside the cluster, but a compromised pod in a namespace the NetworkPolicy admits can reach `/fix-sessions` without basic auth, and then `TERMINAL_TOKEN` is the only guard. Treat both like root access to the namespace: use a strong `TERMINAL_TOKEN` (`openssl rand -hex 32`) and rotate it by changing the Secret and restarting the status server. With none of the four terminal variables set, the routes answer `503 terminal disabled` and no code path creates a pod.
 
 ### What limits a session
 
 - **Isolation.** The pod runs as uid 10001 (non-root), with all capabilities dropped, no privilege escalation, the `RuntimeDefault` seccomp profile, CPU and memory limits and a 2-hour `activeDeadlineSeconds`. It has **no Kubernetes service account token**, so the shell cannot call the cluster API.
-- **Network.** A NetworkPolicy allows DNS and egress on port 443 to the public internet only. Private, link-local and CGNAT ranges are excluded, which blocks the cluster network, node services and the cloud metadata address. NetworkPolicy cannot filter by host name, so any public HTTPS host is reachable (an attacker with a shell can send data out). It only works on a CNI that enforces NetworkPolicy.
+- **Network.** A NetworkPolicy allows DNS and egress on port 443 to the public internet only. Private, link-local and CGNAT ranges are excluded, which blocks the cluster network, node services and the cloud metadata address, provided your nodes and API server have private addresses. A node or API server on a public IP stays reachable on port 443. NetworkPolicy cannot filter by host name, so any public HTTPS host is reachable (an attacker with a shell can send data out). It only works on a CNI that enforces NetworkPolicy.
 - **Token scope.** The GitHub token is a GitHub App installation token for **one repository**, valid for about an hour, with Contents write and Metadata read. It is stored in a per-session Secret mounted read-only as a file, and a git credential helper hands it out to `github.com` only. It is not in the environment or the arguments, but anything running in the pod can read the file while the session lives.
-- **No workflow pushes.** The App has no Workflows permission, so GitHub refuses a push that changes `.github/workflows`. That blocks the usual way to run code with the repository's Actions secrets.
-- **Time and count.** One session per PR, one console per session, 30 minutes idle and 2 hours in total. Sessions and their Secrets are deleted when they end, and the server removes orphans after a restart.
+- **No workflow-file edits.** The App has no Workflows permission, so GitHub refuses a push that changes `.github/workflows`. This does not stop a push from running the PR's existing workflows; see Known risks.
+- **Time and count.** One session per PR, one console at a time per session (a second window takes over and the first is disconnected), 30 minutes without terminal activity and 2 hours in total. Sessions and their Secrets are deleted when they end. A status-server restart ends live sessions: it deletes their pods.
 - **A human still decides.** The agent never merges a PR that carries your commit. It goes to the approval queue with reason `manual-fix`.
 
 ### Terminal tickets and origin
@@ -106,6 +106,8 @@ NetworkPolicies deny all ingress traffic in the namespace by default, and let th
 ## Known risks
 
 These are documented limitations.
+
+- **A console push runs CI with your Actions secrets.** A push from the console to the Dependabot branch is not made by Dependabot, so GitHub runs the PR's existing workflows with the repository's full Actions secrets, with the new dependency's code, **before** any human approval. Withholding the Workflows permission only blocks edits to workflow files. Use the console only on repositories where that is acceptable, and review the PR's diff before you push.
 
 - **The token is in the clone command line.** While a clone runs, the token is visible in `/proc/<pid>/cmdline` to processes in the same pod.
 - **Git identities can be forged.** The foreign-commit check protects against casual edits, not against a malicious collaborator with push access who forges Dependabot's identity.

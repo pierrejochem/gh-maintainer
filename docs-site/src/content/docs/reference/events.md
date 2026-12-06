@@ -44,7 +44,7 @@ Every event has the same envelope:
 | Type | When | `data` |
 |---|---|---|
 | `repo.started` | The agent starts on a repository | none |
-| `repo.done` | The agent finished a repository | `status` (`ok`, `pending` or `failing`), `merged`, `approvals`, `branchesDeleted` (numbers), `rateLimited` (`true`, only when a rate limit interrupted this repository) |
+| `repo.done` | The agent finished a repository | `status` (`ok`, `pending`; `failing` is reserved and no longer set by the agent), `merged`, `approvals`, `branchesDeleted` (numbers), `rateLimited` (`true`, only when a rate limit interrupted this repository) |
 | `repo.error` | A repository failed; the run continues with the next one | `message` (string, with secrets removed) |
 | `repo.findings` | The security module finished a repository | `sources` (list of finding sources that were checked), `findings` (list of [findings](#finding-object)) |
 

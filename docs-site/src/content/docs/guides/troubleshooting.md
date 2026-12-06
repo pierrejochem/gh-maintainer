@@ -231,7 +231,7 @@ curl -s -u <user> https://gh-maintainer.example.com/state \
 
 **Cause:** the agent retries a POST whose response was lost (for example a timeout), and the server has no idempotency key. The same events are stored twice.
 
-**Fix:** none needed; it is cosmetic. Fix-attempt bookkeeping may also count twice, which can only lengthen a cooldown.
+**Fix:** none needed; it is cosmetic.
 
 ### The agent pod is OOMKilled and the run is `aborted`
 

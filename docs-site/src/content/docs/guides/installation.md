@@ -337,13 +337,29 @@ Then install the App on the owner's repositories (all of them, or the ones you w
 
 ### 2. Add the keys to the Secret first
 
-Add three keys to the Secret `gh-maintainer` (see the commented lines in `deploy/secret.example.yaml`):
+Add three keys to the existing Secret `gh-maintainer` in the namespace `gh-maintainer` (see the commented lines in `deploy/secret.example.yaml`):
 
 | Key | Value |
 |---|---|
 | `TERMINAL_TOKEN` | A bearer token for the terminal API: `openssl rand -hex 32` |
 | `GITHUB_APP_ID` | The App ID |
 | `GITHUB_APP_PRIVATE_KEY` | The PEM of the private key |
+
+Do not re-apply a file that holds only the new keys: `kubectl apply` would drop `GITHUB_TOKEN` and `EVENT_TOKEN`. Patch the Secret instead, with values read from shell variables so they stay out of the history and the screen:
+
+```sh
+TERMINAL_TOKEN=$(openssl rand -hex 32)               # never printed
+read -r GITHUB_APP_ID                                # the App ID is not secret
+kubectl -n gh-maintainer patch secret gh-maintainer --type merge \
+  -p "$(jq -n --arg t "$TERMINAL_TOKEN" --arg i "$GITHUB_APP_ID" '{stringData:{TERMINAL_TOKEN:$t,GITHUB_APP_ID:$i}}')"
+# the multi-line PEM, from the downloaded key file:
+kubectl -n gh-maintainer patch secret gh-maintainer --type merge \
+  -p "$(jq -n --rawfile k ./app-private-key.pem '{stringData:{GITHUB_APP_PRIVATE_KEY:$k}}')"
+unset TERMINAL_TOKEN GITHUB_APP_ID
+shred -u ./app-private-key.pem        # the cluster has it now; keep a copy in your password manager
+```
+
+Keep the `TERMINAL_TOKEN` value somewhere safe: you enter it in the widget the first time.
 
 **Do this before you apply the manifests.** The status server reads `TERMINAL_TOKEN` and `GITHUB_APP_ID` through required `secretKeyRef`s, so while the keys are missing the pod stays in `CreateContainerConfigError`.
 

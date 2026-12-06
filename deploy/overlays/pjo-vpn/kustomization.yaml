@@ -17,9 +17,9 @@ components:
   - ../../components/fix-console
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: "1.4.1"
+    newTag: "1.5.0"
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: "1.4.1"
+    newTag: "1.5.0"
 patches:
   # Full agent config: owner pierrejochem, dryRun false.
   - path: config-live.yaml
@@ -47,7 +47,7 @@ patches:
               - name: status-server
                 env:
                   - name: FIX_SHELL_IMAGE
-                    value: ghcr.io/pierrejochem/gh-maintainer-fix-shell:1.4.1
+                    value: ghcr.io/pierrejochem/gh-maintainer-fix-shell:1.5.0
   - target: { version: v1, kind: PersistentVolumeClaim, name: status-server-data }
     patch: |-
       - op: add

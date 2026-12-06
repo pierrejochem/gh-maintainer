@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@fastify/static": "^10.1.12",
+    "@fastify/websocket": "^11.3.8",
     "@ghm/core": "workspace:*",
     "@ghm/github": "workspace:*",
     "@kubernetes/client-node": "^2.0.2",
@@ -25,6 +26,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^9.6.0"
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/ws": "^8.18.2",
+    "ws": "^8.23.1"
   }
 }

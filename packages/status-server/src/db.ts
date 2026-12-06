@@ -263,6 +263,12 @@ export function openConflicts(db: Db): ConflictRow[] {
   return (db.prepare('SELECT * FROM conflicts ORDER BY stuckSince, id').all() as ConflictDbRow[]).map(toConflict);
 }
 
+/** One stuck PR by id (`repo#pr`), or undefined. */
+export function getConflict(db: Db, id: string): ConflictRow | undefined {
+  const r = db.prepare('SELECT * FROM conflicts WHERE id = ?').get(id) as ConflictDbRow | undefined;
+  return r ? toConflict(r) : undefined;
+}
+
 /** Ladder state of every stuck PR of a repo for the agent, keyed by PR number. */
 export function repoConflicts(db: Db, repo: string): Record<number, ConflictState> {
   const out: Record<number, ConflictState> = {};

@@ -1671,3 +1671,13 @@ a.pr-link {
     transition: none;
   }
 }
+.fix-banner {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--pending);
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--pending) 12%, transparent);
+}
+.fix-leave {
+  margin-top: 8px;
+}

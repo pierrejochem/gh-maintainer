@@ -23,11 +23,33 @@ describe('parseHash', () => {
 });
 
 describe('parseFixTarget', () => {
+  test('leading zeros are accepted', () => {
+    expect(parseFixTarget('#/fix/demo/007')).toEqual({ repo: 'demo', pr: 7 });
+  });
   test('decodes the repo and parses the pr', () => {
-    expect(parseFixTarget('#/fix/acme%2Fapi/142')).toEqual({ repo: 'acme/api', pr: 142 });
+    expect(parseFixTarget('#/fix/acme%2Fapi/142')).toEqual({
+      repo: 'acme/api',
+      pr: 142,
+    });
     expect(parseFixTarget('#/fix/demo/7')).toEqual({ repo: 'demo', pr: 7 });
   });
-  test.each(['', '#/', '#/config', '#/fix', '#/fix/demo', '#/fix//7', '#/fix/demo/0', '#/fix/demo/-3', '#/fix/demo/abc', '#/fix/demo/1.5', '#/fix/%E0%A4%A/7', '#/fix/demo/7/extra'])('null for %j', (h) => {
+  test.each([
+    '',
+    '#/',
+    '#/config',
+    '#/fix',
+    '#/fix/demo',
+    '#/fix//7',
+    '#/fix/demo/0',
+    '#/fix/demo/-3',
+    '#/fix/demo/abc',
+    '#/fix/demo/1.5',
+    '#/fix/demo/1e3',
+    '#/fix/demo/+5',
+    '#/fix/demo/99999999999999999999',
+    '#/fix/%E0%A4%A/7',
+    '#/fix/demo/7/extra',
+  ])('null for %j', (h) => {
     expect(parseFixTarget(h)).toBeNull();
   });
 });

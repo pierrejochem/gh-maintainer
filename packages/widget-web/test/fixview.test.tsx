@@ -2,7 +2,8 @@ import type { ConflictRow } from '@ghm/core';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { FixView } from '../src/views/FixView.js';
+import { clearTerminalToken } from '../src/terminal-token.js';
+import { ESC_WINDOW_MS, FixView, NOTICE_DELAY_MS } from '../src/views/FixView.js';
 
 const xt = vi.hoisted(() => {
   class FakeTerminal {
@@ -18,7 +19,18 @@ const xt = vi.hoisted(() => {
       FakeTerminal.instances.push(this);
     }
     loadAddon(): void {}
-    focus(): void {}
+    focused = 0;
+    blurred = 0;
+    keyHandler: ((ev: KeyboardEvent) => boolean) | null = null;
+    focus(): void {
+      this.focused++;
+    }
+    blur(): void {
+      this.blurred++;
+    }
+    attachCustomKeyEventHandler(h: (ev: KeyboardEvent) => boolean): void {
+      this.keyHandler = h;
+    }
     open(): void {}
     reset(): void {
       this.written = [];
@@ -80,9 +92,25 @@ class FakeWebSocket {
 
 const TOKEN = 'tok-SECRET-123';
 const conflict = (over: Partial<ConflictRow> = {}): ConflictRow => ({
-  id: 'acme/api#142', repo: 'acme/api', pr: 142, title: 'Bump vite', url: 'https://github.com/acme/api/pull/142',
-  state: 'dirty', files: ['a.ts', 'b.ts'], step: 3, stuckSince: '2026-12-02T00:00:00.000Z', stepAt: null,
-  nextStep: null, nextStepAt: null, headSha: 'h', baseSha: 'b', headRef: 'dependabot/vite', baseRef: 'main', runId: 'x', updatedAt: 'x', ...over,
+  id: 'acme/api#142',
+  repo: 'acme/api',
+  pr: 142,
+  title: 'Bump vite',
+  url: 'https://github.com/acme/api/pull/142',
+  state: 'dirty',
+  files: ['a.ts', 'b.ts'],
+  step: 3,
+  stuckSince: '2026-12-02T00:00:00.000Z',
+  stepAt: null,
+  nextStep: null,
+  nextStepAt: null,
+  headSha: 'h',
+  baseSha: 'b',
+  headRef: 'dependabot/vite',
+  baseRef: 'main',
+  runId: 'x',
+  updatedAt: 'x',
+  ...over,
 });
 const view = (c: ConflictRow | undefined = conflict()) => <FixView repo="acme/api" pr={142} conflict={c} />;
 
@@ -90,7 +118,10 @@ let fetchFn: ReturnType<typeof vi.fn>;
 let logs: ReturnType<typeof vi.spyOn>[];
 
 function respond(status: number, body: unknown): Response {
-  return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  return new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
 }
 const sock = (): FakeWebSocket => FakeWebSocket.instances[FakeWebSocket.instances.length - 1]!;
 const posts = () => fetchFn.mock.calls.filter((c) => (c[1] as RequestInit).method === 'POST');
@@ -98,6 +129,7 @@ const deletes = () => fetchFn.mock.calls.filter((c) => (c[1] as RequestInit).met
 
 beforeEach(() => {
   localStorage.clear();
+  clearTerminalToken();
   xt.FakeTerminal.instances = [];
   FakeWebSocket.instances = [];
   fetchFn = vi.fn(async (_url: string, init: RequestInit) => (init.method === 'DELETE' ? respond(204, null) : respond(200, { id: 's1', ticket: 'tick-1' })));
@@ -125,11 +157,25 @@ test('a PR that is not at the manual step shows a notice and starts no session',
   expect(screen.getByText(/not waiting for a manual fix/)).toBeDefined();
   expect(screen.getByRole('link', { name: 'Back to dashboard' }).getAttribute('href')).toBe('#/');
   unmount();
-  render(<FixView repo="acme/api" pr={142} />);
-  expect(screen.getByText(/not waiting for a manual fix/)).toBeDefined();
   await new Promise((r) => setTimeout(r, 30));
   expect(fetchFn).not.toHaveBeenCalled();
   expect(FakeWebSocket.instances).toHaveLength(0);
+});
+
+test('a missing row shows Loading… first and the notice only after the delay', async () => {
+  vi.useFakeTimers();
+  try {
+    localStorage.setItem('ghm.terminalToken', TOKEN);
+    render(<FixView repo="acme/api" pr={142} />);
+    expect(screen.getByText('Loading…')).toBeDefined();
+    expect(screen.queryByText(/not waiting for a manual fix/)).toBeNull();
+    await act(async () => vi.advanceTimersByTime(NOTICE_DELAY_MS + 10));
+    expect(screen.getByText(/not waiting for a manual fix/)).toBeDefined();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('shows the header, conflicted files (20 + N more) and the back link', async () => {
@@ -166,7 +212,11 @@ test('with a stored token: one POST, a ticket-only ws URL, a resize frame after 
   expect((init.headers as Record<string, string>)['x-terminal-token']).toBe(TOKEN);
   expect(ws.url).toBe(`ws://${window.location.host}/fix-sessions/s1/tty?ticket=tick-1`);
   expect(ws.url).not.toContain(TOKEN);
-  expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({ type: 'resize', cols: 100, rows: 30 });
+  expect(ws.sent.map((s) => JSON.parse(s))).toContainEqual({
+    type: 'resize',
+    cols: 100,
+    rows: 30,
+  });
   expect(screen.getByRole('application', { name: 'Terminal' })).toBeDefined();
   expect(screen.getByText(/connected/i)).toBeDefined();
 });
@@ -175,7 +225,10 @@ test('forwards keystrokes as in frames and writes out frames', async () => {
   const ws = await connectedView();
   const term = xt.FakeTerminal.instances[0]!;
   term.dataHandler!('ls\r');
-  expect(JSON.parse(ws.sent[ws.sent.length - 1]!)).toEqual({ type: 'in', data: 'ls\r' });
+  expect(JSON.parse(ws.sent[ws.sent.length - 1]!)).toEqual({
+    type: 'in',
+    data: 'ls\r',
+  });
   await act(async () => ws.msg({ type: 'out', data: 'hello\r\n' }));
   expect(term.written).toEqual(['hello\r\n']);
   await act(async () => ws.msg({ type: 'exit' }));
@@ -273,4 +326,198 @@ test('Forget token clears storage and shows the form', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Forget token' }));
   await screen.findByLabelText('Terminal token');
   expect(localStorage.getItem('ghm.terminalToken')).toBeNull();
+});
+
+const esc = (): KeyboardEvent => new KeyboardEvent('keydown', { key: 'Escape' });
+
+test('Esc twice within the window leaves the terminal and is not forwarded; a single Esc is', async () => {
+  const ws = await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  // first Esc is forwarded to the shell as usual
+  expect(term.keyHandler!(esc())).toBe(true);
+  term.dataHandler!('\x1b');
+  expect(ws.sent.map((x) => JSON.parse(x))).toContainEqual({
+    type: 'in',
+    data: '\x1b',
+  });
+  expect(term.blurred).toBe(0);
+  // second Esc: swallowed, terminal blurred, focus on Reconnect
+  expect(term.keyHandler!(esc())).toBe(false);
+  expect(term.blurred).toBe(1);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reconnect' }));
+});
+
+test('Esc presses further apart than the window do not leave the terminal', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const ws = await connectedView();
+    void ws;
+    const term = xt.FakeTerminal.instances[0]!;
+    expect(term.keyHandler!(esc())).toBe(true);
+    vi.setSystemTime(Date.now() + ESC_WINDOW_MS + 100);
+    expect(term.keyHandler!(esc())).toBe(true);
+    expect(term.blurred).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('with Reconnect disabled the double Esc focuses the first enabled control', async () => {
+  const ws = await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  fetchFn.mockImplementation(() => new Promise(() => {}));
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true));
+  void ws;
+  term.keyHandler!(esc());
+  term.keyHandler!(esc());
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Forget token' }));
+});
+
+test('the hint is linked to the terminal and Leave terminal focuses Back to dashboard', async () => {
+  await connectedView();
+  const hint = screen.getByText('Press Esc twice to leave the terminal');
+  expect(screen.getByRole('application', { name: 'Terminal' }).getAttribute('aria-describedby')).toBe(hint.id);
+  fireEvent.click(screen.getByRole('button', { name: 'Leave terminal' }));
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Back to dashboard' }));
+});
+
+test('no auto-focus on an automatic connect; a Reconnect click focuses the terminal on connect', async () => {
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  expect(term.focused).toBe(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+  expect(term.focused).toBe(1);
+});
+
+test('Open console focuses the terminal after connecting', async () => {
+  render(view());
+  fireEvent.change(screen.getByLabelText('Terminal token'), {
+    target: { value: TOKEN },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Open console' }));
+  await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+  expect(xt.FakeTerminal.instances[0]!.focused).toBe(1);
+});
+
+test('Reconnect and Close session are disabled while connecting; Reconnect is hidden with the form', async () => {
+  localStorage.setItem('ghm.terminalToken', TOKEN);
+  fetchFn.mockImplementation(() => new Promise(() => {}));
+  render(view());
+  await waitFor(() => expect(fetchFn).toHaveBeenCalled());
+  expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Close session' }) as HTMLButtonElement).disabled).toBe(true);
+  cleanup();
+  localStorage.clear();
+  render(view());
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+});
+
+test('after a 401 the token input has focus', async () => {
+  localStorage.setItem('ghm.terminalToken', TOKEN);
+  fetchFn.mockImplementation(async () => respond(401, {}));
+  render(view());
+  const input = await screen.findByLabelText('Terminal token');
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  expect(screen.getByRole('alert').textContent).toMatch(/terminal token rejected/);
+});
+
+test('a failing localStorage still connects this session and the form says so', async () => {
+  const boom = (): never => {
+    throw new Error('denied');
+  };
+  vi.stubGlobal('localStorage', {
+    getItem: boom,
+    setItem: boom,
+    removeItem: boom,
+  });
+  render(view());
+  fireEvent.change(screen.getByLabelText('Terminal token'), {
+    target: { value: TOKEN },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Open console' }));
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect((posts()[0]![1] as RequestInit).headers).toMatchObject({
+    'x-terminal-token': TOKEN,
+  });
+  expect(screen.getByText('could not store the token in this browser; it will be forgotten on reload')).toBeDefined();
+});
+
+test('the console stays and shows a banner when the row stops being manual or disappears', async () => {
+  localStorage.setItem('ghm.terminalToken', TOKEN);
+  const { rerender } = render(view());
+  await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+  rerender(view(undefined as unknown as ConflictRow));
+  rerender(<FixView repo="acme/api" pr={142} />);
+  expect(screen.getByText('This PR no longer needs a manual fix (it may have been resolved).')).toBeDefined();
+  expect(screen.getByRole('application', { name: 'Terminal' })).toBeDefined();
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  expect(xt.FakeTerminal.instances.every((t) => !t.disposed)).toBe(true);
+});
+
+test('cursorBlink is off under prefers-reduced-motion', async () => {
+  vi.stubGlobal('matchMedia', (q: string) => ({
+    matches: q.includes('reduce'),
+    media: q,
+  }));
+  await connectedView();
+  expect((xt.FakeTerminal.instances[0]!.options as { cursorBlink: boolean }).cursorBlink).toBe(false);
+});
+
+test('unmount while the POST is pending leaves no socket and no terminal', async () => {
+  localStorage.setItem('ghm.terminalToken', TOKEN);
+  let release!: (r: Response) => void;
+  fetchFn.mockImplementation(() => new Promise<Response>((r) => (release = r)));
+  render(view());
+  await waitFor(() => expect(fetchFn).toHaveBeenCalled());
+  cleanup();
+  release(respond(200, { id: 's1', ticket: 't' }));
+  await new Promise((r) => setTimeout(r, 30));
+  expect(FakeWebSocket.instances).toHaveLength(0);
+  expect(xt.FakeTerminal.instances).toHaveLength(0);
+});
+
+test('unmount right as the POST resolves (before xterm is ready) leaves no socket and no live terminal', async () => {
+  localStorage.setItem('ghm.terminalToken', TOKEN);
+  let release!: (r: Response) => void;
+  fetchFn.mockImplementation(() => new Promise<Response>((r) => (release = r)));
+  render(view());
+  await waitFor(() => expect(fetchFn).toHaveBeenCalled());
+  release(respond(200, { id: 's1', ticket: 't' }));
+  cleanup();
+  await new Promise((r) => setTimeout(r, 30));
+  expect(FakeWebSocket.instances).toHaveLength(0);
+  expect(xt.FakeTerminal.instances.filter((t) => !t.disposed)).toHaveLength(0);
+});
+
+test('window resize is debounced and sends clamped resize frames', async () => {
+  const ws = await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  const before = ws.sent.length;
+  term.cols = 900;
+  term.rows = 0;
+  for (let i = 0; i < 3; i++) window.dispatchEvent(new Event('resize'));
+  expect(ws.sent.length).toBe(before);
+  await waitFor(() => expect(ws.sent.length).toBe(before + 1));
+  expect(JSON.parse(ws.sent[before]!)).toEqual({
+    type: 'resize',
+    cols: 500,
+    rows: 1,
+  });
+  term.cols = 0;
+  term.rows = 999;
+  window.dispatchEvent(new Event('resize'));
+  await waitFor(() => expect(ws.sent.length).toBe(before + 2));
+  expect(JSON.parse(ws.sent[before + 1]!)).toEqual({
+    type: 'resize',
+    cols: 1,
+    rows: 200,
+  });
+});
+
+test('an abnormal close (1006) says the connection was lost', async () => {
+  const ws = await connectedView();
+  await act(async () => ws.end(1006));
+  expect(screen.getByText(/connection lost \(code 1006\)/)).toBeDefined();
 });

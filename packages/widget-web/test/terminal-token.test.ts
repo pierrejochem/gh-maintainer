@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { clearTerminalToken, getTerminalToken, setTerminalToken } from '../src/terminal-token.js';
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  clearTerminalToken();
+});
 afterEach(() => vi.unstubAllGlobals());
 
 test('round trips through localStorage key ghm.terminalToken', () => {
@@ -22,10 +25,33 @@ test('tolerates a throwing localStorage', () => {
   const boom = (): never => {
     throw new Error('denied');
   };
-  vi.stubGlobal('localStorage', { getItem: boom, setItem: boom, removeItem: boom });
+  vi.stubGlobal('localStorage', {
+    getItem: boom,
+    setItem: boom,
+    removeItem: boom,
+  });
   expect(getTerminalToken()).toBeNull();
   expect(() => setTerminalToken('x')).not.toThrow();
   expect(() => clearTerminalToken()).not.toThrow();
+});
+
+test('a failing setItem keeps the token in memory for this page session', () => {
+  const boom = (): never => {
+    throw new Error('denied');
+  };
+  vi.stubGlobal('localStorage', {
+    getItem: () => null,
+    setItem: boom,
+    removeItem: () => {},
+  });
+  expect(setTerminalToken('mem')).toBe(false);
+  expect(getTerminalToken()).toBe('mem');
+  clearTerminalToken();
+  expect(getTerminalToken()).toBeNull();
+});
+
+test('setTerminalToken returns true when stored', () => {
+  expect(setTerminalToken('ok')).toBe(true);
 });
 
 test('tolerates localStorage being absent', () => {

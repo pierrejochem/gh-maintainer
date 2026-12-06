@@ -145,6 +145,7 @@ function Console({ repo, pr, baseUrl, stale }: { repo: string; pr: number; baseU
     const opened = await openFixSession(repo, pr, token, { baseUrl });
     if (gen !== r.gen) return;
     if (!opened.ok) {
+      wantFocus.current = false;
       if (opened.status === 401) {
         clearTerminalToken();
         setHasToken(false);
@@ -159,7 +160,10 @@ function Console({ repo, pr, baseUrl, stale }: { repo: string; pr: number; baseU
     try {
       xterm = await loadXterm();
     } catch {
-      if (gen === r.gen) setStatus({ phase: 'error', message: 'could not load the terminal' });
+      if (gen === r.gen) {
+        wantFocus.current = false;
+        setStatus({ phase: 'error', message: 'could not load the terminal' });
+      }
       return;
     }
     if (gen !== r.gen || !box.current) return;
@@ -178,7 +182,9 @@ function Console({ repo, pr, baseUrl, stale }: { repo: string; pr: number; baseU
       term.loadAddon(fit);
       term.attachCustomKeyEventHandler((ev) => {
         if (ev.type !== 'keydown' || ev.key !== 'Escape') return true;
-        const now = Date.now();
+        // Key repeat and modified Esc go to the shell and never touch the chord state.
+        if (ev.repeat || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return true;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
         if (lastEsc.current !== 0 && now - lastEsc.current <= ESC_WINDOW_MS) {
           lastEsc.current = 0;
           term.blur();
@@ -233,7 +239,9 @@ function Console({ repo, pr, baseUrl, stale }: { repo: string; pr: number; baseU
     ws.onerror = () => {};
     if (wantFocus.current) {
       wantFocus.current = false;
-      term.focus();
+      // Do not steal focus the user has moved to a control outside the console.
+      const active = document.activeElement;
+      if (!active || active === document.body || box.current.parentElement?.contains(active)) term.focus();
     }
   }, [repo, pr, baseUrl, detachSocket, sendResize]);
 

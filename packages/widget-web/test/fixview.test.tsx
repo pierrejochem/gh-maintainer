@@ -348,18 +348,75 @@ test('Esc twice within the window leaves the terminal and is not forwarded; a si
 });
 
 test('Esc presses further apart than the window do not leave the terminal', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  try {
-    const ws = await connectedView();
-    void ws;
-    const term = xt.FakeTerminal.instances[0]!;
-    expect(term.keyHandler!(esc())).toBe(true);
-    vi.setSystemTime(Date.now() + ESC_WINDOW_MS + 100);
-    expect(term.keyHandler!(esc())).toBe(true);
-    expect(term.blurred).toBe(0);
-  } finally {
-    vi.useRealTimers();
-  }
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  let t = 1000;
+  vi.spyOn(performance, 'now').mockImplementation(() => t);
+  expect(term.keyHandler!(esc())).toBe(true);
+  t += 700;
+  expect(term.keyHandler!(esc())).toBe(true);
+  expect(term.blurred).toBe(0);
+  // the second press started a new window: a third one inside it leaves
+  t += 100;
+  expect(term.keyHandler!(esc())).toBe(false);
+  expect(term.blurred).toBe(1);
+});
+
+test('a repeated Esc (key held) is forwarded and never escapes or advances the window', async () => {
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  const rep = new KeyboardEvent('keydown', { key: 'Escape', repeat: true });
+  expect(term.keyHandler!(esc())).toBe(true);
+  expect(term.keyHandler!(rep)).toBe(true);
+  expect(term.keyHandler!(rep)).toBe(true);
+  expect(term.blurred).toBe(0);
+  // a repeat did not reset the first press: a plain Esc inside the window still leaves
+  expect(term.keyHandler!(esc())).toBe(false);
+});
+
+test.each(['shiftKey', 'ctrlKey', 'altKey', 'metaKey'])('%s+Esc is forwarded and does not count', async (mod) => {
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  const modified = new KeyboardEvent('keydown', { key: 'Escape', [mod]: true });
+  expect(term.keyHandler!(esc())).toBe(true);
+  expect(term.keyHandler!(modified)).toBe(true);
+  expect(term.blurred).toBe(0);
+  // modified Esc alone never arms the chord
+  expect(term.keyHandler!(modified)).toBe(true);
+  expect(term.keyHandler!(modified)).toBe(true);
+  expect(term.blurred).toBe(0);
+});
+
+test('Open console retried after a 401 while focus is elsewhere does not steal focus', async () => {
+  fetchFn.mockImplementation(async () => respond(401, {}));
+  render(view());
+  fireEvent.change(screen.getByLabelText('Terminal token'), { target: { value: TOKEN } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open console' }));
+  await screen.findByRole('alert');
+  fetchFn.mockImplementation(async () => respond(200, { id: 's1', ticket: 't' }));
+  // the user retries from the form while focus sits on another control
+  const other = document.createElement('button');
+  document.body.appendChild(other);
+  fireEvent.change(screen.getByLabelText('Terminal token'), { target: { value: TOKEN } });
+  other.focus();
+  fireEvent.submit(screen.getByLabelText('Terminal token').closest('form')!);
+  await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+  expect(xt.FakeTerminal.instances[0]!.focused).toBe(0);
+  other.remove();
+});
+
+test('no focus steal: a user-initiated connect leaves focus on a control outside the console', async () => {
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  const other = document.createElement('button');
+  document.body.appendChild(other);
+  fetchFn.mockImplementation(() => new Promise<Response>((r) => setTimeout(() => r(respond(200, { id: 's1', ticket: 't9' })), 20)));
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  other.focus();
+  await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+  expect(term.focused).toBe(0);
+  expect(document.activeElement).toBe(other);
+  other.remove();
 });
 
 test('with Reconnect disabled the double Esc focuses the first enabled control', async () => {

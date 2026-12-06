@@ -15,7 +15,7 @@ function decode(part: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as Record<string, unknown>;
 }
 
-function setup(responses: Response[]) {
+function setup(responses: Response[], extra: { timeoutMs?: number; pem?: string } = {}) {
   const fetchMock = vi.fn(async () => {
     const r = responses.shift();
     if (!r) throw new Error('unexpected request');
@@ -23,7 +23,8 @@ function setup(responses: Response[]) {
   });
   const minter = createAppTokenMinter({
     appId: '12345',
-    privateKeyPem: pem,
+    privateKeyPem: extra.pem ?? pem,
+    ...(extra.timeoutMs ? { timeoutMs: extra.timeoutMs } : {}),
     fetch: fetchMock as unknown as typeof fetch,
     now: () => NOW,
   });
@@ -103,6 +104,78 @@ describe('createAppTokenMinter', () => {
     expect((err as Error).message).not.toContain('nope');
   });
 
+  it('wraps a non-JSON 200 body without leaking it', async () => {
+    const { minter } = setup([new Response('ghs_secret-html', { status: 200 })]);
+    const err = await minter.mint('repo-a', 'octo').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AppTokenError);
+    expect((err as Error).message).not.toContain('ghs_secret');
+  });
+
+  it('wraps a null JSON body', async () => {
+    const { minter } = setup([new Response('null', { status: 200 })]);
+    await expect(minter.mint('repo-a', 'octo')).rejects.toBeInstanceOf(AppTokenError);
+    const t = setup([json(200, { id: 1 }), new Response('null', { status: 201 })]);
+    await expect(t.minter.mint('repo-a', 'octo')).rejects.toBeInstanceOf(AppTokenError);
+  });
+
+  it('wraps a fetch rejection without cause text', async () => {
+    const minter = createAppTokenMinter({
+      appId: '1',
+      privateKeyPem: pem,
+      fetch: (async () => {
+        throw new Error('ECONNRESET secret-detail');
+      }) as unknown as typeof fetch,
+    });
+    const err = await minter.mint('repo-a', 'octo').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AppTokenError);
+    expect((err as Error).message).not.toContain('secret-detail');
+    expect((err as Error).cause).toBeUndefined();
+  });
+
+  it('times out hung requests as AppTokenError', async () => {
+    const minter = createAppTokenMinter({
+      appId: '1',
+      privateKeyPem: pem,
+      timeoutMs: 20,
+      fetch: ((_u: string, init: RequestInit) =>
+        new Promise((_res, rej) => {
+          init.signal?.addEventListener('abort', () => rej(new Error('aborted')));
+        })) as unknown as typeof fetch,
+    });
+    await expect(minter.mint('repo-a', 'octo')).rejects.toBeInstanceOf(AppTokenError);
+  });
+
+  it.each([
+    ['missing id', { name: 'x' }],
+    ['zero id', { id: 0 }],
+    ['float id', { id: 1.5 }],
+    ['string id', { id: '7' }],
+  ])('rejects installation lookup with %s', async (_n, body) => {
+    const { minter } = setup([json(200, body)]);
+    await expect(minter.mint('repo-a', 'octo')).rejects.toBeInstanceOf(AppTokenError);
+  });
+
+  it.each([
+    ['empty token', { token: '', expires_at: 'x' }],
+    ['no token', { expires_at: 'x' }],
+    ['no expiry', { token: 't' }],
+    ['empty expiry', { token: 't', expires_at: '' }],
+  ])('rejects malformed token response: %s', async (_n, body) => {
+    const { minter } = setup([json(200, { id: 1 }), json(201, body)]);
+    await expect(minter.mint('repo-a', 'octo')).rejects.toBeInstanceOf(AppTokenError);
+  });
+
+  it('accepts PKCS#1 PEM and literal \\n escapes', async () => {
+    const pkcs1 = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+    for (const p of [pkcs1, pkcs1.trim().replace(/\n/g, '\\n')]) {
+      const { minter } = setup(
+        [json(200, { id: 1 }), json(201, { token: TOKEN, expires_at: '2026-12-06T13:00:00Z' })],
+        { pem: p },
+      );
+      await expect(minter.mint('repo-a', 'octo')).resolves.toMatchObject({ token: TOKEN });
+    }
+  });
+
   it.each([
     ['repo-a', 'bad/owner'],
     ['../x', 'octo'],
@@ -112,6 +185,14 @@ describe('createAppTokenMinter', () => {
     ['a b', 'octo'],
     ['repo-a', ''],
     ['repo-a', '-octo'],
+    ['a%2fb', 'octo'],
+    ['repo?x', 'octo'],
+    ['repo#x', 'octo'],
+    ['repo\n', 'octo'],
+    ['repö', 'octo'],
+    ['a'.repeat(101), 'octo'],
+    ['repo-a', 'octo\n'],
+    ['repo-a', 'oc%2fto'],
   ])('rejects invalid repo %j / owner %j without fetching', async (repo, owner) => {
     const { fetchMock, minter } = setup([]);
     await expect(minter.mint(repo, owner)).rejects.toBeInstanceOf(AppTokenError);

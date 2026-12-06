@@ -2,7 +2,8 @@ import { createSign } from 'node:crypto';
 import { isGitHubLogin } from '@ghm/core';
 
 const API = 'https://api.github.com';
-const REPO_NAME = /^[A-Za-z0-9._-]+$/;
+const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const DEFAULT_TIMEOUT_MS = 15_000;
 
 /** The GitHub App is not installed on the requested repository. */
 export class AppNotInstalledError extends Error {
@@ -26,16 +27,30 @@ export interface AppTokenMinterOptions {
   privateKeyPem: string;
   fetch?: typeof fetch;
   now?: () => Date;
+  /** Per-request timeout in ms (default 15000). */
+  timeoutMs?: number;
 }
 
 const b64url = (data: string | Buffer): string => Buffer.from(data).toString('base64url');
 
-/** Mints one-hour installation tokens scoped to a single repository (contents write). */
+/** Mints installation tokens (GitHub issues them for about an hour) scoped to a single repository (contents write). */
 export function createAppTokenMinter(opts: AppTokenMinterOptions): {
   mint(repo: string, owner: string): Promise<{ token: string; expiresAt: string }>;
 } {
   const doFetch = opts.fetch ?? globalThis.fetch;
   const now = opts.now ?? (() => new Date());
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const pem = opts.privateKeyPem.replace(/\\n/g, '\n');
+
+  async function readJson(res: Response, endpoint: string): Promise<Record<string, unknown>> {
+    try {
+      const v: unknown = await res.json();
+      if (v && typeof v === 'object') return v as Record<string, unknown>;
+    } catch {
+      /* fall through */
+    }
+    throw new AppTokenError(`${endpoint} response malformed`);
+  }
 
   function signJwt(): string {
     // iat backdated 60s for clock skew; exp stays within GitHub's 10 minute cap.
@@ -46,7 +61,7 @@ export function createAppTokenMinter(opts: AppTokenMinterOptions): {
     const signer = createSign('RSA-SHA256');
     signer.update(unsigned);
     try {
-      return `${unsigned}.${b64url(signer.sign(opts.privateKeyPem))}`;
+      return `${unsigned}.${b64url(signer.sign(pem))}`;
     } catch {
       throw new AppTokenError('could not sign app JWT');
     }
@@ -57,6 +72,7 @@ export function createAppTokenMinter(opts: AppTokenMinterOptions): {
     try {
       res = await doFetch(url, {
         ...init,
+        signal: AbortSignal.timeout(timeoutMs),
         headers: {
           Accept: 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
@@ -85,8 +101,8 @@ export function createAppTokenMinter(opts: AppTokenMinterOptions): {
       );
       if (lookup.status === 404) throw new AppNotInstalledError(owner, repo);
       if (!lookup.ok) throw new AppTokenError(`installation lookup failed: HTTP ${lookup.status}`);
-      const { id } = (await lookup.json()) as { id?: unknown };
-      if (typeof id !== 'number') throw new AppTokenError('installation lookup returned no id');
+      const { id } = await readJson(lookup, 'installation lookup');
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new AppTokenError('installation lookup returned no id');
 
       const res = await call(
         'access token',
@@ -98,8 +114,13 @@ export function createAppTokenMinter(opts: AppTokenMinterOptions): {
         jwt,
       );
       if (!res.ok) throw new AppTokenError(`access token request failed: HTTP ${res.status}`);
-      const body = (await res.json()) as { token?: unknown; expires_at?: unknown };
-      if (typeof body.token !== 'string' || typeof body.expires_at !== 'string') {
+      const body = await readJson(res, 'access token');
+      if (
+        typeof body.token !== 'string' ||
+        body.token === '' ||
+        typeof body.expires_at !== 'string' ||
+        body.expires_at === ''
+      ) {
         throw new AppTokenError('access token response malformed');
       }
       return { token: body.token, expiresAt: body.expires_at };

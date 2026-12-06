@@ -10,6 +10,7 @@ const FILES_SHOWN = 20;
 const RESIZE_DEBOUNCE_MS = 100;
 const WS_OPEN = 1;
 /** Two Esc presses within this window leave the terminal (the first still reaches the shell). */
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
 export const ESC_WINDOW_MS = 600;
 /** Without a state snapshot signal, wait this long before saying a PR is not waiting for a fix. */
 export const NOTICE_DELAY_MS = 2000;
@@ -181,7 +182,12 @@ function Console({ repo, pr, baseUrl, stale }: { repo: string; pr: number; baseU
       const fit = new xterm.FitAddon();
       term.loadAddon(fit);
       term.attachCustomKeyEventHandler((ev) => {
-        if (ev.type !== 'keydown' || ev.key !== 'Escape') return true;
+        if (ev.type !== 'keydown') return true;
+        if (ev.key !== 'Escape') {
+          // Any real key between two Esc presses breaks the chord (vim: Esc : Esc); bare modifiers do not.
+          if (!MODIFIER_KEYS.has(ev.key)) lastEsc.current = 0;
+          return true;
+        }
         // Key repeat and modified Esc go to the shell and never touch the chord state.
         if (ev.repeat || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return true;
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();

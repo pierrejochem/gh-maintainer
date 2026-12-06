@@ -578,3 +578,36 @@ test('an abnormal close (1006) says the connection was lost', async () => {
   await act(async () => ws.end(1006));
   expect(screen.getByText(/connection lost \(code 1006\)/)).toBeDefined();
 });
+
+test('Esc, another key, Esc within the window forwards both Escs and never blurs', async () => {
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  expect(term.keyHandler!(esc())).toBe(true);
+  expect(term.keyHandler!(new KeyboardEvent('keydown', { key: 'a' }))).toBe(true);
+  expect(term.keyHandler!(esc())).toBe(true);
+  expect(term.blurred).toBe(0);
+});
+
+test('a bare modifier keydown between two Escs does not reset the chord', async () => {
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  expect(term.keyHandler!(esc())).toBe(true);
+  for (const key of ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock']) expect(term.keyHandler!(new KeyboardEvent('keydown', { key }))).toBe(true);
+  expect(term.keyHandler!(esc())).toBe(false);
+  expect(term.blurred).toBe(1);
+});
+
+test('keyup and keypress of other keys neither reset nor start the chord', async () => {
+  await connectedView();
+  const term = xt.FakeTerminal.instances[0]!;
+  // they do not start it
+  expect(term.keyHandler!(new KeyboardEvent('keyup', { key: 'Escape' }))).toBe(true);
+  expect(term.keyHandler!(new KeyboardEvent('keypress', { key: 'Escape' }))).toBe(true);
+  expect(term.keyHandler!(esc())).toBe(true);
+  expect(term.blurred).toBe(0);
+  // they do not reset it
+  expect(term.keyHandler!(new KeyboardEvent('keyup', { key: 'a' }))).toBe(true);
+  expect(term.keyHandler!(new KeyboardEvent('keypress', { key: 'a' }))).toBe(true);
+  expect(term.keyHandler!(esc())).toBe(false);
+  expect(term.blurred).toBe(1);
+});

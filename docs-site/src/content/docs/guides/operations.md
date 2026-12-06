@@ -111,6 +111,16 @@ kubectl apply -f gh-maintainer-1.4.1.yaml
 
 The release manifest contains the base placeholders (`owner: CHANGE_ME`, `OWNER=CHANGE_ME`, host `gh-maintainer.example.com`, `dryRun: true`) and no Traefik or private CA component. Applying it unedited resets your settings, and the status server and the agent refuse to start until the owner is set again. Edit the file before applying it, or upgrade with a pinned overlay instead.
 
+### Upgrading from the AI fixer
+
+The release that adds the manual fix console removes the AI fixer. Before you apply it:
+
+1. Remove the `fixer:` block from your overlay's `config.yaml`, and rename `dependabot.conflicts.fixAfterHours` to `manualAfterHours`. The config is validated strictly, so a config that still has `fixer` or `fixAfterHours` is rejected and the agent job fails with `startup failed`.
+2. Optional: delete the key `CLAUDE_CODE_OAUTH_TOKEN` from the Secret `gh-maintainer`. Nothing reads it any more.
+3. To use the console, set it up first: [Manual fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional). **Create the Secret keys before you apply the new manifests**, and bump `FIX_SHELL_IMAGE` together with the two `newTag` values.
+
+Stored data keeps working. Existing stuck-PR rows get new columns by themselves, their branch names (`headRef`, `baseRef`) appear after the next agent run, and an approval stored as `ai-fix` is not rewritten in the database: the agent re-requests every open approval on each run, and the next run updates its reason to `manual-fix`. Events from the AI fixer stay in the feed until they age out after 30 days.
+
 ### What to expect during a rollout
 
 The status server uses the `Recreate` strategy, because SQLite lives on a `ReadWriteOnce` volume and two pods must never run at once. The old pod stops before the new one starts, so for a few seconds:
@@ -158,6 +168,8 @@ If you lose the database, gh-maintainer still works: the next run rebuilds repos
    ```
 
 The next agent job reads the new secret files by itself.
+
+For the [fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional): changing `TERMINAL_TOKEN` or `GITHUB_APP_PRIVATE_KEY` takes the same restart, and the browser asks for the new terminal token (use **Forget token** first if it keeps the old one). A new GitHub App key does not affect running sessions, which hold a token of their own for up to an hour.
 
 To change the widget password, recreate the htpasswd file and replace the basic-auth secret of your ingress controller (`gh-maintainer-auth` for ingress-nginx, `gh-maintainer-traefik-auth` for the Traefik component):
 

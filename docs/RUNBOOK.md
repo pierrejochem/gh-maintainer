@@ -52,7 +52,7 @@ Contents: [1 Prerequisites](#1-prerequisites) · [2 Secrets](#2-secrets) ·
    echo "<node-lan-ip> gh-maintainer.lan" | sudo tee -a /etc/hosts
    ```
 
-5. **Local tools:** docker (image build), `htpasswd` (Debian: `apache2-utils`), `openssl`, the `claude` CLI (for `setup-token`). The sandbox script also needs `gh`, `git` and `npm`.
+5. **Local tools:** docker (image build), `htpasswd` (Debian: `apache2-utils`), `openssl`. The sandbox script also needs `gh`, `git` and `npm`.
 
 ## 2. Secrets
 
@@ -67,21 +67,14 @@ GitHub → Settings → Developer settings → Fine-grained tokens. Resource own
 | Contents | Read and write |
 | Pull requests | Read and write |
 | Administration | Read-only |
-| Actions | Read-only |
 | Dependabot alerts | Read-only |
 | Code scanning alerts | Read-only |
 | Secret scanning alerts | Read-only |
 | Metadata | Read-only (mandatory) |
 
-**Do not grant Workflows.** Spec §6 listed Workflows RW for fixes that touch workflow files. This is a deliberate deviation: the fixer refuses to push any change under `.github/`. A push from the bot token can add or modify a workflow that then runs with the repo's secrets before any human approval, so workflow edits must be made by hand. Without Workflows permission, GitHub also rejects such a push server-side, which is a second line of defence.
+**Do not grant Workflows.** Spec §6 listed Workflows RW for fixes that touch workflow files. This is a deliberate deviation: a push that adds or modifies a workflow runs with the repo's secrets before any human approval, so workflow edits must be made by hand. The agent never pushes code, and without Workflows permission GitHub rejects such a push anyway.
 
 The status-server uses the same token for `/approve` (merge) and `/reject` (comment).
-
-### Claude OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`)
-
-```sh
-claude setup-token        # prints a long-lived OAuth token for your subscription
-```
 
 ### Event token (`EVENT_TOKEN`)
 
@@ -98,10 +91,10 @@ The namespace must exist first:
 ```sh
 kubectl apply -f deploy/base/namespace.yaml
 
-# 1. App secret: copy the template, fill in the three values, apply.
+# 1. App secret: copy the template, fill in the two values, apply.
 cp deploy/secret.example.yaml deploy/secret.yaml
 chmod 600 deploy/secret.yaml         # before any real value goes in
-$EDITOR deploy/secret.yaml           # replace the three REPLACE_ME_* values
+$EDITOR deploy/secret.yaml           # replace the two REPLACE_ME_* values
 kubectl apply -f deploy/secret.yaml
 shred -u deploy/secret.yaml 2>/dev/null || rm -f deploy/secret.yaml   # the cluster has it now
 
@@ -118,12 +111,23 @@ Check the keys without printing the values:
 ```sh
 kubectl -n gh-maintainer get secret gh-maintainer \
   -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
-# expected: CLAUDE_CODE_OAUTH_TOKEN, EVENT_TOKEN, GITHUB_TOKEN
+# expected: EVENT_TOKEN, GITHUB_TOKEN (plus TERMINAL_TOKEN, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY with the fix console)
 ```
 
 The agent reads the tokens as files `/secrets/<KEY>` (secret volume, mode 0400, group 10001), never from env. The status-server gets `EVENT_TOKEN` and `GITHUB_TOKEN` as env (`secretKeyRef`).
 
 **Rotation:** recreate `deploy/secret.yaml` from the template (`chmod 600` first), `kubectl apply -f deploy/secret.yaml`, delete the file again, then `kubectl -n gh-maintainer rollout restart deployment/status-server`. The next agent job picks up the new files by itself.
+
+### Fix console secrets (optional)
+
+The manual fix console needs a GitHub App and three more keys in the same Secret. **Create them before you apply the manifests that enable it**: the status-server reads `TERMINAL_TOKEN` and `GITHUB_APP_ID` through required `secretKeyRef`s and stays in `CreateContainerConfigError` while a key is missing.
+
+- GitHub → Settings → Developer settings → GitHub Apps → New. Repository permissions: Contents **Read and write**, Metadata **Read-only**. No webhook, no Workflows. Install it on the owner's repositories, generate a private key.
+- Add to the Secret `gh-maintainer`: `TERMINAL_TOKEN` (`openssl rand -hex 32`), `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (the PEM). `deploy/secret.example.yaml` has the commented lines.
+- Enable `deploy/components/fix-console` in the overlay and pin `FIX_SHELL_IMAGE` to the release (`ghcr.io/pierrejochem/gh-maintainer-fix-shell:<tag>`; `deploy/overlays/pjo-vpn` does both). Bump that tag with the other two on every release. The GHCR package `gh-maintainer-fix-shell` must be public: the session pods set no `imagePullSecrets`.
+- With none of `TERMINAL_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE`, `FIX_SHELL_IMAGE` set, the terminal is off (`503 terminal disabled`); with only some set, the status-server exits at start.
+
+Read the terminal risk in §9 first. Rotation: change the Secret key and restart the status-server.
 
 ## 3. Build and deploy
 
@@ -166,7 +170,7 @@ A healthy job ends with `gh-maintainer: run <runId> finished {...}` and `Complet
 
 Open the widget at **https://gh-maintainer.lan/** and log in with the htpasswd user. The cert is issued by a private CA (`ClusterIssuer gh-maintainer-ca`, itself bootstrapped by `gh-maintainer-selfsigned`), so the browser warns until you trust that CA once on each client (§8). The leaf is renewed automatically; the CA (10 years) stays the same.
 
-Only these UI paths are routed by the ingress: `/`, `/state`, `/info`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`. Agent routes such as `/events` and `/healthz` are not reachable from outside.
+Only these UI paths are routed by the ingress: `/`, `/state`, `/info`, `/stream`, `/approve/*`, `/reject/*` and `/assets/*`, plus `/fix-sessions` with the fix-console component. Agent routes such as `/events` and `/healthz` are not reachable from outside.
 
 ### Deploy from GHCR
 
@@ -255,19 +259,17 @@ With `dryRun: true`, every mutating GitHub call is replaced by an event, and not
 | `action.would_merge` `{pr, method, sha?}` | A green patch/minor Dependabot PR would be squash-merged. |
 | `action.would_delete_branch` `{branch}` | A stale branch (>90 days, no open PR, or a merged PR at the tip) would be deleted. |
 | `action.would_comment` `{pr, body}` | A comment would be posted (`@dependabot rebase`/`recreate`, approval closed). |
-| `action.would_push_fix` `{pr, summary}` | Claude produced a fix for a failing Dependabot PR; in dry run it is never pushed. |
 
-Findings, approvals (`approval.requested`) and `pr.fix_failed` are real in dry run. Claude really runs on failing PRs, and those runs cost subscription usage. Every fix attempt, including a dry-run `action.would_push_fix`, is recorded by the status-server, so each PR gets at most one attempt per 24h (`fixer.cooldownHours`) in dry run too. No new fix starts after 45 minutes of run time (`pr.pending` reason `time budget`). **`/approve` from the widget still merges for real, even in dry run.** The widget shows a DRY-RUN badge.
+Findings and approvals (`approval.requested`) are real in dry run. In dry run the ladder does not advance and `pr.manual_required` is not sent. **`/approve` from the widget still merges for real, even in dry run.** The widget shows a DRY-RUN badge.
 
 Run it for a week. Each day, review the feed:
 
 - Would any `would_delete_branch` hit a branch you want to keep? Add it to `branches.keep` in `deploy/base/configmap.yaml`. `main`, `master`, `develop` and `release/*` are always kept, and so are the default branch and protected branches.
 - Are the `would_merge` targets really safe patch/minor bumps?
-- Are the fix summaries sensible?
 
-Use `repos.include` / `repos.exclude` (repo names, not `owner/name`) to narrow the scope. The fixer has its own switches: `fixer.enabled: false` turns it off, and `fixer.repos: [name, ...]` limits it to an allow-list. A failing PR outside them stays `pr.pending` with reason `fixer disabled`. Read the CI-secrets risk in §9 before enabling it broadly.
+Use `repos.include` / `repos.exclude` (repo names, not `owner/name`) to narrow the scope. A Dependabot PR with failing checks stays `pr.pending` with reason `checks-failed`; nothing fixes it automatically.
 
-`pr.pending` reasons: `checks` (CI running or mergeability not computed yet), `blocked` (a green patch/minor bump, but GitHub's `mergeable_state` is not `clean`/`has_hooks`: branch protection, required reviews, behind base, draft; majors go to the approval queue regardless), `head moved` (a push landed between the check and the sha-pinned merge), `cooldown`, `time budget`, `fixer disabled`, and `error` (one PR failed, e.g. a 405 from GitHub; `data.message` has the scrubbed reason; the rest of the repo still runs).
+`pr.pending` reasons: `checks` (CI running or mergeability not computed yet), `blocked` (a green patch/minor bump, but GitHub's `mergeable_state` is not `clean`/`has_hooks`: branch protection, required reviews, behind base, draft; majors go to the approval queue regardless), `head moved` (a push landed between the check and the sha-pinned merge), `checks-failed` (CI failed), `conflict state unavailable`, and `error` (one PR failed, e.g. a 405 from GitHub; `data.message` has the scrubbed reason; the rest of the repo still runs).
 
 **Flip to live:**
 
@@ -283,7 +285,7 @@ The base keeps `dryRun: true` as the safe default; never edit it for one install
 kubectl kustomize deploy/overlays/pjo-vpn | ssh pjo-vpn microk8s kubectl apply -f -
 ```
 
-The next job reads the new config; no restart is needed. **From then on the agent really merges PRs, pushes fixes to Dependabot branches, posts comments and deletes branches.** To go back, set `dryRun: true` and re-apply.
+The next job reads the new config; no restart is needed. **From then on the agent really merges PRs, posts comments and deletes branches.** To go back, set `dryRun: true` and re-apply.
 
 ## 6. Operations
 
@@ -299,14 +301,16 @@ git push origin <sha>:refs/heads/<name>
 
 GitHub keeps unreferenced commits for a while, but not forever, so restore soon after the deletion.
 
-**Approve or reject from the widget.** Approvals are queued for major or unparseable bumps and for every AI-fixed PR. "AI-fixed" means any commit on the PR that is not Dependabot's (the fixer's `gh-maintainer[bot]` commit, or a human edit): such a PR is never auto-merged, even after its CI turns green, and conflicts on it are not sent back to `@dependabot rebase`: the fixer resolves them and the PR comes back with reason `conflict-fix`. If Dependabot rebases it (dropping the extra commits), it is treated as a plain Dependabot PR again. Conflicted or out-of-date Dependabot PRs climb a ladder (`@dependabot rebase`, then `@dependabot recreate` after 24 h, then the AI conflict fix after 48 h); the widget's Conflicts panel shows each one and its conflicting files.
+**Approve or reject from the widget.** Approvals are queued for major or unparseable bumps and for every PR with a commit that is not Dependabot's (reason `manual-fix`: a commit pushed from the fix console, or a human edit). Such a PR is never auto-merged, even after its CI turns green. If Dependabot rebases it (dropping the extra commits), it is treated as a plain Dependabot PR again. Conflicted or out-of-date Dependabot PRs climb a ladder (`@dependabot rebase`, then `@dependabot recreate` after 24 h, then a hand-over to you after 48 h, `dependabot.conflicts.manualAfterHours`); the widget's Conflicts panel shows each one and its conflicting files. A PR with a foreign commit skips straight to the hand-over.
+
+**Fix a stuck PR manually (fix console).** A PR at step 3 shows **needs manual fix** with a **Fix manually** button. It asks for the terminal token (`TERMINAL_TOKEN`, kept in the browser's localStorage), then the status-server starts a pod `fix-shell-<id>` with a per-session Secret, the pod clones the Dependabot branch and starts a merge of the base into it. In the terminal: resolve the files, `git add <files>`, `git commit`, `git push origin HEAD`. The next agent run sees the foreign commit and the PR goes to the approval queue as `manual-fix`. **Press Esc twice** to give the keyboard back to the page. Limits: 30 min idle, 2 h total, one console per session, one session per PR. **Close session** deletes the pod and Secret (`kubectl -n gh-maintainer get pods,secrets -l app=fix-shell` should be empty afterwards). A push that touches `.github/workflows` is refused by GitHub.
 
 - **Approve** re-checks the PR (open, green, mergeable, `mergeable_state` `clean`/`has_hooks`; otherwise 409 `blocked by branch protection` with the approval left open), then squash-merges it pinned to the checked head sha. If the PR changed, was already merged or closed, or the approval was clicked twice, it returns 409 with a reason and closes the approval.
 - **Reject** asks for confirmation. It posts a closing comment on the PR (the PR itself stays open) and marks the approval `rejected`.
 
-**How a reject sticks.** The agent re-requests open approvals every run. A request for a rejected PR with the same title and reason is stored with `data.ignored=true` and hidden. A new Dependabot version (the title changes) or a new reason (e.g. major → ai-fix) asks again. A merged or closed approval reopens if requested again. To undo a reject, merge or close the PR on GitHub yourself.
+**How a reject sticks.** The agent re-requests open approvals every run. A request for a rejected PR with the same title and reason is stored with `data.ignored=true` and hidden. A new Dependabot version (the title changes) or a new reason (e.g. major → manual-fix) asks again. A merged or closed approval reopens if requested again. To undo a reject, merge or close the PR on GitHub yourself.
 
-**Rate limits.** The agent checks the PAT's remaining REST quota (5000/h) before each repo. Below 100, or on a rate-limit error anywhere, it emits `run.rate_limited` (`remaining` may be `null`), marks the interrupted repo `pending`, finishes the run and resumes on the next schedule. Local scans (trivy, gitleaks, osv-scanner) run at most once per 24h per repo, and no new scans start after 60 min of run time; no new fixes start after 45 min. The repo order rotates every run (start index = 2-hour slot since the epoch mod the number of repos), so the repos at the end of the list are not always the ones cut off. Seeing an occasional `run.rate_limited` is normal on a first run across many repos.
+**Rate limits.** The agent checks the PAT's remaining REST quota (5000/h) before each repo. Below 100, or on a rate-limit error anywhere, it emits `run.rate_limited` (`remaining` may be `null`), marks the interrupted repo `pending`, finishes the run and resumes on the next schedule. Local scans (trivy, gitleaks, osv-scanner) run at most once per 24h per repo, and no new scans start after 60 min of run time. The repo order rotates every run (start index = 2-hour slot since the epoch mod the number of repos), so the repos at the end of the list are not always the ones cut off. Seeing an occasional `run.rate_limited` is normal on a first run across many repos.
 
 A scanner that fails (non-zero trivy exit, gitleaks/osv exit 1 without JSON or with the wrong JSON shape, timeout) reports a low `scanner-error` finding and its source is left out of the run, so its earlier findings stay open instead of being resolved.
 
@@ -366,11 +370,11 @@ Expected in the widget and `/state`:
 - Findings: `unpinned-action` (checkout@v4), `permissions-broad` (job `test` has no permissions block), `no-security-md`, and an osv-scanner/trivy vulnerability on `lodash@4.17.20` (fixed in 4.17.21). Expect also `no-branch-protection`, plus `dependabot-alerts-disabled` while Dependabot alerts are off, and `secret-scanning-disabled` depending on the repo's settings.
 - `run.finished` with `errors: 0`.
 
-**Limitation: the seeded "Dependabot" PR is authored by you, not `dependabot[bot]`.** The agent only processes PRs from `dependabot[bot]`, so it ignores this PR. You will **not** see `action.would_push_fix`, `pr.fix_failed` or an approval for it. To exercise the Dependabot path:
+**Limitation: the seeded "Dependabot" PR is authored by you, not `dependabot[bot]`.** The agent only processes PRs from `dependabot[bot]`, so it ignores this PR. You will **not** see a `pr.pending` or approval event for it. To exercise the Dependabot path:
 
 1. Close the fake PR and delete its branch. Dependabot would use the same branch name.
 2. Make sure Dependabot version updates are enabled for the repo (it reads the seeded `.github/dependabot.yml`; repo Settings → Code security). Optionally enable Dependabot alerts.
-3. Wait for Dependabot to open its own `Bump lodash from 4.17.20 to 4.17.21` PR. Its CI fails because of `test.js`. The next run classifies it as a patch bump with failing checks and runs the fixer. In dry run you get `action.would_push_fix` (or `pr.fix_failed` if claude errors or times out), and nothing is pushed.
+3. Wait for Dependabot to open its own `Bump lodash from 4.17.20 to 4.17.21` PR. Its CI fails because of `test.js`. The next run classifies it as a patch bump with failing checks and reports `pr.pending` with reason `checks-failed`. Nothing is changed on the PR.
 
 Afterwards, reset `repos.include: []` (all repos) or keep the sandbox excluded, and re-apply.
 
@@ -398,19 +402,22 @@ Browsers: Firefox uses its own store (Settings → Privacy & Security → Certif
 
 ## 9. Known risks and limitations
 
-- **Claude can read the agent's secrets.** The fixer runs `claude` as the same uid (10001) as the agent. Tokens are kept out of its env and out of `.git/config`, but the `/secrets/*` files are readable by that uid. A prompt-injected Claude session (CI logs are untrusted input) could read them with its Read tool or through a symlink in the clone. Mitigations: the PAT is fine-grained and has no Workflows permission, `.github/` changes are never pushed, AI-fixed PRs always need a human approval, and the job is short-lived. If a token leaks, rotate it (§2).
+- **The fix console is remote code execution in the cluster.** Anyone who has both the ingress basic-auth login and `TERMINAL_TOKEN` gets a shell in a pod in the `gh-maintainer` namespace, with a one-hour GitHub App token (Contents write, one repository) in a file. The pod has no service account token and may only open connections to DNS and public port 443 (needs a CNI that enforces NetworkPolicy), so a shell can exfiltrate data to any public HTTPS host. Both secrets must be strong; leave the component out of the overlay if you do not use it.
+- **No Pod Security Admission is applied by this repo.** The status-server can create pods in its namespace (RBAC: pods create/delete/list/get, pods/exec, secrets create/delete/list). Recommended hardening, done by hand: `kubectl label namespace gh-maintainer pod-security.kubernetes.io/enforce=restricted` (all workloads of this repo comply; try `--dry-run=server` first).
+- **`secrets list` exposes every Secret in the namespace.** The Role needs `list` to remove orphaned per-session Secrets, and RBAC cannot restrict it to labelled Secrets. That includes `gh-maintainer` itself. Pod `create` plus `pods/exec` gives the same reach, so a compromised status-server equals a compromised namespace.
+- **The terminal ticket shows up in logs.** The single-use, 60-second ticket is in the WebSocket URL: ingress access logs and Fastify's default 404 message can contain it. Low impact because it works once. The WebSocket `Origin` must equal the `Host` header, so proxies must preserve `Host`.
+- **Console commits use a generic identity.** `gh-maintainer fix shell <noreply@github.com>` unless you run `git config` in the shell. The agent treats them as foreign (approval reason `manual-fix`).
 - **The token is in the clone argv.** `git clone https://x-access-token:<token>@github.com/...` puts the PAT on the git command line, which is visible in `/proc/<pid>/cmdline` to processes in the pod while the clone runs.
-- **Workflow changes need a human.** The fixer never pushes changes under `.github/`. A Dependabot failure that needs a workflow edit ends as `pr.fix_failed`, with a summary saying a human must do it.
-- **A fixer push runs the PR's CI with your Actions secrets.** The fixer pushes to the Dependabot branch as you (the PAT owner), not as Dependabot. GitHub then runs the PR's workflows with the repo's full Actions secrets (Dependabot-triggered runs get only Dependabot secrets). The new dependency's code and Claude's edits execute in that CI **before** any human approval. The fixer refuses a diff that contains the GitHub token, the Claude token or `EVENT_TOKEN`, and never pushes `.github/` changes, but that does not stop malicious dependency code from reading CI secrets. Enable the fixer only on repos without Actions secrets: `fixer.repos: [...]` allow-list, or `fixer.enabled: false` (§5).
+- **Workflow changes need a human.** No token has the Workflows permission, so GitHub rejects any push that changes `.github/workflows`, also from the console. Do such PRs on your own machine.
 - **The desktop app is not runtime-tested on this machine.** The Tauri system libraries were missing during development. Only `tray-core` (cargo tests) is verified, and the tray, notifications and webview auth have never run. reqwest now uses the system trust store, so the tray should trust `gh-maintainer.lan` once the private CA is installed (§8); this has not been verified on a real build.
 - **The images are amd64 only.** The scanner binaries and checksums are for linux/amd64.
-- **The base images are not digest-pinned.** `node:22-slim` is a tag, and apt packages and claude-code's transitive npm deps float. The scanner binaries and the claude-code version are pinned. Rebuilds are not bit-for-bit reproducible.
+- **The base images are not digest-pinned.** `node:22-slim` is a tag, and apt packages float. The scanner binaries are pinned. Rebuilds are not bit-for-bit reproducible.
 - **There is a single status-server replica.** SQLite runs on an RWO hostpath volume with `Recreate`, so there is no HA. The widget is down during restarts and node maintenance, while the agent keeps working (stdout fallback). The PVC lives on the node's disk, so back up `state.db` if the history matters.
-- **The emitter may duplicate events.** If a POST succeeded but the response was lost (timeout), the retry sends the same events again. The server has no idempotency key, so the feed can show duplicates. Fix-attempt bookkeeping may also double-count.
+- **The emitter may duplicate events.** If a POST succeeded but the response was lost (timeout), the retry sends the same events again. The server has no idempotency key, so the feed can show duplicates.
 - **0.x minor bumps auto-merge.** Classification is plain semver: `0.4.1 → 0.5.0` is a "minor" and is auto-merged when green, although in 0.x a minor bump may break the API. Exclude such repos, or rely on CI catching the break.
-- **PRs without CI stay pending forever.** With no check runs and no commit statuses the checks state is `pending`, so the PR is never merged or fixed (`pr.pending` reason `checks` every run). Merge such PRs by hand or add CI.
+- **PRs without CI stay pending forever.** With no check runs and no commit statuses the checks state is `pending`, so the PR is never merged (`pr.pending` reason `checks` every run). Merge such PRs by hand or add CI.
 - **Blocked PRs are pending, not merged.** A green patch/minor PR whose `mergeable_state` is `blocked`, `behind`, `unstable`, `draft` or `unknown` gets `pr.pending` reason `blocked` every run until GitHub reports it `clean`/`has_hooks` (e.g. after required reviews or an "Update branch"). Major bumps still reach the approval queue, but **Approve** on a blocked PR answers 409 `blocked by branch protection` and leaves the approval open: give the required review (or update the branch) on GitHub, then approve again.
 - **Scanner output is read into memory unbounded.** trivy/gitleaks/osv-scanner stdout is buffered whole before parsing. A huge monorepo could push the agent container past its 3Gi memory limit (OOMKilled, run `aborted`). Exclude such repos with `repos.exclude`.
-- **Dependabot commit identity is assumed.** A PR counts as untouched only when every commit's author is `dependabot[bot]` (by GitHub login, or by Dependabot's name and noreply email when no login is linked) and its committer is `dependabot[bot]` or GitHub itself (`web-flow`, as on signed Dependabot commits). The fixer's `gh-maintainer@users.noreply.github.com` is always foreign. Git identities can be forged by anyone with push access; this check protects against the fixer and casual edits, not against a malicious collaborator. If GitHub changes how it records Dependabot commits, those PRs go to the approval queue as `ai-fix` instead of auto-merging (safe, but noisy).
+- **Dependabot commit identity is assumed.** A PR counts as untouched only when every commit's author is `dependabot[bot]` (by GitHub login, or by Dependabot's name and noreply email when no login is linked) and its committer is `dependabot[bot]` or GitHub itself (`web-flow`, as on signed Dependabot commits). Commits from the fix console and from the removed AI fixer (`gh-maintainer@users.noreply.github.com`) are foreign too. Git identities can be forged by anyone with push access; this check protects against casual edits, not against a malicious collaborator. If GitHub changes how it records Dependabot commits, those PRs go to the approval queue as `manual-fix` instead of auto-merging (safe, but noisy).
 - Private-CA TLS: every client must trust the CA (§8) or skip verification (`curl -k`).
 - A rate-limited run stops the whole run, not just the current repo. Repos are picked up in the next run.

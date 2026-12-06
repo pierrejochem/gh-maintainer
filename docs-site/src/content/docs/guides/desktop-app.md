@@ -103,7 +103,7 @@ The tray icon shows the overall state. When several conditions apply, the first 
 
 The app fires a native notification for:
 
-- **`approval.requested`**, titled "Approval needed (major)" or "Approval needed (ai-fix)". Only a newly opened approval notifies. The agent re-requests open approvals on every run, and those re-requests stay silent. A request that stays rejected (see [Approvals](/gh-maintainer/guides/manual/#approvals)) never notifies.
+- **`approval.requested`**, titled "Approval needed (major)" or "Approval needed (manual-fix)". Only a newly opened approval notifies. The agent re-requests open approvals on every run, and those re-requests stay silent. A request that stays rejected (see [Approvals](/gh-maintainer/guides/manual/#approvals)) never notifies.
 - **`finding.new`** with severity `critical` or `high`.
 
 The notification body is `repo: title`, trimmed to 200 characters.

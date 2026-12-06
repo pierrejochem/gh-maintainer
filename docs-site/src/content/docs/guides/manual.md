@@ -1,6 +1,6 @@
 ---
 title: User manual
-description: "How gh-maintainer auto-merges Dependabot pull requests, fixes failing CI, deletes stale branches and reports security findings, and how to use the widget."
+description: "How gh-maintainer auto-merges Dependabot pull requests, deletes stale branches and reports security findings, and how to use the widget."
 ---
 
 This manual explains what gh-maintainer does on each run, how it decides, and how you work with it in the widget. For setup, see [Installation](/gh-maintainer/guides/installation/).
@@ -13,7 +13,7 @@ The agent runs as a Kubernetes CronJob every two hours (`0 */2 * * *`). Each run
 2. Lists the repositories of the configured `owner`, drops archived repositories and forks, and applies `repos.include` and `repos.exclude`.
 3. Rotates the list so a different repository goes first each run. The repositories at the end of the list are not always the ones cut off by time budgets or rate limits.
 4. For each repository, runs the **Dependabot**, **Branches** and **Security** modules in that order, between `repo.started` and `repo.done` (or `repo.error`).
-5. Emits `run.finished` with totals: `merged`, `approvals`, `fixes`, `branchesDeleted`, `errors` and `rateLimited`.
+5. Emits `run.finished` with totals: `merged`, `approvals`, `branchesDeleted`, `errors` and `rateLimited`.
 
 An error in one repository emits `repo.error` and the run continues with the next one. A run can take at most 90 minutes (`activeDeadlineSeconds: 5400`); a run that never finishes is marked `aborted` when the next one starts.
 
@@ -23,10 +23,10 @@ The module handles every open pull request opened by `dependabot[bot]`. Pull req
 
 | # | Condition | Action | Event |
 |---|---|---|---|
-| 1 | The PR has merge conflicts or is out of date with its base (`mergeable_state` `dirty` or `behind`) | Next step of the conflict ladder, see [Stuck pull requests](#stuck-pull-requests) | `pr.conflict`, then `pr.rebase_requested` or a fix |
-| 2 | The PR has a commit that is not Dependabot's | Ask for approval | `approval.requested`, reason `ai-fix` |
+| 1 | The PR has merge conflicts or is out of date with its base (`mergeable_state` `dirty` or `behind`) | Next step of the conflict ladder, see [Stuck pull requests](#stuck-pull-requests) | `pr.conflict`, then `pr.rebase_requested` or `pr.manual_required` |
+| 2 | The PR has a commit that is not Dependabot's | Ask for approval | `approval.requested`, reason `manual-fix` |
 | 3 | Checks are still running, or GitHub has not computed mergeability yet | Wait | `pr.pending`, reason `checks` |
-| 4 | Checks failed | Run the fixer | see [The fixer](#the-fixer) |
+| 4 | Checks failed | Wait; nothing is changed on the PR | `pr.pending`, reason `checks-failed` |
 | 5 | Major bump, unparseable bump, or a type not in `autoMergeTypes` | Ask for approval | `approval.requested`, reason `major` |
 | 6 | Green patch or minor bump, mergeable, `mergeable_state` `clean` or `has_hooks` | Squash-merge, pinned to the checked head SHA | `pr.merged` |
 | 7 | Green patch or minor bump that GitHub does not allow to merge yet | Wait | `pr.pending`, reason `blocked` |
@@ -52,7 +52,7 @@ A merge passes the head SHA whose checks the agent just read. If a commit lands 
 
 ### Foreign commits
 
-A PR counts as untouched only when every commit's author is `dependabot[bot]` and its committer is `dependabot[bot]` or GitHub itself (as on signed Dependabot commits). Anything else is a **foreign commit**: the fixer's own commit, a human edit, or an "Update branch" merge. Such a PR is never auto-merged, even after its CI turns green, and conflicts on it are not sent back to Dependabot: they go straight to the AI conflict fix. It goes to the approval queue with reason `ai-fix`. If Dependabot rebases the PR and drops the extra commits, it is treated as a plain Dependabot PR again.
+A PR counts as untouched only when every commit's author is `dependabot[bot]` and its committer is `dependabot[bot]` or GitHub itself (as on signed Dependabot commits). Anything else is a **foreign commit**: a commit you pushed from the [fix console](#fix-manually), a human edit, or an "Update branch" merge. Such a PR is never auto-merged, even after its CI turns green. It goes to the approval queue with reason `manual-fix`, so a person looks at it before it merges. If the PR is stuck, it skips the rebase and recreate steps (see below). If Dependabot rebases the PR and drops the extra commits, it is treated as a plain Dependabot PR again.
 
 ### Stuck pull requests
 
@@ -62,15 +62,18 @@ A Dependabot PR is **stuck** when GitHub reports it as `dirty` (merge conflict) 
 |---|---|---|
 | 1 | At once | Comment `@dependabot rebase` |
 | 2 | `dependabot.conflicts.recreateAfterHours` (24) later, if still stuck | Comment `@dependabot recreate` |
-| 3 | `dependabot.conflicts.fixAfterHours` (48) later, if still stuck | The fixer merges the base branch into the PR, Claude resolves the conflicts, and the merge commit is pushed. The PR goes to the approval queue with reason `conflict-fix` and is never auto-merged. |
+| 3 | `dependabot.conflicts.manualAfterHours` (48) later, if still stuck | Hand the PR to you: `pr.manual_required`. The PR shows **needs manual fix** in the Conflicts panel, with a **Fix manually** button. |
 
-- Steps 1 and 2 happen once per stuck episode, and two steps are always at least 4 hours apart. A PR still stuck after step 3 gets the fix again once `fixer.cooldownHours` has passed. When the PR is mergeable again, the agent sends `pr.conflict_resolved` and handles it as usual.
-- A PR with a non-Dependabot commit skips steps 1 and 2: `rebase` would be refused and `recreate` would throw the commit away.
-- Step 3 follows the fixer's rules: `fixer.enabled`, `fixer.repos`, the cooldown and the time budget. Claude can only edit files, not run commands: lockfile conflicts are resolved in the file, keeping the PR's entries for the bumped dependency and the base's entries otherwise. A resolution that leaves conflict markers behind, leaves a conflicted file untouched (for example a file one side deleted), or that Claude makes under `.github/`, is refused. Conflicts in files under `.github/` are left to you without running Claude. A PR that is already up to date with its base when the fix runs is reported as no change. When the base merges in cleanly (a `behind` PR with foreign commits), the merge is pushed without running Claude. If the base changed files under `.github/workflows` since the PR branched, the fix stops with `pr.fix_failed` before Claude runs: the token has no Workflows permission, so GitHub would reject the push. Rebase such a PR by hand.
+- Steps 1 and 2 happen once per stuck episode, and two steps are always at least 4 hours apart. `manualAfterHours` must be greater than `recreateAfterHours`. Step 3 is final: the agent does nothing more to the PR itself. When the PR is mergeable again, the agent sends `pr.conflict_resolved` and handles it as usual.
+- A PR with a non-Dependabot commit skips steps 1 and 2 and goes to step 3 at once: `rebase` would be refused and `recreate` would throw the commit away.
 - For a conflict, the agent lists the conflicting files with a test merge (`git merge-tree`) on a clone without file contents. The list is cached until the PR head or the base moves.
 - The ladder state lives in the status server. When the agent cannot reach it, the PR gets `pr.pending` with reason `conflict state unavailable` and no step is taken.
-- With `dependabot.conflicts.enabled: false` only step 1 happens: no recreate and no AI fix, also not for PRs with foreign commits.
-- In dry run the comments and the fix become `action.would_*` events, and the ladder does not advance.
+- With `dependabot.conflicts.enabled: false` only step 1 happens: no recreate and no hand-over, also not for PRs with foreign commits.
+- In dry run the comments become `action.would_*` events, `pr.manual_required` is not sent, and the ladder does not advance.
+
+:::note
+There is no automatic fix. A Dependabot PR whose checks fail stays pending (`checks-failed`) until Dependabot updates it, you fix it, or you close it.
+:::
 
 ### Pending reasons
 
@@ -81,9 +84,7 @@ A `pr.pending` event always carries a `reason`:
 | `checks` | CI is still running, or GitHub has not computed mergeability yet |
 | `blocked` | A green patch/minor bump, but GitHub's `mergeable_state` is not `clean`/`has_hooks`: branch protection, required reviews, behind base, or draft |
 | `head moved` | A push landed between the check and the pinned merge |
-| `fixer disabled` | Checks failed, but the fixer is off or the repository is not in `fixer.repos` |
-| `cooldown` | Checks failed, but the fixer already tried this PR within `fixer.cooldownHours` |
-| `time budget` | Checks failed, but the run is older than 45 minutes, so no new fix starts |
+| `checks-failed` | Checks failed. The agent changes nothing; Dependabot or you have to act |
 | `conflict state unavailable` | The PR is stuck, but the status server could not say which ladder step it is on; nothing is done this run |
 | `error` | Handling this one PR failed; `data.message` has the scrubbed reason. The rest of the repository still runs. |
 
@@ -91,36 +92,54 @@ A `pr.pending` event always carries a `reason`:
 A PR in a repository without any CI has no check runs and no commit statuses, so its checks stay `pending` forever. Merge such PRs by hand, or add CI.
 :::
 
-## The fixer
+## Fix manually
 
-When a Dependabot PR has failing checks, the fixer tries to repair it with headless Claude Code. It runs only when all of these are true:
+When a stuck PR reaches step 3 of the ladder, you resolve it yourself, in a terminal in your browser or the desktop app. The terminal runs in a short-lived pod in the cluster, not on your machine.
 
-- `fixer.enabled` is `true`.
-- `fixer.repos` is not set, or contains the repository name.
-- The run is younger than 45 minutes.
-- No fix attempt for this PR is recorded within the last `fixer.cooldownHours` (default 24). Every attempt counts, including dry-run attempts and failures.
-
-The fixer then:
-
-1. Collects the last 300 lines of each failed CI job (at most 60 KB in the prompt).
-2. Clones the PR branch and moves `.git` out of the working tree, so Claude never sees repository metadata.
-3. Runs `claude -p` with `--max-turns` set to `fixer.maxTurns` and a timeout of `fixer.timeoutMinutes`. The prompt marks the PR title and CI logs as untrusted data and asks for the minimal change that makes CI pass, without disabling tests or weakening checks.
-4. Refuses the result if it touches anything under `.github/`, if a `.git` directory appeared, if git metadata was tampered with, or if the diff contains any of the agent's tokens.
-5. Commits as `gh-maintainer[bot]` and pushes to the Dependabot branch.
-
-Outcomes:
-
-| Outcome | Event | Next step |
-|---|---|---|
-| A fix was pushed | `pr.fix_pushed` with the new `sha`, then `approval.requested` with reason `ai-fix` | You review and approve or reject it |
-| Dry run | `action.would_push_fix` with Claude's `summary` | Nothing is pushed |
-| No fix, timeout, refusal or error | `pr.fix_failed` with `status` and `summary` | The PR waits for the cooldown, then the fixer tries again |
-
-A fix that would need a workflow change always ends as `pr.fix_failed`, with a summary saying a human must do it.
-
-:::danger
-A fixer push runs the PR's CI with your repository's Actions secrets, **before** you approve anything. The new dependency's code and Claude's edits execute in that CI. Enable the fixer only for repositories without Actions secrets, with a `fixer.repos` allow-list, or turn it off with `fixer.enabled: false`. See the [security model](/gh-maintainer/reference/security-model/#the-fixer-sandbox).
+:::note
+The console is optional and off until you set it up: [Manual fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional) in the installation guide. Without it, the **Fix manually** button gets `503 terminal disabled`.
 :::
+
+### The flow
+
+1. In the widget's **Conflicts** panel, a PR at step 3 shows **needs manual fix** and a **Fix manually** button. The button only appears for such PRs, and only once the agent has run since the update and knows the PR's branch names.
+2. The first time, the widget asks for the **terminal token** (the `TERMINAL_TOKEN` of the Secret). It is kept in this browser's `localStorage`, never in a URL, and **Forget token** removes it. A wrong token shows the form again.
+3. The status server creates a **session pod** for the PR and the terminal connects to it. The server mints a GitHub token for that one repository and puts it in the pod, which clones the Dependabot branch, fetches the base branch and starts `git merge --no-ff --no-commit` of the base into it. You land in a shell in the checkout, with the conflicted files listed by `git status`. The pod prints the next steps.
+4. Resolve the conflicts with `nano` (or any command in the image), then:
+
+   ```sh
+   git add <files>
+   git commit
+   git push origin HEAD
+   ```
+
+5. The next agent run sees a clean PR with a commit that is not Dependabot's. It does not merge it: the PR goes to the [approval queue](#approvals) with reason `manual-fix`, and you approve it there once the checks are green.
+6. Close the console with **Close session** (or just wait). The pod and its token Secret are deleted. If you leave the page, the session keeps running until it idles out; opening the PR again re-attaches to it.
+
+### Leaving the terminal
+
+The terminal takes every key, including Tab. **Press Esc twice** quickly to give the keyboard back to the page (the first Esc still reaches the shell, so vim and similar keep working). A hint under the terminal says so, and there is a **Leave terminal** control as well.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Idle time | 30 minutes without input, then the session closes |
+| Total time | 2 hours, then the pod is deleted |
+| Consoles per session | One. A second browser window cannot attach while the first is. |
+| Sessions per PR | One. Opening the PR again re-attaches to the running session. |
+| Ticket | The terminal connection uses a single-use ticket valid for 60 seconds |
+
+### What the pod is
+
+- The image `gh-maintainer-fix-shell`: Node 22 (Debian slim) with `git`, `nano` and `less`. It runs as a non-root user (uid 10001) with all capabilities dropped, a seccomp profile, and 500m CPU and 512 MiB of memory at most.
+- No Kubernetes service account token is mounted, so the shell cannot talk to the cluster API.
+- A NetworkPolicy lets the pod open connections only to DNS and to the public internet on port 443 (GitHub and package registries). Private, link-local and CGNAT ranges are blocked, so it cannot reach other pods, the status server or node services. This needs a CNI that enforces NetworkPolicy.
+- The GitHub token is a GitHub App installation token scoped to **one repository**, valid for **one hour**, with **Contents write** and Metadata read. It sits in a per-session Secret mounted as a file, and git reads it through a credential helper for `github.com` only. It never appears in the pod's environment or in the process arguments.
+- The App has no Workflows permission: a push that changes `.github/workflows` is refused by GitHub. Fix such a PR on your own machine.
+- Your commits are made as `gh-maintainer fix shell <noreply@github.com>`, not as you. Run `git config user.name` and `git config user.email` in the shell to change that before you commit. The agent treats any commit that is not Dependabot's as foreign, whoever made it.
+
+The terminal is remote code execution in the cluster namespace, protected by two secrets. Read the [security model](/gh-maintainer/reference/security-model/#the-fix-console) before you enable it.
 
 ## Branches module: delete stale branches
 
@@ -200,12 +219,12 @@ The header shows the agent state (`idle`, `running · N repos done`, or an error
 Every open approval shows a reason chip, the PR title, a link to the PR, and **Approve** and **Reject** buttons:
 
 - **`major`**: a major or unparseable version bump, or a bump type not in `autoMergeTypes`.
-- **`ai-fix`**: a PR with a commit that is not Dependabot's, usually a fix the fixer pushed.
-- **`conflict fix`**: the fixer resolved the PR's merge conflicts (step 3 of [the ladder](#stuck-pull-requests)).
+- **`manual fix`**: a PR with a commit that is not Dependabot's, for example the merge commit you pushed from the [fix console](#fix-manually). It is also the reason for a PR that has such a commit and is otherwise green.
+- **`conflict fix`**: no longer created. An approval with this reason that is still open from an older version keeps it until it is closed.
 
 ### Conflicts
 
-Shown only while a Dependabot PR is stuck. Each row has a `conflict` or `behind` chip, the repository, PR number and title (linked), and where the PR is on the ladder, for example "rebase requested 3h 0m ago · recreate in 21h 0m", "AI fix blocked (fixer disabled)" or "AI fix pushed 2h 0m ago · awaiting approval". For a conflict, the files that conflict fold out below: the first 20, then "+N more".
+Shown only while a Dependabot PR is stuck. Each row has a `conflict` or `behind` chip, the repository, PR number and title (linked), and where the PR is on the ladder, for example "rebase requested 3h 0m ago · recreate in 21h 0m", "recreate requested 1h 0m ago · manual fix in 23h 0m" or "needs manual fix". A row at **needs manual fix** has a **Fix manually** button that opens the [fix console](#fix-manually). For a conflict, the files that conflict fold out below: the first 20, then "+N more".
 
 ### Repos
 
@@ -215,7 +234,7 @@ Each repository is a block in a small isometric "city", coloured and raised by t
 |---|---|
 | `ok` | Nothing pending |
 | `pending` | Something waits: an approval, a pending PR, or the repository was interrupted by a rate limit |
-| `failing` | A fix attempt failed |
+| `failing` | Reserved: the agent no longer reports it (it used to mean a failed fix attempt) |
 | `error` | The repository failed with `repo.error`; hover for the message |
 
 The heading counts failing and pending repositories.
@@ -226,17 +245,17 @@ The total number of open findings and a key per severity (critical, high, medium
 
 ### Activity
 
-Recent activity grouped by run, newest run first. Each run is a card with its start time, duration and totals (merged, fixes, approvals, pruned branches, errors); a running run pulses and shows **live**. Only the newest run is open; select an older run to expand it.
+Recent activity grouped by run, newest run first. Each run is a card with its start time, duration and totals (merged, approvals, pruned branches, errors); a running run pulses and shows **live**. Only the newest run is open; select an older run to expand it.
 
-Inside a run, every repository that did something sits on a branch line with its result (`ok`, `pending`, `error`, `running`) and how long ago it was last active. Its events hang below it with an icon each: merges, deleted branches, pushed fixes, rebase requests, approvals, findings and errors. Messages wrap instead of being cut off, and approval PR numbers link to GitHub. Repositories that only scanned and had nothing to do are summed up in one line.
+Inside a run, every repository that did something sits on a branch line with its result (`ok`, `pending`, `error`, `running`) and how long ago it was last active. Its events hang below it with an icon each: merges, deleted branches, rebase requests, approvals, findings and errors. Messages wrap instead of being cut off, and approval PR numbers link to GitHub. Repositories that only scanned and had nothing to do are summed up in one line.
 
 The filter chips (**All**, **Changes**, **Approvals**, **Findings**, **Errors**, each with a count) narrow the list to one kind of event. The layout adapts to the panel's own width, so it also reads well in the narrow desktop window.
 
 ### Agent config
 
-The **Agent config** tab shows the configuration the agent runs with, read-only: owner, live or dry-run mode, which repositories are included or excluded, which Dependabot update types are merged automatically, the stale-branch rules, the fixer limits and the local scan interval. The status server reads it from the same `gh-maintainer-config` ConfigMap as the agent (via [`GET /info`](/gh-maintainer/reference/events/#get-info)), so it always matches what the next run uses. To change it, edit your overlay; see the [configuration reference](/gh-maintainer/reference/configuration/).
+The **Agent config** tab shows the configuration the agent runs with, read-only: owner, live or dry-run mode, which repositories are included or excluded, which Dependabot update types are merged automatically, the stale-branch rules, the stuck-PR ladder and the local scan interval. The status server reads it from the same `gh-maintainer-config` ConfigMap as the agent (via [`GET /info`](/gh-maintainer/reference/events/#get-info)), so it always matches what the next run uses. To change it, edit your overlay; see the [configuration reference](/gh-maintainer/reference/configuration/).
 
-![gh-maintainer widget Agent config tab showing owner, dry-run mode, repository filters, Dependabot auto-merge types, stale branch rules, fixer limits and scan interval](../../../assets/screenshots/widget-config.png)
+![gh-maintainer widget Agent config tab showing owner, dry-run mode, repository filters, Dependabot auto-merge types, stale branch rules, stuck-PR ladder and scan interval](../../../assets/screenshots/widget-config.png)
 
 ### About
 
@@ -269,7 +288,7 @@ A `blocked by branch protection` answer means GitHub would refuse the merge: giv
 
 ### How a reject sticks
 
-The agent re-requests open approvals on every run. A request for a rejected PR with the same title and reason is stored with `data.ignored: true` and hidden, and it does not notify. The approval comes back when the request changes: a new Dependabot version (a new title) or a new reason (for example `major` becomes `ai-fix`). To undo a reject, merge or close the PR on GitHub.
+The agent re-requests open approvals on every run. A request for a rejected PR with the same title and reason is stored with `data.ignored: true` and hidden, and it does not notify. The approval comes back when the request changes: a new Dependabot version (a new title) or a new reason (for example `major` becomes `manual-fix`). To undo a reject, merge or close the PR on GitHub.
 
 ### Stale approvals close themselves
 
@@ -289,12 +308,10 @@ With `dryRun: true`, the shipped default, every write to GitHub is replaced by a
 | `action.would_merge` `{pr, method, sha}` | A green patch/minor Dependabot PR would be squash-merged |
 | `action.would_delete_branch` `{branch}` | A merged or stale branch would be deleted |
 | `action.would_comment` `{pr, body}` | A comment would be posted, such as `@dependabot rebase` |
-| `action.would_push_fix` `{pr, summary}` | Claude produced a fix for a failing Dependabot PR; it is never pushed in dry run |
 
 Some things are real in dry run, too:
 
-- Findings and approval requests (`approval.requested`, `pr.fix_failed`) are recorded and shown.
-- **Claude really runs** on failing PRs, and those runs use your subscription. The cooldown applies to dry-run attempts as well.
+- Findings and approval requests (`approval.requested`) are recorded and shown.
 - **Approve** in the widget really merges.
 
 The widget shows a **DRY-RUN** badge while the latest run was a dry run.
@@ -303,14 +320,12 @@ Run in dry run for about a week. Each day, check the feed:
 
 - Would any `would_delete_branch` hit a branch you want to keep? Add it to `branches.keep`.
 - Are the `would_merge` targets really safe patch and minor bumps?
-- Are the fix summaries sensible?
 
 Then [switch to live mode](/gh-maintainer/guides/installation/#switch-from-dry-run-to-live).
 
 ## Rate limits and time budgets
 
 - Before each repository, the agent checks the token's remaining REST quota. Below 100 requests, or on a rate-limit error anywhere, it emits `run.rate_limited` (with `remaining`, which may be `null`), marks the interrupted repository `pending`, finishes the run and continues on the next schedule.
-- No new fix starts after 45 minutes of run time.
 - No new local scan starts after 60 minutes of run time.
 
 An occasional `run.rate_limited` on a first run across many repositories is normal.

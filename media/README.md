@@ -81,7 +81,7 @@ All three are on Google Fonts under the SIL Open Font License. Text in the SVG a
 |---|---|
 | `icons/merge.svg` | Auto-merged Dependabot PR |
 | `icons/approval.svg` | Needs a human approval |
-| `icons/ai-fix.svg` | Fix by Claude Code |
+| `icons/manual-fix.svg` | Stuck PR needs a manual fix |
 | `icons/branch-prune.svg` | Stale branch deleted |
 | `icons/shield.svg` | Security checks |
 | `icons/scanner.svg` | Local scanners (trivy, gitleaks, osv-scanner) |
@@ -123,7 +123,7 @@ media/
   banner.svg  banner.png
   social-preview.svg  social-preview.png
   logo/   mark.svg  mark-mono.svg  logo-horizontal.svg  logo-horizontal-dark.svg
-  icons/  merge  approval  ai-fix  branch-prune  shield  scanner
+  icons/  merge  approval  manual-fix  branch-prune  shield  scanner
           alert-critical  dry-run  widget  tray        (.svg)
   tray/   tray-idle  tray-running  tray-waiting  tray-critical  tray-disconnected  (.svg)
 ```

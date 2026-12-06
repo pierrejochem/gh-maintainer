@@ -36,7 +36,7 @@ Every event has the same envelope:
 | Type | When | `data` |
 |---|---|---|
 | `run.started` | A run begins. Any earlier run still marked `running` is marked `aborted`. | `dryRun` (boolean) |
-| `run.finished` | A run ends, also after a rate limit. Triggers the [stale approval cleanup](/gh-maintainer/guides/manual/#stale-approvals-close-themselves). | `merged`, `approvals`, `fixes`, `branchesDeleted`, `errors` (numbers), `rateLimited` (boolean) |
+| `run.finished` | A run ends, also after a rate limit. Triggers the [stale approval cleanup](/gh-maintainer/guides/manual/#stale-approvals-close-themselves). | `merged`, `approvals`, `branchesDeleted`, `errors` (numbers), `rateLimited` (boolean) |
 | `run.rate_limited` | The remaining REST quota dropped below 100, or GitHub answered with a rate-limit error. The run stops starting new repositories. | `remaining` (number, or `null` when unknown) |
 
 ### Repository events
@@ -44,7 +44,7 @@ Every event has the same envelope:
 | Type | When | `data` |
 |---|---|---|
 | `repo.started` | The agent starts on a repository | none |
-| `repo.done` | The agent finished a repository | `status` (`ok`, `pending` or `failing`), `merged`, `approvals`, `fixes`, `branchesDeleted` (numbers), `rateLimited` (`true`, only when a rate limit interrupted this repository) |
+| `repo.done` | The agent finished a repository | `status` (`ok`, `pending` or `failing`), `merged`, `approvals`, `branchesDeleted` (numbers), `rateLimited` (`true`, only when a rate limit interrupted this repository) |
 | `repo.error` | A repository failed; the run continues with the next one | `message` (string, with secrets removed) |
 | `repo.findings` | The security module finished a repository | `sources` (list of finding sources that were checked), `findings` (list of [findings](#finding-object)) |
 
@@ -53,13 +53,12 @@ Every event has the same envelope:
 | Type | When | `data` |
 |---|---|---|
 | `pr.merged` | A PR was merged, by the agent or through **Approve** | `pr` (number), `title` |
-| `pr.pending` | A Dependabot PR waits | `pr`, `title`, `reason` (`checks`, `blocked`, `head moved`, `fixer disabled`, `cooldown`, `time budget`, `conflict state unavailable` or `error`), `message` (only with `error`) |
-| `pr.conflict` | A Dependabot PR is stuck (sent every run while it is) | `pr`, `title`, `url`, `state` (`dirty` or `behind`), `files` (conflicting paths; `[]` for `behind`; `null` when the test merge failed), `filesTruncated` (more than 200), `filesError`, `step` (0–3), `stuckSince`, `nextStep` (`recreate`, `fix` or `null`), `nextStepAt`, `blocked` (only when the fix is due but the fixer gate stops it: `fixer disabled`, `cooldown` or `time budget`), `headSha`, `baseSha` |
+| `pr.pending` | A Dependabot PR waits | `pr`, `title`, `reason` (`checks`, `checks-failed`, `blocked`, `head moved`, `conflict state unavailable` or `error`, plus `too-new` while a release-age wait applies), `message` (only with `error`) |
+| `pr.conflict` | A Dependabot PR is stuck (sent every run while it is) | `pr`, `title`, `url`, `state` (`dirty` or `behind`), `files` (conflicting paths; `[]` for `behind`; `null` when the test merge failed), `filesTruncated` (more than 200), `filesError`, `step` (0–3), `stuckSince`, `nextStep` (`recreate`, `manual` or `null`), `nextStepAt`, `headSha`, `baseSha`, `headRef`, `baseRef` (the PR's branch names, used by the fix console) |
 | `pr.conflict_resolved` | A PR the server listed as stuck is mergeable again | `pr`, `title` |
 | `repo.dependabot_prs` | Before the Dependabot module handles a repo | `prs` (open Dependabot PR numbers; the server drops stuck-PR rows of PRs not listed) |
 | `pr.rebase_requested` | The agent commented `@dependabot rebase` or `@dependabot recreate` on a stuck PR | `pr`, `command` (`rebase` or `recreate`; missing on older agents = `rebase`) |
-| `pr.fix_pushed` | The fixer pushed a commit | `pr`, `sha` (the new head), `kind` (`conflict` for a conflict fix) |
-| `pr.fix_failed` | A fix attempt did not produce a pushable fix | `pr`, `status` (`no-change`, `timeout` or `error`), `summary`, `kind` (`conflict` for a conflict fix) |
+| `pr.manual_required` | A stuck PR reached ladder step 3: it needs a person (see [Fix manually](/gh-maintainer/guides/manual/#fix-manually)). The server sets the PR's step to 3. | `pr` |
 
 The meaning of each `pr.pending` reason is listed in the [user manual](/gh-maintainer/guides/manual/#pending-reasons).
 
@@ -67,7 +66,7 @@ The meaning of each `pr.pending` reason is listed in the [user manual](/gh-maint
 
 | Type | When | `data` |
 |---|---|---|
-| `approval.requested` | A PR needs a human decision. The agent re-requests open approvals on every run. | `pr`, `title`, `url`, `reason` (`major`, `ai-fix` or `conflict-fix`), `ignored` (`true` when the server kept an earlier reject; set by the server only) |
+| `approval.requested` | A PR needs a human decision. The agent re-requests open approvals on every run. | `pr`, `title`, `url`, `reason` (`major` or `manual-fix`; `conflict-fix` is no longer emitted but an old open approval can still carry it), `ignored` (`true` when the server kept an earlier reject; set by the server only) |
 | `approval.rejected` | Someone clicked **Reject** (emitted by the server) | `pr`, `reason` |
 | `approval.closed` | The PR was merged or closed outside the widget (emitted by the server) | `pr`, `reason` (`pr already merged` or `pr closed`) |
 
@@ -97,7 +96,6 @@ With `dryRun: true`, every write to GitHub becomes an `action.would_*` event ins
 | `action.would_merge` | A merge (and `pr.merged`) | `pr`, `method`, `sha` |
 | `action.would_comment` | A PR comment (and `pr.rebase_requested`) | `pr`, `body` |
 | `action.would_delete_branch` | A branch deletion (and `branch.deleted`) | `branch` |
-| `action.would_push_fix` | A fixer push (and `pr.fix_pushed`) | `pr`, `summary` |
 
 Treat `action.would_` as a prefix: new dry-run event types may be added.
 
@@ -127,10 +125,14 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 | `POST /approve/:id` | yes | basic auth + JSON content type | Merge an approval |
 | `POST /reject/:id` | yes | basic auth + JSON content type | Reject an approval |
 | `POST /events` | no | bearer `EVENT_TOKEN` | Event ingest from the agent |
-| `GET /fix-attempts/:repo/:pr` | no | bearer `EVENT_TOKEN` | Last fix attempt for a PR (agent only) |
 | `GET /scan-meta/:repo` | no | bearer `EVENT_TOKEN` | Last local scan time (agent only) |
 | `GET /conflicts/:repo` | no | bearer `EVENT_TOKEN` | Conflict ladder state of the repo's stuck Dependabot PRs (agent only) |
+| `POST /fix-sessions` | with the fix console component | basic auth + `X-Terminal-Token` + JSON content type | Start (or re-attach to) the session of a PR at step 3. Body `{repo, pr}`, answer `{id, ticket}` |
+| `GET /fix-sessions/:id/tty` | with the fix console component | basic auth + the single-use `ticket` query parameter | WebSocket to the session's terminal. The `Origin` header must match `Host`. |
+| `DELETE /fix-sessions/:id` | with the fix console component | basic auth + `X-Terminal-Token` | Close a session and delete its pod |
 | `GET /healthz` | no | none | Readiness and liveness probe: `{"ok": true}` |
+
+The `/fix-sessions` routes exist only when the [fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional) is enabled; otherwise they answer `503 {"error": "terminal disabled"}`. A wrong or missing terminal token gets `401`, a PR that is not at step 3 gets `404`, and `409` means the branch names are not known yet (wait for the next agent run) or the GitHub App is not installed on that repository.
 
 ### GET /info
 
@@ -228,4 +230,4 @@ What each check means is explained in [Approve](/gh-maintainer/guides/manual/#ap
 
 ## Retention
 
-The status server deletes events older than **30 days**, once at start and then every 24 hours. Runs, repositories, findings, approvals and fix attempts are not pruned. The widget's activity feed is seeded from the last 100 events.
+The status server deletes events older than **30 days**, once at start and then every 24 hours. Runs, repositories, findings, approvals and conflicts are not pruned. The widget's activity feed is seeded from the last 100 events.

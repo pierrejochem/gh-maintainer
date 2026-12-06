@@ -1,6 +1,6 @@
 ---
 title: Configuration reference
-description: "Every gh-maintainer configuration key with type, default and meaning: dry run, repo filters, Dependabot auto-merge types, stale branches, fixer limits."
+description: "Every gh-maintainer configuration key with type, default and meaning: dry run, repo filters, Dependabot auto-merge types, stale branches, the stuck-PR ladder."
 ---
 
 gh-maintainer's agent reads one YAML file. This page lists every key, its type, its default and what it does, and shows how to deliver and override the file on Kubernetes.
@@ -46,9 +46,9 @@ Use repository names (`my-repo`), not `owner/name`.
 | `dependabot.mergeMethod` | `squash`, `merge` or `rebase` | `squash` | How the agent merges green Dependabot PRs. The **Approve** button still always squash-merges. |
 | `dependabot.minReleaseAgeHours` | number, 0 or more | `0` | An update that would be auto-merged waits until its PR is at least this many hours old, counted from when Dependabot opened it. Until then it is pending with reason `too-new` (the widget shows "waiting for release age"). Updates that need approval are not delayed. `0` turns the wait off. |
 | `dependabot.overrides` | list of overrides | `[]` | Per-repository or per-dependency rules; see below. |
-| `dependabot.conflicts.enabled` | boolean | `true` | Escalate a stuck PR (merge conflict or out of date with the base) past `@dependabot rebase`. `false`: only the rebase comment, never recreate or the AI fix. |
+| `dependabot.conflicts.enabled` | boolean | `true` | Escalate a stuck PR (merge conflict or out of date with the base) past `@dependabot rebase`. `false`: only the rebase comment, never recreate or the hand-over to you. |
 | `dependabot.conflicts.recreateAfterHours` | number, more than 0 | `24` | Hours after the PR first got stuck before the agent comments `@dependabot recreate`. |
-| `dependabot.conflicts.fixAfterHours` | number, more than `recreateAfterHours` | `48` | Hours after the PR first got stuck before the fixer merges the base branch in and resolves the conflicts. The PR then needs your approval (reason `conflict-fix`). |
+| `dependabot.conflicts.manualAfterHours` | number, more than `recreateAfterHours` | `48` | Hours after the PR first got stuck before the agent hands it to you (`pr.manual_required`, shown as **needs manual fix**, with the [Fix manually](/gh-maintainer/guides/manual/#fix-manually) button). A value that is not greater than `recreateAfterHours` is an error. |
 
 To merge only patch bumps automatically, set `autoMergeTypes: [patch]`; minor bumps then go to the approval queue. With `autoMergeTypes: []`, every Dependabot bump needs your approval.
 
@@ -56,7 +56,7 @@ To auto-merge commit bumps of your own git dependency, set `commitBumps: [kiosk-
 
 Each override has `repo` and/or `dependency` (at least one), and may set `autoMergeTypes` and `minReleaseAgeHours`. A pattern is an exact name, or a prefix when it ends in `*` (`tauri*`, `@types/*`); case is ignored. The dependency is read from the PR title (`Bump <dependency> from …`); grouped updates have none, so they match only overrides without `dependency`. Every override whose given fields all match applies: each setting comes from the first matching override that sets it, and settings no matching override sets use the global values. An override with `autoMergeTypes: []` also sends allow-listed commit bumps to the approval queue.
 
-A Dependabot PR whose `mergeable_state` is `dirty` (merge conflict) or `behind` (out of date with a base that must be up to date) goes up a ladder, timed from when it first got stuck: `@dependabot rebase` at once, `@dependabot recreate` after `recreateAfterHours`, then an AI conflict fix after `fixAfterHours`. Steps 1 and 2 happen once; the AI fix is retried after `fixer.cooldownHours` while the PR stays stuck. A PR that already has a non-Dependabot commit goes straight to the AI fix. The [user manual](/gh-maintainer/guides/manual/#stuck-pull-requests) has the details.
+A Dependabot PR whose `mergeable_state` is `dirty` (merge conflict) or `behind` (out of date with a base that must be up to date) goes up a ladder, timed from when it first got stuck: `@dependabot rebase` at once, `@dependabot recreate` after `recreateAfterHours`, then the hand-over to you after `manualAfterHours`. Each step happens once. A PR that already has a non-Dependabot commit goes straight to the hand-over. The [user manual](/gh-maintainer/guides/manual/#stuck-pull-requests) has the details.
 
 ```yaml
 dependabot:
@@ -79,18 +79,8 @@ dependabot:
 
 `main`, `master`, `develop` and `release/*`, the default branch and protected branches are always kept, even if you replace `branches.keep` with another list. Branches whose PR was merged are deleted regardless of age. See [Branches module](/gh-maintainer/guides/manual/#branches-module-delete-stale-branches).
 
-### `fixer`
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `fixer.enabled` | boolean | `true` | When `false`, failing Dependabot PRs stay `pr.pending` with reason `fixer disabled`. |
-| `fixer.repos` | list of strings | not set | When set, the fixer runs only in these repositories. Others get `pr.pending` with reason `fixer disabled`. |
-| `fixer.timeoutMinutes` | positive integer | `15` | Timeout for one Claude Code run. |
-| `fixer.maxTurns` | positive integer | `40` | Passed to Claude Code as `--max-turns`. |
-| `fixer.cooldownHours` | positive number | `24` | Minimum time between two fix attempts on the same PR. Every attempt counts, including dry-run attempts and failures. |
-
-:::caution
-A fixer push runs the PR's CI with your repository's Actions secrets before any human approval. Prefer a `fixer.repos` allow-list of repositories that have no Actions secrets. See the [security model](/gh-maintainer/reference/security-model/#the-fixer-sandbox).
+:::danger[Removed in this version]
+The `fixer` section and `dependabot.conflicts.fixAfterHours` no longer exist, and the config is validated strictly, so a config that still contains `fixer:` or `fixAfterHours` is **rejected at startup** (`startup failed: ...unrecognized key`). Remove them from your overlay's `config.yaml` before you upgrade, and rename `fixAfterHours` to `manualAfterHours` if you set it. The unused Secret key `CLAUDE_CODE_OAUTH_TOKEN` can be deleted.
 :::
 
 ### `security`
@@ -107,10 +97,8 @@ These values are set in code and are not configurable:
 |---|---|
 | Schedule | `0 */2 * * *` (in `deploy/base/cronjob.yaml`, patchable) |
 | Maximum job duration | 5,400 s (`activeDeadlineSeconds`, patchable) |
-| No new fix after | 45 minutes of run time |
 | No new local scan after | 60 minutes of run time |
 | Minimum remaining REST quota before a repository | 100 requests |
-| CI log lines per failed job given to the fixer | 300 (at most 60 KB in total) |
 | Timeout per scanner | 10 minutes |
 | Event retention | 30 days |
 
@@ -130,21 +118,15 @@ dependabot:
   conflicts:
     enabled: true
     recreateAfterHours: 24
-    fixAfterHours: 48
+    manualAfterHours: 48
 branches:
   staleDays: 90
   keep: [main, master, develop, "release/*"]
-fixer:
-  enabled: true
-  # repos: [service-a, service-b]   # optional allow-list
-  timeoutMinutes: 15
-  maxTurns: 40
-  cooldownHours: 24
 security:
   localScanIntervalHours: 24
 ```
 
-A stricter live setup: only patch bumps merge on their own, the fixer works in two repositories, one large monorepo is excluded and long-lived `support/*` branches are kept:
+A stricter live setup: only patch bumps merge on their own, one large monorepo is excluded and long-lived `support/*` branches are kept:
 
 ```yaml
 owner: acme
@@ -158,12 +140,6 @@ dependabot:
 branches:
   staleDays: 120
   keep: [main, master, develop, "release/*", "support/*"]
-fixer:
-  enabled: true
-  repos: [website, cli-tool]
-  timeoutMinutes: 15
-  maxTurns: 40
-  cooldownHours: 24
 security:
   localScanIntervalHours: 24
 ```
@@ -191,7 +167,6 @@ data:
     repos: { include: [], exclude: [] }
     dependabot: { autoMergeTypes: [patch, minor] }
     branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
-    fixer: { timeoutMinutes: 15, maxTurns: 40, cooldownHours: 24, enabled: true }
     security: { localScanIntervalHours: 24 }
 ```
 
@@ -234,7 +209,7 @@ These are set by the manifests. Apart from `OWNER`, you normally don't change th
 |---|---|---|
 | `STATUS_URL` | `http://status-server:8080` | Where events are posted. Required. |
 | `GHM_CONFIG` | `/config/config.yaml` | Path of the config file |
-| `GHM_SECRETS_DIR` | `/secrets` | Directory with the `GITHUB_TOKEN`, `EVENT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` files |
+| `GHM_SECRETS_DIR` | `/secrets` | Directory with the `GITHUB_TOKEN` and `EVENT_TOKEN` files |
 | `GHM_WORK_DIR` | `/work` | Writable work directory for clones and scans |
 
 **Status server (Deployment):**
@@ -246,3 +221,9 @@ These are set by the manifests. Apart from `OWNER`, you normally don't change th
 | `DB_PATH` | `/data/state.db` | SQLite database path |
 | `STATIC_DIR` | `/app/public` | Web widget files |
 | `EVENT_TOKEN`, `GITHUB_TOKEN` | from the Secret `gh-maintainer` | Required at start |
+| `TERMINAL_TOKEN`, `GITHUB_APP_ID` | from the Secret `gh-maintainer` | Fix console only. Bearer token for the terminal API, and the GitHub App's ID. |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | `/secrets/app.pem` | Fix console only. Path of the App's private key, mounted from the Secret key `GITHUB_APP_PRIVATE_KEY`. |
+| `FIX_SHELL_IMAGE` | `ghcr.io/pierrejochem/gh-maintainer-fix-shell:<release>` | Fix console only. Image of the session pods; pin it to your release in the overlay. |
+| `POD_NAMESPACE` | the pod's own namespace | Fix console only. Namespace for session pods. Defaults to `gh-maintainer`. |
+
+The four variables `TERMINAL_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE` and `FIX_SHELL_IMAGE` belong together: with none of them set, the [fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional) is disabled (`503 terminal disabled`); with only some set, the status server exits at start and names the missing ones. The base manifests set none of them; the `deploy/components/fix-console` component sets all.

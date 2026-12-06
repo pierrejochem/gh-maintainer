@@ -1,6 +1,6 @@
 ---
 title: Overview
-description: "How gh-maintainer works: a self-hosted GitHub bot on Kubernetes that auto-merges Dependabot PRs, fixes CI with Claude Code and asks before anything risky."
+description: "How gh-maintainer works: a self-hosted GitHub bot on Kubernetes that auto-merges Dependabot PRs, hands stuck ones to you and asks before anything risky."
 ---
 
 gh-maintainer is an autonomous maintenance agent for the repositories of one GitHub user or organization. It runs as a Kubernetes CronJob every two hours, does one pass over your repositories, and streams every step live to a web widget and a desktop tray app.
@@ -13,8 +13,8 @@ For each repository that is not archived and not a fork, the agent runs three mo
 
 1. **Dependabot.** It looks at every open pull request opened by `dependabot[bot]`:
    - A green patch or minor bump is squash-merged, pinned to the head SHA whose checks it just read.
-   - A bump with merge conflicts, or out of date with its base, gets `@dependabot rebase`, a day later `@dependabot recreate`, and after two days an AI conflict fix that waits for your approval.
-   - A bump with failing CI is handed to the fixer: headless Claude Code, sandboxed, at most one attempt per PR per 24 hours.
+   - A bump with merge conflicts, or out of date with its base, gets `@dependabot rebase`, a day later `@dependabot recreate`, and after two days it is handed to you as **needs manual fix**. You resolve it in a terminal in the widget (the optional [fix console](/gh-maintainer/guides/manual/#fix-manually)).
+   - A bump with failing CI waits; the agent changes nothing on it.
    - A major bump, an unparseable bump, or any PR with a non-Dependabot commit goes to the approval queue.
 2. **Branches.** Branches whose pull request was merged, and branches older than 90 days without an open pull request, are deleted. The default branch, protected branches and kept names are never deleted.
 3. **Security.** It collects Dependabot, code scanning and secret scanning alerts, checks repository hygiene, audits GitHub Actions workflows and, at most once per 24 hours per repository, runs trivy, gitleaks and osv-scanner on a fresh clone.
@@ -31,8 +31,7 @@ gh-maintainer has four parts. Two run in your cluster, two run wherever you look
   |                                                                    |
   |  Agent (CronJob, every 2 h) ---- POST /events (bearer token) ---+  |
   |    |        |                                                   |  |
-  |    |        +-- failing Dependabot PR --> Claude Code (fixer)   v  |
-  |    |                                                            |  |
+  |    |                                                            v  |
   |    |                                Status server (Fastify,     |  |
   |    |                                SQLite, SSE)  <-------------+  |
   |    |                                    |       |                  |
@@ -63,15 +62,15 @@ These rules are enforced in code, not by configuration:
 - **Dry run first.** The shipped config has `dryRun: true`. Every write to GitHub becomes an `action.would_*` event, so you can watch a week of runs before anything changes.
 - **Only clean Dependabot bumps merge on their own.** The PR must be opened by `dependabot[bot]`, every commit must be Dependabot's, the bump must be patch or minor, all checks must be green, and GitHub must report the PR as mergeable (`mergeable_state` `clean` or `has_hooks`).
 - **Merges are pinned.** Every merge passes the head SHA whose checks were read. If someone pushes in between, GitHub refuses the merge and the PR waits for the next run.
-- **AI fixes always need a human.** A PR the fixer pushed to is never merged automatically, even after its CI turns green.
-- **The fixer never pushes `.github/`.** Workflow changes always need a human. The GitHub token has no Workflows permission as a second line of defence.
-- **Secrets stay out of fixes.** The fixer refuses any diff that contains one of the agent's tokens.
+- **Manual fixes always need a human.** A PR with a commit you pushed from the fix console is never merged automatically, even after its CI turns green.
+- **The agent never pushes code.** It comments, merges, deletes branches and reports. Workflow changes always need a human, and no token has a Workflows permission.
+- **The fix console is opt-in and fenced.** Its terminal sits behind two secrets, in a pod with a token for one repository. See the [security model](/gh-maintainer/reference/security-model/#the-fix-console).
 
 ## What is never automated
 
 - Merging a **major** or unparseable version bump.
-- Merging a PR that contains **any commit not made by Dependabot**, including the fixer's own commits and human edits.
-- Changing **workflow files** under `.github/`.
+- Merging a PR that contains **any commit not made by Dependabot**, including your own manual fixes and other human edits.
+- Changing **workflow files** under `.github/` (the tokens lack the Workflows permission).
 - Deleting the **default branch**, a **protected branch**, `main`, `master`, `develop`, `release/*`, a branch in your keep list, or a branch with an **open pull request**.
 - Resolving **security findings**. gh-maintainer reports them; you fix them.
 

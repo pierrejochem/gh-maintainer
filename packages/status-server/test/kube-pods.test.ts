@@ -8,6 +8,10 @@ function fake() {
     createNamespacedSecret: async (a) => void log.push({ op: 'createSecret', arg: a }),
     createNamespacedPod: async (a) => void log.push({ op: 'createPod', arg: a }),
     deleteNamespacedPod: async (a) => void log.push({ op: 'deletePod', arg: a }),
+    listNamespacedSecret: async (a) => {
+      log.push({ op: 'listSecrets', arg: a });
+      return { items: [{ metadata: { name: 'fix-x', creationTimestamp: new Date('2026-01-02T00:00:00Z') } }] };
+    },
     deleteNamespacedSecret: async (a) => void log.push({ op: 'deleteSecret', arg: a }),
     listNamespacedPod: async (a) => {
       log.push({ op: 'list', arg: a });
@@ -26,12 +30,12 @@ const err = (code: number) => Object.assign(new Error('x'), { code });
 describe('createKubePods', () => {
   it('creates a Secret with stringData', async () => {
     const { api, log } = fake();
-    await createKubePods({ namespace: 'ns', api }).createSecret('fix-a', { token: 't' });
+    await createKubePods({ namespace: 'ns', api }).createSecret('fix-a', { token: 't' }, { app: 'fix-shell', session: 'a' });
     expect(log[0]).toEqual({
       op: 'createSecret',
       arg: {
         namespace: 'ns',
-        body: { metadata: { name: 'fix-a' }, type: 'Opaque', stringData: { token: 't' } },
+        body: { metadata: { name: 'fix-a', labels: { app: 'fix-shell', session: 'a' } }, type: 'Opaque', stringData: { token: 't' } },
       },
     });
   });
@@ -50,6 +54,7 @@ describe('createKubePods', () => {
     expect(body.metadata).toEqual({ name: 'fix-shell-a', labels: { app: 'fix-shell', session: 'a' } });
     const s = body.spec;
     expect(s.restartPolicy).toBe('Never');
+    expect(s.enableServiceLinks).toBe(false);
     expect(s.automountServiceAccountToken).toBe(false);
     expect(s.activeDeadlineSeconds).toBe(7200);
     expect(s.securityContext).toEqual({
@@ -93,6 +98,13 @@ describe('createKubePods', () => {
     const out = await createKubePods({ namespace: 'ns', api }).listPods('app=fix-shell');
     expect(log[0]!.arg).toEqual({ namespace: 'ns', labelSelector: 'app=fix-shell' });
     expect(out).toEqual([{ name: 'p1', createdAt: '2026-01-01T00:00:00.000Z' }]);
+  });
+
+  it('lists secrets by label selector', async () => {
+    const { api, log } = fake();
+    const out = await createKubePods({ namespace: 'ns', api }).listSecrets('app=fix-shell');
+    expect(log[0]!.arg).toEqual({ namespace: 'ns', labelSelector: 'app=fix-shell' });
+    expect(out).toEqual([{ name: 'fix-x', createdAt: '2026-01-02T00:00:00.000Z' }]);
   });
 
   it('deletes pod and secret; swallows NotFound but not other errors', async () => {

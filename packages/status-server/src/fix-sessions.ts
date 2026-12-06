@@ -10,11 +10,12 @@ export interface FixPodSpec {
 }
 
 export interface KubePods {
-  createSecret(name: string, data: Record<string, string>): Promise<void>;
+  createSecret(name: string, data: Record<string, string>, labels: Record<string, string>): Promise<void>;
   createPod(spec: FixPodSpec): Promise<void>;
   deletePod(name: string): Promise<void>;
   deleteSecret(name: string): Promise<void>;
   listPods(label: string): Promise<{ name: string; createdAt: string }[]>;
+  listSecrets(label: string): Promise<{ name: string; createdAt: string }[]>;
 }
 
 export interface FixSessions {
@@ -53,6 +54,15 @@ interface Session {
 
 const APP_LABEL = 'app=fix-shell';
 const POD_PREFIX = 'fix-shell-';
+const SECRET_PREFIX = 'fix-';
+
+/** Wrap a client error without carrying its message, body or cause (they may echo the token). */
+function sanitized(op: string, err: unknown): Error {
+  const e = err as { code?: unknown; statusCode?: unknown; response?: { statusCode?: unknown } } | null;
+  const raw = e?.code ?? e?.statusCode ?? e?.response?.statusCode;
+  const code = typeof raw === 'number' ? String(raw) : 'unknown';
+  return new Error(`${op} failed: HTTP ${code}`);
+}
 const sha = (s: string): Buffer => createHash('sha256').update(s).digest();
 
 export function createFixSessions(deps: FixSessionsDeps): FixSessions {
@@ -65,13 +75,24 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
   const byKey = new Map<string, Session>();
   const inflight = new Map<string, Promise<Session>>();
   const usedIds = new Set<string>();
+  const pendingDeletes = new Set<string>();
   const nowMs = (): number => deps.now().getTime();
+  const isStale = (s: Session, t: number): boolean => t - s.lastActive > idleMs || t - s.createdAt > maxMs;
 
   function issueTicket(s: Session): string {
     const ticket = randomBytes(16).toString('hex');
     s.ticketHash = sha(ticket);
     s.ticketExpires = nowMs() + ticketTtlMs;
     return ticket;
+  }
+
+  async function del(kind: 'pod' | 'secret', name: string): Promise<void> {
+    try {
+      await (kind === 'pod' ? deps.kube.deletePod(name) : deps.kube.deleteSecret(name));
+      pendingDeletes.delete(`${kind}:${name}`);
+    } catch {
+      pendingDeletes.add(`${kind}:${name}`);
+    }
   }
 
   async function create(
@@ -83,9 +104,13 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
     let id = newId();
     while (usedIds.has(id)) id = newId();
     usedIds.add(id);
-    const secretName = `fix-${id}`;
+    const secretName = `${SECRET_PREFIX}${id}`;
     const name = `${POD_PREFIX}${id}`;
-    await deps.kube.createSecret(secretName, { token });
+    try {
+      await deps.kube.createSecret(secretName, { token }, { app: 'fix-shell', session: id });
+    } catch (err) {
+      throw sanitized('createSecret', err);
+    }
     try {
       await deps.kube.createPod({
         name,
@@ -95,8 +120,8 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
         labels: { app: 'fix-shell', session: id },
       });
     } catch (err) {
-      await deps.kube.deleteSecret(secretName).catch(() => undefined);
-      throw err;
+      await del('secret', secretName);
+      throw sanitized('createPod', err);
     }
     const t = nowMs();
     const s: Session = { id, key, podName: name, secretName, createdAt: t, lastActive: t, ticketExpires: 0 };
@@ -105,36 +130,40 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
     return s;
   }
 
-  async function removeResources(podName: string, secretName: string): Promise<void> {
-    await deps.kube.deletePod(podName).catch(() => undefined);
-    await deps.kube.deleteSecret(secretName).catch(() => undefined);
-  }
-
   async function close(id: string): Promise<void> {
     const s = byId.get(id);
     if (!s) return;
     byId.delete(id);
     if (byKey.get(s.key) === s) byKey.delete(s.key);
-    await removeResources(s.podName, s.secretName);
+    await del('pod', s.podName);
+    await del('secret', s.secretName);
   }
 
   return {
     async open(repo, pr, refs) {
       const key = `${repo}#${pr}`;
-      let s = byKey.get(key);
-      if (!s) {
-        let p = inflight.get(key);
-        if (!p) {
-          p = create(key, repo, refs).finally(() => inflight.delete(key));
-          inflight.set(key, p);
+      for (;;) {
+        let s = byKey.get(key);
+        if (s && isStale(s, nowMs())) {
+          await close(s.id);
+          s = undefined;
         }
-        s = await p;
+        if (!s) {
+          let p = inflight.get(key);
+          if (!p) {
+            p = create(key, repo, refs).finally(() => inflight.delete(key));
+            inflight.set(key, p);
+          }
+          s = await p;
+        }
+        if (byId.get(s.id) !== s) continue; // closed while we waited
+        s.lastActive = nowMs();
+        return { id: s.id, ticket: issueTicket(s) };
       }
-      s.lastActive = nowMs();
-      return { id: s.id, ticket: issueTicket(s) };
     },
 
     redeem(id, ticket) {
+      if (typeof id !== 'string' || typeof ticket !== 'string') return false;
       const s = byId.get(id);
       if (!s?.ticketHash) return false;
       const ok = timingSafeEqual(s.ticketHash, sha(ticket)) && nowMs() <= s.ticketExpires;
@@ -151,21 +180,38 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
     close,
 
     async reap() {
-      const t = nowMs();
-      const stale = [...byId.values()].filter((s) => t - s.lastActive > idleMs || t - s.createdAt > maxMs);
-      for (const s of stale) await close(s.id);
-      return stale.length;
+      for (const entry of [...pendingDeletes]) {
+        const i = entry.indexOf(':');
+        await del(entry.slice(0, i) as 'pod' | 'secret', entry.slice(i + 1));
+      }
+      let n = 0;
+      for (const s of [...byId.values()]) {
+        if (byId.get(s.id) !== s || !isStale(s, nowMs())) continue;
+        await close(s.id);
+        n++;
+      }
+      return n;
     },
 
     async adopt() {
-      const live = new Set([...byId.values()].map((s) => s.podName));
-      const pods = await deps.kube.listPods(APP_LABEL);
+      const [pods, secrets] = await Promise.all([deps.kube.listPods(APP_LABEL), deps.kube.listSecrets(APP_LABEL)]);
       let n = 0;
+      const handled = new Set<string>();
       for (const p of pods) {
-        if (live.has(p.name)) continue;
         const session = p.name.startsWith(POD_PREFIX) ? p.name.slice(POD_PREFIX.length) : undefined;
-        await deps.kube.deletePod(p.name).catch(() => undefined);
-        if (session) await deps.kube.deleteSecret(`fix-${session}`).catch(() => undefined);
+        if (session !== undefined && usedIds.has(session)) continue;
+        await del('pod', p.name);
+        if (session) {
+          handled.add(`${SECRET_PREFIX}${session}`);
+          await del('secret', `${SECRET_PREFIX}${session}`);
+        }
+        n++;
+      }
+      for (const sec of secrets) {
+        if (handled.has(sec.name)) continue;
+        const session = sec.name.startsWith(SECRET_PREFIX) ? sec.name.slice(SECRET_PREFIX.length) : undefined;
+        if (session !== undefined && usedIds.has(session)) continue;
+        await del('secret', sec.name);
         n++;
       }
       return n;

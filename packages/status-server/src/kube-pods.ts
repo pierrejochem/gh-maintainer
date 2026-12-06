@@ -6,6 +6,10 @@ export interface CoreApiLike {
   createNamespacedSecret(p: { namespace: string; body: object }): Promise<unknown>;
   createNamespacedPod(p: { namespace: string; body: object }): Promise<unknown>;
   deleteNamespacedPod(p: { name: string; namespace: string }): Promise<unknown>;
+  listNamespacedSecret(p: {
+    namespace: string;
+    labelSelector?: string;
+  }): Promise<{ items: { metadata?: { name?: string; creationTimestamp?: Date | string } }[] }>;
   deleteNamespacedSecret(p: { name: string; namespace: string }): Promise<unknown>;
   listNamespacedPod(p: {
     namespace: string;
@@ -27,6 +31,7 @@ export function podManifest(spec: FixPodSpec): Record<string, unknown> {
     metadata: { name: spec.name, labels: spec.labels },
     spec: {
       restartPolicy: 'Never',
+      enableServiceLinks: false,
       automountServiceAccountToken: false,
       activeDeadlineSeconds: 7200,
       securityContext: {
@@ -79,10 +84,10 @@ export function createKubePods(opts: KubePodsOptions): KubePods {
     return cached;
   };
   return {
-    async createSecret(name, data) {
+    async createSecret(name, data, labels) {
       await api().createNamespacedSecret({
         namespace: ns,
-        body: { metadata: { name }, type: 'Opaque', stringData: data },
+        body: { metadata: { name, labels }, type: 'Opaque', stringData: data },
       });
     },
     async createPod(spec) {
@@ -103,12 +108,25 @@ export function createKubePods(opts: KubePodsOptions): KubePods {
       }
     },
     async listPods(label) {
-      const res = await api().listNamespacedPod({ namespace: ns, labelSelector: label });
-      return res.items.flatMap((p) =>
-        p.metadata?.name
-          ? [{ name: p.metadata.name, createdAt: p.metadata.creationTimestamp ? new Date(p.metadata.creationTimestamp).toISOString() : '' }]
-          : [],
-      );
+      return toList(await api().listNamespacedPod({ namespace: ns, labelSelector: label }));
+    },
+    async listSecrets(label) {
+      return toList(await api().listNamespacedSecret({ namespace: ns, labelSelector: label }));
     },
   };
+}
+
+function toList(res: {
+  items: { metadata?: { name?: string; creationTimestamp?: Date | string } }[];
+}): { name: string; createdAt: string }[] {
+  return res.items.flatMap((p) =>
+    p.metadata?.name
+      ? [
+          {
+            name: p.metadata.name,
+            createdAt: p.metadata.creationTimestamp ? new Date(p.metadata.creationTimestamp).toISOString() : '',
+          },
+        ]
+      : [],
+  );
 }

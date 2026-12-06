@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { clearTerminalToken } from '../src/terminal-token.js';
-import { ESC_WINDOW_MS, FixView, NOTICE_DELAY_MS } from '../src/views/FixView.js';
+import { FixView, NOTICE_DELAY_MS } from '../src/views/FixView.js';
 
 const xt = vi.hoisted(() => {
   class FakeTerminal {

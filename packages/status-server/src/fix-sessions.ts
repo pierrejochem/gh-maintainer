@@ -194,7 +194,14 @@ export function createFixSessions(deps: FixSessionsDeps): FixSessions {
     },
 
     async adopt() {
-      const [pods, secrets] = await Promise.all([deps.kube.listPods(APP_LABEL), deps.kube.listSecrets(APP_LABEL)]);
+      const [pods, secrets] = await Promise.all([
+        deps.kube.listPods(APP_LABEL).catch((err: unknown) => {
+          throw sanitized('listPods', err);
+        }),
+        deps.kube.listSecrets(APP_LABEL).catch((err: unknown) => {
+          throw sanitized('listSecrets', err);
+        }),
+      ]);
       let n = 0;
       const handled = new Set<string>();
       for (const p of pods) {

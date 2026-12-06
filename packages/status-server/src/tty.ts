@@ -4,6 +4,9 @@ import { PassThrough, type Readable, type Writable } from 'node:stream';
 export interface PodExecSession {
   write(data: string): void;
   resize(cols: number, rows: number): void;
+  /** Stop delivering output (backpressure); the pod's output then waits in the exec connection. */
+  pause(): void;
+  resume(): void;
   close(): void;
 }
 
@@ -27,6 +30,9 @@ export interface PodLike {
 export interface ExecConnLike {
   close(): void;
   on(event: 'close', cb: () => void): unknown;
+  /** ws pauses reading its socket, so TCP backpressure reaches the API server. */
+  pause?(): void;
+  resume?(): void;
 }
 
 /** The slice of client-node's Exec used here (same positional signature). */
@@ -83,15 +89,20 @@ export function createPodExec(opts: PodExecOptions): PodExec {
   // The client library is loaded on first use: importing this module stays cheap.
   let clients: Promise<{ readPod: (name: string) => Promise<PodLike>; exec: ExecLike }> | undefined;
   const real = (): Promise<{ readPod: (name: string) => Promise<PodLike>; exec: ExecLike }> =>
-    (clients ??= import('@kubernetes/client-node').then((k) => {
-      const kc = opts.kubeConfig ?? new k.KubeConfig();
-      if (!opts.kubeConfig) kc.loadFromCluster();
-      const api = kc.makeApiClient(k.CoreV1Api);
-      return {
-        readPod: (name: string) => api.readNamespacedPod({ name, namespace: ns }) as Promise<PodLike>,
-        exec: new k.Exec(kc) as unknown as ExecLike,
-      };
-    }));
+    (clients ??= import('@kubernetes/client-node')
+      .then((k) => {
+        const kc = opts.kubeConfig ?? new k.KubeConfig();
+        if (!opts.kubeConfig) kc.loadFromCluster();
+        const api = kc.makeApiClient(k.CoreV1Api);
+        return {
+          readPod: (name: string) => api.readNamespacedPod({ name, namespace: ns }) as Promise<PodLike>,
+          exec: new k.Exec(kc) as unknown as ExecLike,
+        };
+      })
+      .catch((err: unknown) => {
+        clients = undefined; // not cached: a later call retries
+        throw err;
+      }));
   const readPod = async (name: string): Promise<PodLike> => (opts.readPod ?? (await real()).readPod)(name);
   const exec = async (): Promise<ExecLike> => opts.exec ?? (await real()).exec;
 
@@ -99,6 +110,7 @@ export function createPodExec(opts: PodExecOptions): PodExec {
     async start(pod, size, handlers) {
       let closed = false;
       let ended = false;
+      let paused = false;
       let conn: ExecConnLike | undefined;
       const stdin = new PassThrough();
       // client-node treats a stdout with columns/rows/on('resize') as resizable and
@@ -153,6 +165,7 @@ export function createPodExec(opts: PodExecOptions): PodExec {
           return;
         }
         conn = c;
+        if (paused) c.pause?.();
         c.on('close', () => end(() => handlers.onExit()));
       })();
 
@@ -166,6 +179,18 @@ export function createPodExec(opts: PodExecOptions): PodExec {
           stdout.columns = cols;
           stdout.rows = rows;
           stdout.emit('resize');
+        },
+        pause() {
+          if (closed || paused) return;
+          paused = true;
+          stdout.pause();
+          conn?.pause?.();
+        },
+        resume() {
+          if (closed || !paused) return;
+          paused = false;
+          conn?.resume?.();
+          stdout.resume();
         },
         close() {
           if (closed) return;

@@ -45,11 +45,14 @@ function fakeSessions(): FakeSessions {
 interface FakeExec extends PodExec {
   start: ReturnType<typeof vi.fn<PodExec['start']>>;
   handlers?: Parameters<PodExec['start']>[2];
-  session: { write: ReturnType<typeof vi.fn>; resize: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> } & PodExecSession;
+  session: FakeSession;
 }
 
+type FakeSession = { [K in keyof PodExecSession]: ReturnType<typeof vi.fn> } & PodExecSession;
+const fakeSession = (): FakeSession => ({ write: vi.fn(), resize: vi.fn(), close: vi.fn(), pause: vi.fn(), resume: vi.fn() });
+
 function fakeExec(): FakeExec {
-  const session = { write: vi.fn(), resize: vi.fn(), close: vi.fn() };
+  const session = fakeSession();
   const fe: FakeExec = {
     session,
     start: vi.fn(async (_pod, _size, handlers) => {
@@ -356,6 +359,85 @@ describe('GET /fix-sessions/:id/tty', () => {
     const c = await connect(`/fix-sessions/sess1/tty?ticket=${TICKET}`);
     expect((await c.closed).code).toBe(1011);
     expect(c.frames).toEqual([{ type: 'error', message: 'could not attach to the session' }]);
+  });
+});
+
+describe('terminal backpressure', () => {
+  const CHUNK = 'x'.repeat(64 * 1024);
+  /** Floods onData with 64 KiB chunks until `stop()` or 64 MiB. */
+  const flood = (stop: () => boolean): number => {
+    let n = 0;
+    while (!stop() && n < 1024) {
+      exec.handlers!.onData(CHUNK);
+      n++;
+    }
+    return n;
+  };
+
+  test('a slow client pauses the exec past the high-water mark and resumes it once drained', async () => {
+    const s = buildServer({ db, eventToken: EVENT_TOKEN, gh, terminal: { token: TERMINAL_TOKEN, sessions, exec, highWaterBytes: 64 * 1024, hardCapBytes: 1024 * 1024 * 1024 } });
+    await s.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const c = await connect(`/fix-sessions/sess1/tty?ticket=${TICKET}`, {}, s);
+      await vi.waitFor(() => expect(exec.start).toHaveBeenCalled());
+      c.ws.pause(); // stop reading: the server's send buffer fills up
+      flood(() => exec.session.pause.mock.calls.length > 0);
+      expect(exec.session.pause).toHaveBeenCalledTimes(1);
+      expect(exec.session.resume).not.toHaveBeenCalled();
+      c.ws.resume();
+      await vi.waitFor(() => expect(exec.session.resume).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      expect(exec.session.close).not.toHaveBeenCalled();
+      c.ws.close();
+      await c.closed;
+    } finally {
+      await s.close();
+    }
+  });
+
+  test('output past the hard cap sends an error frame and closes with 1013', async () => {
+    const s = buildServer({ db, eventToken: EVENT_TOKEN, gh, terminal: { token: TERMINAL_TOKEN, sessions, exec, highWaterBytes: 64 * 1024, hardCapBytes: 1024 * 1024 } });
+    await s.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const c = await connect(`/fix-sessions/sess1/tty?ticket=${TICKET}`, {}, s);
+      await vi.waitFor(() => expect(exec.start).toHaveBeenCalled());
+      c.ws.pause();
+      // This fake ignores pause(), like a stream that keeps producing.
+      flood(() => exec.session.close.mock.calls.length > 0);
+      expect(exec.session.close).toHaveBeenCalled();
+      c.ws.resume();
+      expect((await c.closed).code).toBe(1013);
+      expect(c.frames.at(-1)).toEqual({ type: 'error', message: 'output too fast' });
+      expect(sessions.close).not.toHaveBeenCalled();
+    } finally {
+      await s.close();
+    }
+  });
+});
+
+describe('single console per session', () => {
+  test('a new attach replaces the previous socket (4000) and stops its exec', async () => {
+    sessions.redeem.mockReturnValue(true);
+    const s1 = fakeSession();
+    const s2 = fakeSession();
+    const s3 = fakeSession();
+    exec.start.mockResolvedValueOnce(s1).mockResolvedValueOnce(s2).mockResolvedValueOnce(s3);
+    const url = `/fix-sessions/sess1/tty?ticket=${TICKET}`;
+    const a = await connect(url);
+    await vi.waitFor(() => expect(exec.start).toHaveBeenCalledTimes(1));
+    const b = await connect(url);
+    expect(await a.closed).toEqual({ code: 4000, reason: 'replaced' });
+    expect(s1.close).toHaveBeenCalled();
+    await vi.waitFor(() => expect(exec.start).toHaveBeenCalledTimes(2));
+    b.ws.send(JSON.stringify({ type: 'in', data: 'b' }));
+    await vi.waitFor(() => expect(s2.write).toHaveBeenCalledWith('b'));
+    expect(s1.write).not.toHaveBeenCalled();
+    // a's late close did not drop b from the map: a third attach still replaces b.
+    const c = await connect(url);
+    expect(await b.closed).toEqual({ code: 4000, reason: 'replaced' });
+    expect(s2.close).toHaveBeenCalled();
+    await vi.waitFor(() => expect(exec.start).toHaveBeenCalledTimes(3));
+    c.ws.close();
+    await vi.waitFor(() => expect(s3.close).toHaveBeenCalled());
   });
 });
 

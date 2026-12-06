@@ -10,7 +10,7 @@ function setup(over: { failSecret?: boolean; failPod?: boolean; failMint?: boole
   const secrets = new Map<string, Record<string, string>>();
   const secretLabels = new Map<string, Record<string, string>>();
   const extraSecrets: { name: string; createdAt: string }[] = [];
-  const hooks: { beforeList?: () => Promise<void>; failDeletes?: boolean } = {};
+  const hooks: { beforeList?: () => Promise<void>; beforeListSecrets?: () => Promise<void>; failDeletes?: boolean } = {};
   const extra: { name: string; createdAt: string }[] = [];
   const kube: KubePods = {
     async createSecret(name, data, labels) {
@@ -45,6 +45,7 @@ function setup(over: { failSecret?: boolean; failPod?: boolean; failMint?: boole
       return [...[...pods].map(([name, p]) => ({ name, createdAt: p.createdAt })), ...extra];
     },
     async listSecrets() {
+      await hooks.beforeListSecrets?.();
       return [...[...secrets.keys()].map((name) => ({ name, createdAt: 'x' })), ...extraSecrets];
     },
   };
@@ -262,6 +263,25 @@ describe('fix sessions', () => {
     s.hooks.beforeList = async () => void (await s.sessions.close(id).then(() => undefined));
     // pod listed then session closed during list: id stays in usedIds so nothing is double-deleted/adopted
     expect(await s.sessions.adopt()).toBe(0);
+  });
+
+  it('adopt wraps listPods/listSecrets errors without message, body or cause', async () => {
+    const leak = () => Object.assign(new Error(`body: ${TOKEN}`), { code: 403, cause: new Error(TOKEN) });
+    const s = setup();
+    s.hooks.beforeList = async () => {
+      throw leak();
+    };
+    const e1 = (await s.sessions.adopt().catch((e: unknown) => e)) as Error;
+    expect(e1.message).toBe('listPods failed: HTTP 403');
+    expect(e1.cause).toBeUndefined();
+    const t = setup();
+    t.hooks.beforeListSecrets = async () => {
+      throw leak();
+    };
+    const e2 = (await t.sessions.adopt().catch((e: unknown) => e)) as Error;
+    expect(e2.message).toBe('listSecrets failed: HTTP 403');
+    expect(e2.cause).toBeUndefined();
+    expect(JSON.stringify(e2) + String(e2.stack)).not.toContain(TOKEN);
   });
 
   it('adopt deletes unknown labelled secrets', async () => {

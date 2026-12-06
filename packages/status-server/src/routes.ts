@@ -52,6 +52,10 @@ export interface TerminalContext {
   exec: PodExec;
   /** Largest WebSocket frame accepted (default 64 KiB); larger closes with 1009. */
   maxFrameBytes?: number;
+  /** Unsent output bytes that pause the exec (default DEFAULT_HIGH_WATER_BYTES, 1 MiB). */
+  highWaterBytes?: number;
+  /** Unsent output bytes that close the socket with 1013 (default DEFAULT_HARD_CAP_BYTES, 16 MiB). */
+  hardCapBytes?: number;
 }
 
 const sha256 = (s: string): Buffer => createHash('sha256').update(s).digest();
@@ -227,6 +231,13 @@ export const DEFAULT_MAX_FRAME_BYTES = 64 * 1024;
 const DEFAULT_TTY_SIZE = { cols: 80, rows: 24 };
 /** Frames sent before the exec has started are queued, up to this many. */
 const MAX_QUEUED_FRAMES = 256;
+/**
+ * Output backpressure. Once the socket's unsent bytes pass the high-water mark,
+ * the exec output is paused; it resumes when a send completes below it.
+ */
+export const DEFAULT_HIGH_WATER_BYTES = 1024 * 1024;
+/** Unsent bytes past this (a producer that ignores pause) close the socket with 1013. */
+export const DEFAULT_HARD_CAP_BYTES = 16 * 1024 * 1024;
 
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 const fixSessionBody = z.object({
@@ -274,6 +285,10 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
   }
   const { sessions, exec } = term;
   const maxFrameBytes = term.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
+  const highWater = term.highWaterBytes ?? DEFAULT_HIGH_WATER_BYTES;
+  const hardCap = term.hardCapBytes ?? DEFAULT_HARD_CAP_BYTES;
+  /** One console per session: the attached socket and how to detach it. */
+  const attached = new Map<string, { detach: (code?: number, reason?: string) => void }>();
 
   const requireTerminalToken: Hook = async (req, reply) => {
     if (!terminalTokenMatches(req.headers['x-terminal-token'], term.token)) {
@@ -333,11 +348,37 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
 
         let session: PodExecSession | undefined;
         let wsClosed = false;
+        let paused = false;
+        let overflowed = false;
         const queue: ClientFrame[] = [];
+        /** Stops the exec stream (the session pod lives on for a reconnect). */
+        const detach = (code?: number, reason?: string): void => {
+          wsClosed = true;
+          session?.close();
+          if (code !== undefined) socket.close(code, reason);
+        };
+        // Replace an earlier console of this session before starting a new exec.
+        attached.get(id)?.detach(4000, 'replaced');
+        const entry = { detach };
+        attached.set(id, entry);
+
+        const maybeResume = (): void => {
+          if (paused && !overflowed && socket.bufferedAmount < highWater) {
+            paused = false;
+            session?.resume();
+          }
+        };
         const send = (frame: object): void => {
-          if (socket.readyState === socket.OPEN) {
-            sessions.touch(id);
-            socket.send(JSON.stringify(frame));
+          if (overflowed || socket.readyState !== socket.OPEN) return;
+          sessions.touch(id);
+          socket.send(JSON.stringify(frame), maybeResume);
+          if (socket.bufferedAmount > hardCap) {
+            overflowed = true;
+            socket.send(JSON.stringify({ type: 'error', message: 'output too fast' }));
+            detach(1013, 'output too fast');
+          } else if (!paused && socket.bufferedAmount > highWater) {
+            paused = true;
+            session?.pause();
           }
         };
         const apply = (s: PodExecSession, f: ClientFrame): void => {
@@ -361,9 +402,9 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
           else if (queue.length < MAX_QUEUED_FRAMES) queue.push(f.data);
         });
         socket.on('close', () => {
-          wsClosed = true;
           // Only the exec stream stops: the session pod lives on for a reconnect.
-          session?.close();
+          detach();
+          if (attached.get(id) === entry) attached.delete(id);
         });
 
         exec
@@ -385,6 +426,7 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
                 return;
               }
               session = s;
+              if (paused) s.pause();
               for (const f of queue.splice(0)) apply(s, f);
             },
             (err: unknown) => {

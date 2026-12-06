@@ -1,3 +1,4 @@
+import type { KubeConfig } from '@kubernetes/client-node';
 import type { Readable, Writable } from 'node:stream';
 import { describe, expect, test, vi } from 'vitest';
 import type { ExecLike, PodLike } from '../src/index.js';
@@ -8,6 +9,8 @@ const PENDING: PodLike = { status: { phase: 'Pending' } };
 
 interface FakeConn {
   close: ReturnType<typeof vi.fn>;
+  pause: ReturnType<typeof vi.fn>;
+  resume: ReturnType<typeof vi.fn>;
   on(event: 'close', cb: () => void): void;
   fireClose(): void;
 }
@@ -20,6 +23,8 @@ function fakeExecApi(): {
   const listeners: (() => void)[] = [];
   const conn: FakeConn = {
     close: vi.fn(() => conn.fireClose()),
+    pause: vi.fn(),
+    resume: vi.fn(),
     on: (_e, cb) => void listeners.push(cb),
     fireClose: () => listeners.splice(0).forEach((cb) => cb()),
   };
@@ -166,6 +171,50 @@ describe('createPodExec', () => {
     release();
     await vi.waitFor(() => expect(fake.conn.close).toHaveBeenCalled());
     expect(h.onExit).not.toHaveBeenCalled();
+  });
+});
+
+describe('createPodExec backpressure and client loading', () => {
+  test('pause stops reading stdout and the exec connection; resume restarts both', async () => {
+    const fake = fakeExecApi();
+    const pe = createPodExec({ namespace: 'ns', readPod: async () => READY, exec: fake.api, pollMs: 1 });
+    const h = handlers();
+    const s = await pe.start('p', { cols: 80, rows: 24 }, h);
+    await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+    const { stdout } = fake.calls[0]!;
+    s.pause();
+    expect(fake.conn.pause).toHaveBeenCalledTimes(1);
+    stdout.write('held');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.onData).not.toHaveBeenCalled();
+    s.resume();
+    expect(fake.conn.resume).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(h.onData).toHaveBeenCalledWith('held'));
+  });
+
+  test('a pause before the exec connects pauses the connection when it arrives', async () => {
+    const fake = fakeExecApi();
+    const pe = createPodExec({ namespace: 'ns', readPod: async () => READY, exec: fake.api, pollMs: 1 });
+    const s = await pe.start('p', { cols: 80, rows: 24 }, handlers());
+    s.pause();
+    await vi.waitFor(() => expect(fake.conn.pause).toHaveBeenCalledTimes(1));
+  });
+
+  test('a failed client load is not cached: the next poll retries it', async () => {
+    const fake = fakeExecApi();
+    const makeApiClient = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('no in-cluster config');
+      })
+      .mockImplementation(() => ({ readNamespacedPod: async () => READY }));
+    const kubeConfig = { makeApiClient } as unknown as KubeConfig;
+    const pe = createPodExec({ namespace: 'ns', kubeConfig, exec: fake.api, pollMs: 1, waitReadyMs: 2000 });
+    const h = handlers();
+    await pe.start('p', { cols: 80, rows: 24 }, h);
+    await vi.waitFor(() => expect(fake.calls).toHaveLength(1), { timeout: 2000 });
+    expect(makeApiClient).toHaveBeenCalledTimes(2);
+    expect(h.onError).not.toHaveBeenCalled();
   });
 });
 

@@ -12,6 +12,7 @@ import { createPodExec, terminalEnv } from './tty.js';
 
 const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const REAP_INTERVAL_MS = 60 * 1000;
+const ADOPT_TIMEOUT_MS = 15 * 1000;
 
 const eventToken = process.env.EVENT_TOKEN;
 const githubToken = process.env.GITHUB_TOKEN;
@@ -90,12 +91,15 @@ let reapTimer: NodeJS.Timeout | undefined;
 if (terminal) {
   const { sessions } = terminal;
   // Session pods and secrets left by a previous process (sessions live in memory only).
-  try {
-    const n = await sessions.adopt();
-    app.log.info({ deleted: n }, 'cleaned up stale fix sessions');
-  } catch (err) {
-    app.log.error({ err: errSummary(err) }, 'fix session cleanup failed');
-  }
+  // Bounded: a slow API server must not hold up listen. adopt keeps running on timeout.
+  const adopting = sessions.adopt().then(
+    (n) => app.log.info({ deleted: n }, 'cleaned up stale fix sessions'),
+    (err: unknown) => app.log.error({ err: errSummary(err) }, 'fix session cleanup failed'),
+  );
+  let adoptTimer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<'timeout'>((r) => (adoptTimer = setTimeout(() => r('timeout'), ADOPT_TIMEOUT_MS)));
+  if ((await Promise.race([adopting, timedOut])) === 'timeout') app.log.error('adopt timed out');
+  clearTimeout(adoptTimer);
   reapTimer = setInterval(() => {
     sessions.reap().then(
       (n) => n > 0 && app.log.info({ closed: n }, 'reaped idle fix sessions'),

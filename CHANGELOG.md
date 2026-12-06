@@ -72,8 +72,10 @@ All notable changes to gh-maintainer. The format follows
    **before** you apply the new manifests (otherwise the status server stays in
    `CreateContainerConfigError`), pin `FIX_SHELL_IMAGE` to the release, and
    make the GHCR package `gh-maintainer-fix-shell` public.
-3. Recommended: label the namespace `pod-security.kubernetes.io/enforce:
-   restricted`.
+3. Re-apply `deploy/base/namespace.yaml`: it now labels the namespace
+   `pod-security.kubernetes.io/enforce: restricted` (try
+   `kubectl label --dry-run=server --overwrite namespace gh-maintainer
+   pod-security.kubernetes.io/enforce=restricted` first).
 
 ## [1.4.1] - 2026-12-03
 

@@ -60,13 +60,7 @@ The server also compares the WebSocket `Origin` header with the `Host` header an
 
 ### Hardening you should add
 
-- **Enable Pod Security Admission on the namespace.** This repository does not apply it. The status server can now create pods in its own namespace, so a compromised status server could create a privileged or `hostPath` pod unless the namespace forbids it. Label the namespace `pod-security.kubernetes.io/enforce: restricted`:
-
-  ```sh
-  kubectl label namespace gh-maintainer pod-security.kubernetes.io/enforce=restricted
-  ```
-
-  All of the repository's own workloads, including the session pod, comply with the `restricted` profile. Check with `kubectl label --dry-run=server --overwrite namespace gh-maintainer pod-security.kubernetes.io/enforce=restricted` first.
+- **Pod Security Admission is enforced on the namespace.** `deploy/base/namespace.yaml` labels `gh-maintainer` with `pod-security.kubernetes.io/enforce: restricted`. The status server can create pods in its own namespace, so without the label a compromised status server could create a privileged or `hostPath` pod. All of the repository's own workloads, including the session pod, comply with the `restricted` profile. On an existing install the label arrives when you re-apply the namespace manifest (`kubectl apply -f deploy/base/namespace.yaml`). Check first with `kubectl label --dry-run=server --overwrite namespace gh-maintainer pod-security.kubernetes.io/enforce=restricted`. If you add your own workloads to the namespace, they must comply too.
 - **Secret list access.** The status server's Role allows `list` on Secrets in the namespace, so it can read every Secret there, including `gh-maintainer` (the GitHub token, the event token and the App key). RBAC cannot limit `list` to labelled Secrets. Pods `create` and `pods/exec` in the same namespace give the same reach anyway, so the Role does not add much beyond what the console needs. It does mean that a compromised status server is equal to a compromised namespace.
 - **Keep the console off if you do not use it.** Do not add the component.
 

@@ -2,3 +2,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: gh-maintainer
+  labels:
+    # The status-server can create pods (fix console). Forbid privileged and
+    # hostPath pods here; every workload of this repo complies with `restricted`.
+    pod-security.kubernetes.io/enforce: restricted

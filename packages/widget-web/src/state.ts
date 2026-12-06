@@ -184,7 +184,7 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
       if (d.ignored === true || !repo || !isPr(d.pr) || title === undefined || url === undefined || !REASONS.has(reason)) return base;
       const id = `${repo}#${d.pr}`;
       const i = s.approvals.findIndex((a) => a.id === id);
-      // As on the server: an open conflict-fix approval keeps its reason when the next run asks as ai-fix.
+      // As on the server: an open conflict-fix approval keeps its reason when the next run asks as manual-fix.
       const kept = i !== -1 && s.approvals[i]?.reason === 'conflict-fix' && reason === 'manual-fix' ? 'conflict-fix' : reason;
       const approval: Approval = { id, repo, pr: d.pr, title, url, reason: kept, status: 'open' };
       const approvals = i === -1 ? [...s.approvals, approval] : s.approvals.map((a, j) => (j === i ? approval : a));

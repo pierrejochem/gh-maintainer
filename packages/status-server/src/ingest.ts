@@ -42,7 +42,7 @@ type ApprovalPrev = { title: string; reason: string; status: string } | undefine
 
 /**
  * After a conflict fix, the next runs see a clean PR with foreign commits and ask
- * again as `ai-fix`. While that approval is open or rejected it stays `conflict-fix`,
+ * again as `manual-fix`. While that approval is open or rejected it stays `conflict-fix`,
  * so the label holds and a reject sticks.
  */
 function effectiveReason(prev: ApprovalPrev, reason: unknown): unknown {

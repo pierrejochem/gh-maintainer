@@ -20,6 +20,9 @@ components:
   # TLS from a private CA via cert-manager. Remove it if you bring your own
   # certificate in Secret gh-maintainer-tls (or use your issuer/ACME).
   - ../../components/private-ca
+  # Manual fix console (terminal in a per-session pod): off by default. To enable,
+  # add ../../components/fix-console here and pin FIX_SHELL_IMAGE with a patch;
+  # see the header of deploy/components/fix-console/kustomization.yaml.
 # Pinned to a release. Upgrade by changing both tags (releases:
 # https://github.com/pierrejochem/gh-maintainer/releases), or use a build tag
 # such as "sha-abc1234". Avoid `main`: nodes keep an already-pulled image.

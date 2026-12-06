@@ -13,6 +13,8 @@ resources:
 components:
   - ../../components/traefik
   - ../../components/private-ca
+  # Manual fix console (RBAC, /fix-sessions ingress path, fix-shell egress policy).
+  - ../../components/fix-console
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
     newTag: "1.4.1"
@@ -30,6 +32,22 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/env/1/value
         value: pierrejochem
+  # Keep after the OWNER patch: that one addresses env by index.
+  # fix-shell is published from release 1.5.0; deploy only after that release exists
+  # (bump this together with the two newTag values above).
+  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: status-server }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: status-server
+                env:
+                  - name: FIX_SHELL_IMAGE
+                    value: ghcr.io/pierrejochem/gh-maintainer-fix-shell:1.4.1
   - target: { version: v1, kind: PersistentVolumeClaim, name: status-server-data }
     patch: |-
       - op: add

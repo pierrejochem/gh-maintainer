@@ -1,0 +1,89 @@
+# Optional: the manual fix console (terminal in a per-session pod, spawned by the
+# status server). Off by default; enable it from your overlay:
+#
+#   components:
+#     - ../../components/fix-console
+#   patches:
+#     # FIX_SHELL_IMAGE is an env value, so `images:` does not rewrite it. Pin it
+#     # to the same release as the other images (see overlays/pjo-vpn).
+#     - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+#       patch: |-
+#         apiVersion: apps/v1
+#         kind: Deployment
+#         metadata: { name: status-server }
+#         spec: { template: { spec: { containers: [ { name: status-server, env: [ { name: FIX_SHELL_IMAGE, value: "ghcr.io/pierrejochem/gh-maintainer-fix-shell:1.5.0" } ] } ] } } }
+#
+# It also needs, in Secret gh-maintainer: TERMINAL_TOKEN, GITHUB_APP_ID and
+# GITHUB_APP_PRIVATE_KEY (deploy/secret.example.yaml), and a CNI that enforces
+# NetworkPolicy (fix-shell-egress below is the only barrier between a session
+# shell and your cluster network).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - rbac.yaml
+  - networkpolicy.yaml
+patches:
+  # Turns on the fix terminal in the status server (all four env vars set =
+  # enabled). Env entries are appended (`/-`), never prepended, so overlay JSON
+  # patches that address the base env by index (OWNER is env/1) keep working.
+  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: status-server
+      # Needed for the Kubernetes API (pods, exec). The base turns it off.
+      - op: replace
+        path: /spec/template/spec/automountServiceAccountToken
+        value: true
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: POD_NAMESPACE
+          valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+      # Overlays pin this to a release (an env value is not touched by `images:`).
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: FIX_SHELL_IMAGE, value: "ghcr.io/pierrejochem/gh-maintainer-fix-shell:main" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: GITHUB_APP_PRIVATE_KEY_FILE, value: /secrets/app.pem }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: TERMINAL_TOKEN
+          valueFrom: { secretKeyRef: { name: gh-maintainer, key: TERMINAL_TOKEN } }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: GITHUB_APP_ID
+          valueFrom: { secretKeyRef: { name: gh-maintainer, key: GITHUB_APP_ID } }
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: { name: app-key, mountPath: /secrets, readOnly: true }
+      # defaultMode 0440, not 0400: files are owned by root and the process runs as
+      # uid 10001. kubelet applies fsGroup (10001) to the volume and ORs in group
+      # read, but 0440 states the intent instead of relying on that side effect.
+      # World access stays closed.
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: app-key
+          secret:
+            secretName: gh-maintainer
+            items: [{ key: GITHUB_APP_PRIVATE_KEY, path: app.pem }]
+            defaultMode: 0440
+  - target: { group: networking.k8s.io, version: v1, kind: Ingress, name: status-server }
+    patch: |-
+      # The terminal WebSocket and the session API. Traefik proxies WebSocket
+      # upgrades without extra annotations (deploy/components/traefik needs no
+      # change); ingress-nginx needs a long send timeout (read timeout is already
+      # 3600 in the base) so an idle terminal is not cut.
+      - op: add
+        path: /spec/rules/0/http/paths/-
+        value:
+          path: /fix-sessions
+          pathType: Prefix
+          backend: { service: { name: status-server, port: { name: http } } }
+      - op: add
+        path: /metadata/annotations/nginx.ingress.kubernetes.io~1proxy-send-timeout
+        value: "3600"

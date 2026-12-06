@@ -1,0 +1,42 @@
+# Session pods (label app=fix-shell): no ingress, egress only to DNS and to the
+# public internet on 443 (github.com, registry.npmjs.org). Private, link-local
+# (cloud metadata 169.254.169.254) and CGNAT ranges are excluded, so a session
+# cannot reach the cluster, the Kubernetes API, the status server or node
+# services. NetworkPolicy cannot filter by hostname: 443 to the public internet
+# is the narrowest portable rule. The CNI must enforce NetworkPolicy; on one that
+# does not (e.g. plain flannel) this policy is silently ignored.
+# If your pod or service CIDR is public address space, add it to `except`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fix-shell-egress
+  namespace: gh-maintainer
+spec:
+  podSelector:
+    matchLabels:
+      app: fix-shell
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    # DNS: kube-dns / CoreDNS (same labels on k3s, microk8s, kubeadm).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - { protocol: TCP, port: 443 }

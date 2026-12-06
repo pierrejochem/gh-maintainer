@@ -32,8 +32,7 @@ async function conflictFilesFor(
     return { files: stuck.files, ...(stuck.filesTruncated ? { filesTruncated: true } : {}) };
   }
   try {
-    const { headRef } = await ctx.gh.getPr(ctx.repo, pr.number);
-    const { files, truncated } = await ctx.conflictFiles(ctx.repo, headRef, pr.baseRef);
+    const { files, truncated } = await ctx.conflictFiles(ctx.repo, pr.headRef, pr.baseRef);
     return { files, ...(truncated ? { filesTruncated: true } : {}) };
   } catch (e) {
     if (e instanceof RateLimitedError) throw e;
@@ -64,6 +63,8 @@ async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: Conflic
     nextStepAt: d.kind === 'wait' ? d.nextStepAt : null,
     headSha: pr.headSha,
     baseSha: pr.baseSha,
+    headRef: pr.headRef,
+    baseRef: pr.baseRef,
   };
   // Before any step event: the server needs the row to record the step on.
   ctx.emit('pr.conflict', data);
@@ -74,8 +75,9 @@ async function handleConflict(ctx: ModuleContext, pr: PrSnapshot, state: Conflic
       // In dry run the action.would_comment event is the record and the step does not advance.
       if (!ctx.cfg.dryRun) ctx.emit('pr.rebase_requested', { pr: pr.number, command: d.kind });
       return;
-    case 'fix':
-      // replaced by the manual state in the next change
+    case 'manual':
+      // In dry run the step does not advance, as for rebase/recreate.
+      if (!ctx.cfg.dryRun) ctx.emit('pr.manual_required', { pr: pr.number });
       return;
     case 'wait':
       return;

@@ -146,6 +146,7 @@ const pr = (number: number, over: Partial<PrSnapshot> = {}): PrSnapshot => ({
   conflict: false,
   mergeableState: 'clean',
   headSha: `head-${number}`,
+  headRef: `dependabot/npm/pr-${number}`,
   baseRef: 'main',
   baseSha: 'base-sha',
   foreignCommits: false,
@@ -361,7 +362,7 @@ describe('runAll: dependabot module', () => {
     expect(t.writes).toEqual([{ op: 'mergePr', args: ['a', 1, 'squash', 'head-1'] }]);
     expect(ofType(t.events, 'pr.merged')[0]?.data).toEqual({ pr: 1, title: pr(1).title });
     expect(res.merged).toBe(1);
-    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 1, approvals: 0, fixes: 0, branchesDeleted: 0 });
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'ok', merged: 1, approvals: 0, branchesDeleted: 0 });
   });
 
   test('major PR requests approval and is never merged', async () => {
@@ -422,7 +423,7 @@ describe('runAll: dry run', () => {
     expect(ofType(t.events, 'pr.merged')).toEqual([]);
     expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
     expect(ofType(t.events, 'branch.deleted')).toEqual([]);
-    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'pending', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 });
+    expect(ofType(t.events, 'repo.done', 'a')[0]?.data).toEqual({ status: 'pending', merged: 0, approvals: 0, branchesDeleted: 0 });
     expect(ofType(t.events, 'run.finished')[0]?.data).toMatchObject({ merged: 0, branchesDeleted: 0 });
   });
 
@@ -650,9 +651,9 @@ describe('runAll: event order', () => {
     expect(ev.at(-1)).toEqual({
       type: 'run.finished',
       repo: undefined,
-      data: { merged: 1, approvals: 0, fixes: 0, branchesDeleted: 1, errors: 1, rateLimited: false },
+      data: { merged: 1, approvals: 0, branchesDeleted: 1, errors: 1, rateLimited: false },
     });
-    expect(res).toEqual({ merged: 1, approvals: 0, fixes: 0, branchesDeleted: 1, errors: 1, rateLimited: false });
+    expect(res).toEqual({ merged: 1, approvals: 0, branchesDeleted: 1, errors: 1, rateLimited: false });
 
     for (const repo of ['a', 'b', 'c']) {
       const idx = ev.map((e, i) => (e.repo === repo ? i : -1)).filter((i) => i >= 0);
@@ -682,7 +683,6 @@ describe('runAll: event order', () => {
     expect(ofType(t.events, 'run.finished')[0]?.data).toEqual({
       merged: 0,
       approvals: 0,
-      fixes: 0,
       branchesDeleted: 0,
       errors: 1,
       rateLimited: false,
@@ -825,6 +825,7 @@ describe('runAll: conflict ladder', () => {
     expect(ofType(t.events, 'pr.conflict')[0]?.data).toEqual({
       pr: 4, title: pr(4).title, url: URL4, state: 'dirty', files: ['pnpm-lock.yaml'], step: 0,
       stuckSince: NOW.toISOString(), nextStep: null, nextStepAt: null, headSha: 'head-4', baseSha: 'base-sha',
+      headRef: 'dependabot/npm/pr-4', baseRef: 'main',
     });
     expect(t.writes).toEqual([{ op: 'comment', args: ['a', 4, '@dependabot rebase'] }]);
     expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4, command: 'rebase' });
@@ -847,13 +848,29 @@ describe('runAll: conflict ladder', () => {
     expect(ofType(t.events, 'pr.rebase_requested')[0]?.data).toEqual({ pr: 4, command: 'recreate' });
   });
 
-  test('step 2 after 48h: the due manual step does nothing yet (wait)', async () => {
+  test('step 2 after 48h: hands over to a person with pr.manual_required, no comment', async () => {
     const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(2, { stuckSince: ago(49 * HOUR) })));
     await runAll(t.deps);
     expect(t.writes).toEqual([]);
     expect(ofType(t.events, 'approval.requested')).toEqual([]);
-    expect(ofType(t.events, 'pr.pending')).toEqual([]);
-    expect(ofType(t.events, 'pr.conflict')[0]?.data).not.toHaveProperty('blocked');
+    expect(ofType(t.events, 'pr.manual_required')[0]?.data).toEqual({ pr: 4 });
+    const types = t.events.map((e) => e.type);
+    expect(types.indexOf('pr.conflict')).toBeLessThan(types.indexOf('pr.manual_required'));
+  });
+
+  test('foreign commits on a newly stuck PR: manual at once, no comment', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4, { foreignCommits: true })] }]);
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'pr.manual_required')[0]?.data).toEqual({ pr: 4 });
+  });
+
+  test('step 3 stays quiet: no repeat of pr.manual_required', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], withState(stored(3, { stuckSince: ago(100 * HOUR) })));
+    await runAll(t.deps);
+    expect(t.writes).toEqual([]);
+    expect(ofType(t.events, 'pr.manual_required')).toEqual([]);
+    expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ step: 3, nextStep: null, nextStepAt: null });
   });
 
   test('behind PR: no test merge, files []', async () => {
@@ -930,5 +947,11 @@ describe('runAll: conflict ladder', () => {
     expect(t.writes).toEqual([]);
     expect(ofType(t.events, 'action.would_comment')[0]?.data).toMatchObject({ pr: 4, body: '@dependabot rebase' });
     expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
+  });
+
+  test('dry run: the manual hand-over emits no step event (the step does not advance)', async () => {
+    const t = setup([{ summary: { name: 'a' }, prs: [dirty(4)] }], { ...withState(stored(2, { stuckSince: ago(49 * HOUR) })), cfg: 'dryRun: true' });
+    await runAll(t.deps);
+    expect(ofType(t.events, 'pr.manual_required')).toEqual([]);
   });
 });

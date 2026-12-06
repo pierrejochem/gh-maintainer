@@ -18,7 +18,7 @@ function feed() {
     ev('r1', 'repo.started', 'mobile-app'),
     ev('r1', 'pr.merged', 'mobile-app', { pr: 230, title: 'bump kotlin' }),
     ev('r1', 'repo.done', 'mobile-app', { status: 'ok' }),
-    ev('r1', 'run.finished', undefined, { merged: 1, approvals: 0, fixes: 0, branchesDeleted: 0, errors: 0 }),
+    ev('r1', 'run.finished', undefined, { merged: 1, approvals: 0, branchesDeleted: 0, errors: 0 }),
   ];
   const latest = [
     ev('r2', 'run.started'),
@@ -31,7 +31,7 @@ function feed() {
     ev('r2', 'repo.error', 'infra-terraform-modules-shared', { message: 'npm ci failed: ERESOLVE could not resolve peer dependency' }),
     ev('r2', 'repo.started', 'web-shop'),
     ev('r2', 'approval.requested', 'web-shop', { pr: 88, title: 'bump react-router', reason: 'major', url: 'https://github.com/acme/web-shop/pull/88' }),
-    ev('r2', 'run.finished', undefined, { merged: 1, approvals: 1, fixes: 0, branchesDeleted: 0, errors: 1 }),
+    ev('r2', 'run.finished', undefined, { merged: 1, approvals: 1, branchesDeleted: 0, errors: 1 }),
   ];
   return newestFirst([...older, ...latest]);
 }

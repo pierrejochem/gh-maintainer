@@ -11,7 +11,7 @@ const REPO_DONE_STATUSES: ReadonlySet<unknown> = new Set(['ok', 'pending', 'fail
 const APPROVAL_REASONS: ReadonlySet<unknown> = new Set(['major', 'manual-fix', 'conflict-fix']);
 const CONFLICT_STATES: ReadonlySet<unknown> = new Set(['dirty', 'behind']);
 const LADDER_STEPS: ReadonlySet<unknown> = new Set([0, 1, 2, 3]);
-const NEXT_STEPS: ReadonlySet<unknown> = new Set([null, 'recreate', 'fix']);
+const NEXT_STEPS: ReadonlySet<unknown> = new Set([null, 'recreate', 'manual']);
 
 function fail(e: AgentEvent, what: string): never {
   throw new MalformedEvent(`${e.type}: ${what}`);
@@ -176,6 +176,10 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       return [];
     }
 
+    case 'pr.manual_required':
+      db.prepare('UPDATE conflicts SET step = 3, stepAt = ? WHERE id = ?').run(e.ts, `${needRepo(e)}#${needPr(e)}`);
+      return [];
+
     case 'approval.rejected':
     case 'approval.closed': {
       const repo = needRepo(e);
@@ -206,19 +210,21 @@ function applyConflict(db: Db, e: AgentEvent): void {
   const stuckSince = needString(e, 'stuckSince');
   const headSha = needString(e, 'headSha');
   const baseSha = needString(e, 'baseSha');
+  const headRef = needString(e, 'headRef');
+  const baseRef = needString(e, 'baseRef');
   if (!CONFLICT_STATES.has(d.state)) fail(e, 'invalid state');
   if (!LADDER_STEPS.has(d.step)) fail(e, 'invalid step');
   if (!NEXT_STEPS.has(d.nextStep ?? null)) fail(e, 'invalid nextStep');
   if (d.nextStepAt !== undefined && d.nextStepAt !== null && typeof d.nextStepAt !== 'string') fail(e, 'invalid nextStepAt');
-  if (d.blocked !== undefined && typeof d.blocked !== 'string') fail(e, 'invalid blocked');
   const files = d.files;
   if (files !== null && !(Array.isArray(files) && files.every((f) => typeof f === 'string'))) fail(e, 'invalid files');
   db.prepare(
-    `INSERT INTO conflicts (id, repo, pr, title, url, state, files, filesTruncated, filesError, step, stuckSince, stepAt, nextStep, nextStepAt, blocked, headSha, baseSha, runId, updatedAt)
-     VALUES (@id, @repo, @pr, @title, @url, @state, @files, @filesTruncated, @filesError, @step, @stuckSince, NULL, @nextStep, @nextStepAt, @blocked, @headSha, @baseSha, @runId, @ts)
+    `INSERT INTO conflicts (id, repo, pr, title, url, state, files, filesTruncated, filesError, step, stuckSince, stepAt, nextStep, nextStepAt, headSha, baseSha, headRef, baseRef, runId, updatedAt)
+     VALUES (@id, @repo, @pr, @title, @url, @state, @files, @filesTruncated, @filesError, @step, @stuckSince, NULL, @nextStep, @nextStepAt, @headSha, @baseSha, @headRef, @baseRef, @runId, @ts)
      ON CONFLICT (id) DO UPDATE SET title = excluded.title, url = excluded.url, state = excluded.state, files = excluded.files,
        filesTruncated = excluded.filesTruncated, filesError = excluded.filesError, nextStep = excluded.nextStep,
-       nextStepAt = excluded.nextStepAt, blocked = excluded.blocked, headSha = excluded.headSha, baseSha = excluded.baseSha, runId = excluded.runId, updatedAt = excluded.updatedAt`,
+       nextStepAt = excluded.nextStepAt, headSha = excluded.headSha, baseSha = excluded.baseSha,
+       headRef = excluded.headRef, baseRef = excluded.baseRef, runId = excluded.runId, updatedAt = excluded.updatedAt`,
   ).run({
     id: `${repo}#${pr}`,
     repo,
@@ -233,9 +239,10 @@ function applyConflict(db: Db, e: AgentEvent): void {
     stuckSince,
     nextStep: d.nextStep ?? null,
     nextStepAt: typeof d.nextStepAt === 'string' ? d.nextStepAt : null,
-    blocked: typeof d.blocked === 'string' ? d.blocked : null,
     headSha,
     baseSha,
+    headRef,
+    baseRef,
     runId: e.runId,
     ts: e.ts,
   });

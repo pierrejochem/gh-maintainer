@@ -7,7 +7,6 @@ import type { runScanners } from '../scanners/run.js';
 export interface RepoCounts {
   merged: number;
   approvals: number;
-  fixes: number;
   branchesDeleted: number;
   /** A `pr.pending` or `approval.requested` was emitted. */
   pending: boolean;
@@ -42,7 +41,6 @@ export interface ModuleContext {
 export const newCounts = (): RepoCounts => ({
   merged: 0,
   approvals: 0,
-  fixes: 0,
   branchesDeleted: 0,
   pending: false,
   failing: false,

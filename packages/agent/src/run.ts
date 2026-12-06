@@ -29,7 +29,6 @@ export interface RunDeps {
 export interface RunResult {
   merged: number;
   approvals: number;
-  fixes: number;
   branchesDeleted: number;
   errors: number;
   rateLimited: boolean;
@@ -62,7 +61,6 @@ export function selectRepos(repos: RepoSummary[], cfg: Config): RepoSummary[] {
 const repoTotals = ({ counts: c }: ModuleContext) => ({
   merged: c.merged,
   approvals: c.approvals,
-  fixes: c.fixes,
   branchesDeleted: c.branchesDeleted,
 });
 
@@ -92,7 +90,7 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
   const scrub = (m: string) => scrubSecrets(m, [token, ...extraSecrets]);
   const gh = cfg.dryRun ? withDryRun(deps.gh, (type, repo, data) => emit.emit(type, repo, data)) : deps.gh;
   const runStart = deps.now();
-  const totals: RunResult = { merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0, errors: 0, rateLimited: false };
+  const totals: RunResult = { merged: 0, approvals: 0, branchesDeleted: 0, errors: 0, rateLimited: false };
   const finish = () => emit.emit('run.finished', undefined, { ...totals });
 
   emit.emit('run.started', undefined, { dryRun: cfg.dryRun });
@@ -157,7 +155,6 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       // Actions already taken count even when the repo failed later on.
       totals.merged += ctx.counts.merged;
       totals.approvals += ctx.counts.approvals;
-      totals.fixes += ctx.counts.fixes;
       totals.branchesDeleted += ctx.counts.branchesDeleted;
     }
     const c = ctx.counts;

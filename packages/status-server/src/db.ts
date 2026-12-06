@@ -78,10 +78,10 @@ CREATE TABLE IF NOT EXISTS conflicts (
   stepAt TEXT,
   nextStep TEXT,
   nextStepAt TEXT,
-  blocked TEXT,
-  fixOutcome TEXT,
   headSha TEXT NOT NULL,
   baseSha TEXT NOT NULL,
+  headRef TEXT,
+  baseRef TEXT,
   runId TEXT NOT NULL,
   updatedAt TEXT NOT NULL
 );
@@ -92,11 +92,24 @@ CREATE TABLE IF NOT EXISTS scan_meta (
 );
 `;
 
+/**
+ * Columns added to `conflicts` after the first release. `CREATE TABLE IF NOT
+ * EXISTS` leaves an existing table alone, so older databases get them here.
+ * The retired `blocked` and `fixOutcome` columns stay in old databases, unused.
+ */
+const ADDED_CONFLICT_COLUMNS = ['headRef', 'baseRef'];
+
+function migrate(db: Db): void {
+  const have = new Set((db.pragma('table_info(conflicts)') as { name: string }[]).map((c) => c.name));
+  for (const col of ADDED_CONFLICT_COLUMNS) if (!have.has(col)) db.exec(`ALTER TABLE conflicts ADD COLUMN ${col} TEXT`);
+}
+
 /** Opens (or creates) the status database. Use ':memory:' for tests. */
 export function openDb(path: string): Db {
   const db = new Database(path);
   if (path !== ':memory:') db.pragma('journal_mode = WAL');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
@@ -220,23 +233,36 @@ interface ConflictDbRow {
   stepAt: string | null;
   nextStep: ConflictRow['nextStep'];
   nextStepAt: string | null;
-  blocked: string | null;
-  fixOutcome: 'pushed' | 'failed' | null;
   headSha: string;
   baseSha: string;
+  headRef: string | null;
+  baseRef: string | null;
   runId: string;
   updatedAt: string;
 }
 
 function toConflict(r: ConflictDbRow): ConflictRow {
-  const { files, filesTruncated, filesError, blocked, fixOutcome, ...rest } = r;
   return {
-    ...rest,
-    ...(blocked !== null ? { blocked } : {}),
-    ...(fixOutcome !== null ? { fixOutcome } : {}),
-    files: files === null ? null : (JSON.parse(files) as string[]),
-    ...(filesTruncated ? { filesTruncated: true } : {}),
-    ...(filesError !== null ? { filesError } : {}),
+    id: r.id,
+    repo: r.repo,
+    pr: r.pr,
+    title: r.title,
+    url: r.url,
+    state: r.state,
+    step: r.step,
+    stuckSince: r.stuckSince,
+    stepAt: r.stepAt,
+    nextStep: r.nextStep,
+    nextStepAt: r.nextStepAt,
+    headSha: r.headSha,
+    baseSha: r.baseSha,
+    headRef: r.headRef ?? '',
+    baseRef: r.baseRef ?? '',
+    runId: r.runId,
+    updatedAt: r.updatedAt,
+    files: r.files === null ? null : (JSON.parse(r.files) as string[]),
+    ...(r.filesTruncated ? { filesTruncated: true } : {}),
+    ...(r.filesError !== null ? { filesError: r.filesError } : {}),
   };
 }
 

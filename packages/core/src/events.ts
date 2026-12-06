@@ -12,6 +12,7 @@ export type EventType =
   | 'pr.merged'
   | 'pr.pending'
   | 'pr.rebase_requested'
+  | 'pr.manual_required'
   | 'pr.conflict'
   | 'pr.conflict_resolved'
   | 'approval.requested'
@@ -70,7 +71,7 @@ export interface Approval {
 /** Why a Dependabot PR is stuck: `dirty` = merge conflict, `behind` = out of date with a required up-to-date base. */
 export type ConflictKind = 'dirty' | 'behind';
 
-/** Escalation ladder step taken so far: 0 none, 1 `@dependabot rebase`, 2 `@dependabot recreate`, 3 AI conflict fix. */
+/** Escalation ladder step taken so far: 0 none, 1 `@dependabot rebase`, 2 `@dependabot recreate`, 3 handed over to a person (manual). */
 export type LadderStep = 0 | 1 | 2 | 3;
 
 /** Ladder state the status server keeps for a stuck PR (served to the agent). */
@@ -97,12 +98,13 @@ export interface PrConflictData {
   filesError?: string;
   step: LadderStep;
   stuckSince: string;
-  nextStep: 'recreate' | 'fix' | null;
+  nextStep: 'recreate' | 'manual' | null;
   nextStepAt: string | null;
-  /** The AI fix is due but cannot run now: the fixer gate's reason (`fixer disabled`, `cooldown`, `time budget`). */
-  blocked?: string;
   headSha: string;
   baseSha: string;
+  /** Head and base branch names, for the manual fix console. */
+  headRef: string;
+  baseRef: string;
 }
 
 /** A stuck PR as stored by the status server and shown by the widget. */
@@ -111,8 +113,6 @@ export interface ConflictRow extends PrConflictData {
   id: string;
   repo: string;
   stepAt: string | null;
-  /** Result of the last conflict fix (step 3), when one ran. */
-  fixOutcome?: 'pushed' | 'failed';
   /** Run that last reported the PR stuck. */
   runId: string;
   updatedAt: string;

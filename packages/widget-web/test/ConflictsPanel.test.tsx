@@ -9,7 +9,7 @@ const NOW = Date.parse('2026-12-02T03:00:00.000Z');
 const row = (over: Partial<ConflictRow> = {}): ConflictRow => ({
   id: 'demo#4', repo: 'demo', pr: 4, title: 'Bump vite from 5.1.0 to 5.4.2', url: 'https://github.com/o/demo/pull/4',
   state: 'dirty', files: ['pnpm-lock.yaml'], step: 1, stuckSince: '2026-12-02T00:00:00.000Z', stepAt: '2026-12-02T00:00:00.000Z',
-  nextStep: 'recreate', nextStepAt: '2026-12-03T00:00:00.000Z', headSha: 'h', baseSha: 'b', runId: 'x', updatedAt: 'x', ...over,
+  nextStep: 'recreate', nextStepAt: '2026-12-03T00:00:00.000Z', headSha: 'h', baseSha: 'b', headRef: 'dependabot/x', baseRef: 'main', runId: 'x', updatedAt: 'x', ...over,
 });
 const panel = (rows: ConflictRow[]) => render(<ConflictsPanel conflicts={Object.fromEntries(rows.map((r) => [r.id, r]))} now={NOW} />);
 

@@ -1,5 +1,9 @@
 import type { AgentEvent, Finding, FindingSource, StoredEvent } from '@ghm/core';
 import { findingId } from '@ghm/core';
+import Database from 'better-sqlite3';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
 import { getState, repoConflicts, ingest, lastLocalScan, openDb, pruneEvents } from '../src/index.js';
@@ -87,7 +91,7 @@ test('a second run.started aborts the first (killed agent pod)', () => {
 });
 
 test('run.finished sets finished, finishedAt and totals', () => {
-  const totals = { merged: 2, approvals: 1, fixes: 0, branchesDeleted: 3, errors: 0, rateLimited: 0 };
+  const totals = { merged: 2, approvals: 1, branchesDeleted: 3, errors: 0, rateLimited: 0 };
   run([ev('run.started', {}, undefined, { ts: RUN1 }), ev('run.finished', totals, undefined, { ts: '2026-11-28T10:30:00.000Z' })]);
   expect(getState(db).run).toEqual({ id: RUN1, status: 'finished', startedAt: RUN1, finishedAt: '2026-11-28T10:30:00.000Z', totals });
 });
@@ -101,7 +105,7 @@ test('run.rate_limited with null remaining is stored without other effects', () 
 test('repo.started creates a pending repo, but keeps the status of a known repo', () => {
   run([ev('repo.started', {}, 'a')]);
   expect(getState(db).repos).toEqual([{ name: 'a', status: 'pending', lastRunId: RUN1 }]);
-  run([ev('repo.done', { status: 'ok', merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0 }, 'a')]);
+  run([ev('repo.done', { status: 'ok', merged: 0, approvals: 0, branchesDeleted: 0 }, 'a')]);
   run([ev('repo.started', {}, 'a', { runId: RUN2 })]);
   expect(getState(db).repos).toEqual([{ name: 'a', status: 'ok', lastRunId: RUN2 }]);
 });
@@ -334,6 +338,8 @@ describe('conflicts', () => {
     nextStepAt: null,
     headSha: 'h1',
     baseSha: 'b1',
+    headRef: 'dependabot/npm/a',
+    baseRef: 'main',
     ...over,
   });
   const at = (ts: string, runId = RUN1) => ({ ts, runId });
@@ -369,8 +375,45 @@ describe('conflicts', () => {
     expect(conflicts()).toEqual([]);
   });
 
-  test('pr.conflict with a non-string blocked is rejected', () => {
-    run([ev('pr.conflict', conflict({ blocked: 3 }), 'r')]);
+  test('manual_required sets step 3 and stepAt; no row inserts nothing', () => {
+    run([ev('pr.manual_required', { pr: 9 }, 'r')]);
+    expect(conflicts()).toEqual([]);
+    run([ev('pr.conflict', conflict(), 'r'), ev('pr.manual_required', { pr: 4 }, 'r', at('2026-12-03T00:00:00.000Z'))]);
+    expect(conflicts()[0]).toMatchObject({ step: 3, stepAt: '2026-12-03T00:00:00.000Z' });
+    // A later report keeps step 3 (the server owns the step).
+    run([ev('pr.conflict', conflict({ step: 0 }), 'r', at('2026-12-04T00:00:00.000Z', RUN2))]);
+    expect(conflicts()[0]).toMatchObject({ step: 3 });
+    expect(repoConflicts(db, 'r')[4]).toMatchObject({ step: 3 });
+  });
+
+  test('a stored row without refs (older database) is served with empty refs', () => {
+    run([ev('pr.conflict', conflict(), 'r')]);
+    db.prepare("UPDATE conflicts SET headRef = NULL, baseRef = NULL").run();
+    expect(conflicts()[0]).toMatchObject({ headRef: '', baseRef: '' });
+  });
+
+  test('an existing database without the ref columns is upgraded, old columns ignored', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'ghm-')), 'old.db');
+    const old = new Database(path);
+    old.exec(`CREATE TABLE conflicts (id TEXT PRIMARY KEY, repo TEXT NOT NULL, pr INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL,
+      files TEXT, filesTruncated INTEGER NOT NULL DEFAULT 0, filesError TEXT, step INTEGER NOT NULL, stuckSince TEXT NOT NULL, stepAt TEXT, nextStep TEXT, nextStepAt TEXT,
+      blocked TEXT, fixOutcome TEXT, headSha TEXT NOT NULL, baseSha TEXT NOT NULL, runId TEXT NOT NULL, updatedAt TEXT NOT NULL)`);
+    old.prepare("INSERT INTO conflicts VALUES ('r#4','r',4,'t','u','dirty',NULL,0,NULL,1,?,NULL,NULL,NULL,'cooldown','failed','h','b','x','x')").run(T0);
+    old.close();
+    const upgraded = openDb(path);
+    expect(getState(upgraded).conflicts).toEqual([
+      { id: 'r#4', repo: 'r', pr: 4, title: 't', url: 'u', state: 'dirty', files: null, step: 1, stuckSince: T0, stepAt: null, nextStep: null, nextStepAt: null,
+        headSha: 'h', baseSha: 'b', headRef: '', baseRef: '', runId: 'x', updatedAt: 'x' },
+    ]);
+    upgraded.close();
+  });
+
+  test.each([
+    ['missing headRef', { headRef: undefined }],
+    ['missing baseRef', { baseRef: undefined }],
+    ['non-string baseRef', { baseRef: 3 }],
+  ])('pr.conflict with %s is rejected', (_n, over) => {
+    run([ev('pr.conflict', conflict(over), 'r')]);
     expect(conflicts()).toEqual([]);
   });
 
@@ -404,6 +447,7 @@ describe('conflicts', () => {
   test.each([
     ['bad state', { state: 'weird' }],
     ['bad step', { step: 7 }],
+    ['bad nextStep', { nextStep: 'fix' }],
     ['bad files', { files: [1] }],
     ['missing url', { url: undefined }],
     ['missing stuckSince', { stuckSince: undefined }],

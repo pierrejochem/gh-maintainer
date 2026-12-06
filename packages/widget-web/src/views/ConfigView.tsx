@@ -63,7 +63,7 @@ function ConfigPanels({ config }: { config: Config }) {
         <Row label="Owner" hint="GitHub user or organization the agent maintains.">
           <span className="val val-mono">{owner}</span>
         </Row>
-        <Row label="Mode" hint={dryRun ? 'Only reports what it would do: nothing is merged, pushed or deleted.' : 'Merges, pushes fixes and deletes branches.'}>
+        <Row label="Mode" hint={dryRun ? 'Only reports what it would do: nothing is merged, pushed or deleted.' : 'Merges and deletes branches.'}>
           {dryRun ? (
             <span className="badge badge-dry">DRY-RUN</span>
           ) : (

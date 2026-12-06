@@ -35,7 +35,7 @@ export function AboutView({ baseUrl = '', now }: { baseUrl?: string; now: number
         <h2 id="about-h" className="about-wordmark">
           <Wordmark />
         </h2>
-        <p className="about-lede">A self-hosted agent that keeps your GitHub repositories tidy: it merges safe Dependabot updates, fixes failing ones, prunes stale branches and flags security findings, asking you before anything risky.</p>
+        <p className="about-lede">A self-hosted agent that keeps your GitHub repositories tidy: it merges safe Dependabot updates, nudges stuck ones, prunes stale branches and flags security findings, asking you before anything risky.</p>
       </section>
 
       {info ? (

@@ -167,7 +167,7 @@ describe('meta routes', () => {
     expect((await app.inject({ method: 'GET', url, headers: AUTH })).json()).toEqual({ conflicts: {} });
     ingest(db, [ev('pr.conflict', {
       pr: 4, title: 't', url: 'u', state: 'behind', files: [], step: 0, stuckSince: '2026-12-01T00:00:00.000Z',
-      nextStep: null, nextStepAt: null, headSha: 'h', baseSha: 'b',
+      nextStep: null, nextStepAt: null, headSha: 'h', baseSha: 'b', headRef: 'dependabot/x', baseRef: 'main',
     }, 'my repo')], () => {});
     const res = await app.inject({ method: 'GET', url, headers: AUTH });
     expect(res.statusCode).toBe(200);

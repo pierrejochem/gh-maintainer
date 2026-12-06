@@ -62,7 +62,7 @@ const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hook
  * mergeable unknown → failure → classify → release age → mergeable state.
  * - A conflicted (`dirty`) or out-of-date (`behind`) PR goes to the conflict
  *   ladder first, whatever its checks, type or commits.
- * - Otherwise a PR with any non-Dependabot commit (e.g. an AI fix) goes to the
+ * - Otherwise a PR with any non-Dependabot commit (e.g. a human edit) goes to the
  *   approval queue, whatever its checks.
  * - Major or unparseable bumps go to the approval queue whatever the
  *   mergeable_state ('blocked' often means "needs an approving review", which

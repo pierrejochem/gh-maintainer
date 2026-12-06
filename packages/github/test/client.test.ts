@@ -120,7 +120,7 @@ test('listDependabotPrs keeps only dependabot PRs and derives checks/conflict', 
   mockChecks('sha5', [{ status: 'queued', conclusion: null }]);
   for (const n of [1, 3, 4, 5]) mockCommits(n);
   const prs = await gh().listDependabotPrs('r');
-  const extra = (n: number, mergeableState: string) => ({ mergeableState, headSha: `sha${n}`, baseRef: 'main', baseSha: 'basesha', foreignCommits: false, createdAt: '2026-12-01T10:00:00Z' });
+  const extra = (n: number, mergeableState: string) => ({ mergeableState, headSha: `sha${n}`, headRef: `branch-${n}`, baseRef: 'main', baseSha: 'basesha', foreignCommits: false, createdAt: '2026-12-01T10:00:00Z' });
   expect(prs).toEqual([
     { number: 1, title: 'PR 1', body: 'body 1', checks: 'success', mergeable: true, conflict: false, ...extra(1, 'clean') },
     { number: 3, title: 'PR 3', body: 'body 3', checks: 'failure', mergeable: false, conflict: true, ...extra(3, 'dirty') },
@@ -148,7 +148,7 @@ test('listDependabotPrs exposes the PR createdAt', async () => {
   expect(p?.createdAt).toBe('2026-12-01T10:00:00Z');
 });
 
-test('PR snapshots carry the base ref and sha', async () => {
+test('PR snapshots carry the head ref and the base ref and sha', async () => {
   nock(API).get(`${R}/pulls`).query(true).reply(200, [pull(1, 'dependabot[bot]')]);
   nock(API)
     .get(`${R}/pulls/1`)
@@ -156,7 +156,7 @@ test('PR snapshots carry the base ref and sha', async () => {
   mockChecks('sha1', [{ status: 'completed', conclusion: 'success' }]);
   mockCommits(1);
   const [p] = await gh().listDependabotPrs('r');
-  expect(p).toMatchObject({ baseRef: 'develop', baseSha: 'abc' });
+  expect(p).toMatchObject({ headRef: 'branch-1', baseRef: 'develop', baseSha: 'abc' });
 });
 
 test('getPr returns the snapshot plus state, merged, headRef and headSha', async () => {

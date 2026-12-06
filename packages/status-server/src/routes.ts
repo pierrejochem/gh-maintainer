@@ -8,7 +8,7 @@ import type { ApprovalResult } from './approve.js';
 import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
 import { readInfo, type ServerInfo } from './info.js';
 import type { Db } from './db.js';
-import { getState, repoConflicts, lastEventId, lastFixAttempt, lastLocalScan } from './db.js';
+import { getState, repoConflicts, lastEventId, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
 import type { SseHub } from './sse.js';
 import { openEventStream } from './sse.js';
@@ -146,11 +146,6 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
       );
     }
     return reply.code(202).send({ accepted: events.length });
-  });
-
-  app.get<{ Params: { repo: string; pr: string } }>('/fix-attempts/:repo/:pr', { onRequest: requireBearer }, async (req, reply) => {
-    if (!/^\d+$/.test(req.params.pr)) return reply.code(400).send({ error: 'invalid pr' });
-    return { lastAttemptAt: lastFixAttempt(db, req.params.repo, Number(req.params.pr)) };
   });
 
   // Agent route: ladder state of every stuck PR of a repo, keyed by PR number (one request per repo).

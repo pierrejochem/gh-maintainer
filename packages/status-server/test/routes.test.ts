@@ -144,21 +144,11 @@ describe('POST /events', () => {
 
 describe('meta routes', () => {
   test('require the bearer token', async () => {
-    expect((await app.inject({ method: 'GET', url: '/fix-attempts/a/1' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/scan-meta/a' })).statusCode).toBe(401);
   });
 
-  test('GET /fix-attempts/:repo/:pr returns lastAttemptAt (URL-encoded repo)', async () => {
-    const url = `/fix-attempts/${encodeURIComponent('my repo')}/7`;
-    expect((await app.inject({ method: 'GET', url, headers: AUTH })).json()).toEqual({ lastAttemptAt: null });
-    db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run('my repo', 7, '2026-11-28T11:00:00.000Z');
-    const res = await app.inject({ method: 'GET', url, headers: AUTH });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ lastAttemptAt: '2026-11-28T11:00:00.000Z' });
-  });
-
-  test('GET /fix-attempts with a non-integer pr is 400', async () => {
-    expect((await app.inject({ method: 'GET', url: '/fix-attempts/a/x', headers: AUTH })).statusCode).toBe(400);
+  test('GET /fix-attempts/:repo/:pr is gone (404 even with a valid bearer)', async () => {
+    expect((await app.inject({ method: 'GET', url: '/fix-attempts/a/1', headers: AUTH })).statusCode).toBe(404);
   });
 
   test('GET /conflicts/:repo returns the ladder state of every stuck PR', async () => {

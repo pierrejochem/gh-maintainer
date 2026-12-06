@@ -272,6 +272,11 @@ test('repo.findings updates scan_meta only when a local scanner source is presen
   expect(lastLocalScan(db, 'other')).toBeNull();
 });
 
+test('approval.requested with the removed ai-fix reason is skipped', () => {
+  run([ev('approval.requested', { pr: 7, title: 't', url: 'u', reason: 'ai-fix' }, 'r')]);
+  expect(getState(db).approvals).toEqual([]);
+});
+
 test('malformed data on a known type is stored but skipped; the rest of the batch still applies', () => {
   const f1 = finding('r', 'hygiene', 'no-security-md');
   expect(() =>

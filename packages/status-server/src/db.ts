@@ -55,14 +55,6 @@ CREATE TABLE IF NOT EXISTS approvals (
   status TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS fix_attempts (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  repo TEXT NOT NULL,
-  pr INTEGER NOT NULL,
-  at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS fix_attempts_repo_pr ON fix_attempts (repo, pr);
-
 CREATE TABLE IF NOT EXISTS conflicts (
   id TEXT PRIMARY KEY,
   repo TEXT NOT NULL,
@@ -287,12 +279,6 @@ export function repoConflicts(db: Db, repo: string): Record<number, ConflictStat
     };
   }
   return out;
-}
-
-/** Timestamp of the latest fix attempt (pushed or failed) for a PR, or null. */
-export function lastFixAttempt(db: Db, repo: string, pr: number): string | null {
-  const row = db.prepare('SELECT MAX(at) AS at FROM fix_attempts WHERE repo = ? AND pr = ?').get(repo, pr) as { at: string | null };
-  return row.at;
 }
 
 /** Timestamp of the latest local scanner run (trivy/gitleaks/osv) for a repo, or null. */

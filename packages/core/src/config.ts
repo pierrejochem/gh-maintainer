@@ -47,18 +47,18 @@ export const ConfigSchema = z.object({
       /** A PR younger than this (by created_at) is not auto-merged yet. 0 = no wait. */
       minReleaseAgeHours: z.number().nonnegative().default(0),
       overrides: z.array(DependabotOverrideSchema).default([]),
-      /** Escalation ladder for conflicted/behind PRs: rebase at once, recreate, then AI conflict fix. */
+      /** Escalation ladder for conflicted/behind PRs: rebase at once, recreate, then hand over to a person (manual). */
       conflicts: z
         .object({
-          /** false: only `@dependabot rebase` (step 1); no recreate, no AI fix. */
+          /** false: only `@dependabot rebase` (step 1); no recreate, no manual hand-over. */
           enabled: z.boolean().default(true),
           /** Hours after the PR first got stuck before `@dependabot recreate`. */
           recreateAfterHours: z.number().positive().default(24),
-          /** Hours after the PR first got stuck before the AI conflict fix. */
-          fixAfterHours: z.number().positive().default(48),
+          /** Hours after the PR first got stuck before the PR is handed to a person. */
+          manualAfterHours: z.number().positive().default(48),
         })
         .strict()
-        .refine((c) => c.fixAfterHours > c.recreateAfterHours, 'fixAfterHours must be greater than recreateAfterHours')
+        .refine((c) => c.manualAfterHours > c.recreateAfterHours, 'manualAfterHours must be greater than recreateAfterHours')
         .prefault({}),
     })
     .strict()
@@ -67,18 +67,6 @@ export const ConfigSchema = z.object({
     .object({
       staleDays: z.number().int().positive().default(90),
       keep: z.array(z.string()).default(['main', 'master', 'develop', 'release/*']),
-    })
-    .strict()
-    .prefault({}),
-  fixer: z
-    .object({
-      timeoutMinutes: z.number().int().positive().default(15),
-      maxTurns: z.number().int().positive().default(40),
-      cooldownHours: z.number().positive().default(24),
-      /** Off: failing Dependabot PRs stay pending ('fixer disabled'). */
-      enabled: z.boolean().default(true),
-      /** When set, the fixer runs only in these repos (a fixer push runs the PR's CI with the owner's Actions secrets). */
-      repos: z.array(z.string()).optional(),
     })
     .strict()
     .prefault({}),

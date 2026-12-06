@@ -1,7 +1,6 @@
 import type { Config, EventType } from '@ghm/core';
 import type { GitHub } from '@ghm/github';
 import type { ServerMeta } from '../emitter.js';
-import type { runFix } from '../fixer/fixer.js';
 import type { runScanners } from '../scanners/run.js';
 
 /** Per-repo tallies; they feed `repo.done` and the run totals. */
@@ -12,7 +11,6 @@ export interface RepoCounts {
   branchesDeleted: number;
   /** A `pr.pending` or `approval.requested` was emitted. */
   pending: boolean;
-  /** A `pr.fix_failed` was emitted. */
   failing: boolean;
 }
 
@@ -25,7 +23,6 @@ export interface ModuleContext {
   gh: GitHub;
   cfg: Config;
   meta: ServerMeta;
-  fix: typeof runFix;
   scan: typeof runScanners;
   clone: (repo: string, ref: string) => Promise<string>;
   /** Paths that conflict when `baseRef` is merged into `headRef` (see createConflictFiles). */
@@ -34,13 +31,10 @@ export interface ModuleContext {
   /** When the run started; local scans are not started after RUN_SCAN_CUTOFF_MS. */
   runStart: Date;
   token: string;
-  /** Handed to the fixer for claude's env only. */
-  claudeOAuthToken?: string;
-  /** Other secret values (e.g. EVENT_TOKEN): handed to the fixer's diff check and scrubbed from messages. */
+  /** Other secret values (e.g. EVENT_TOKEN): scrubbed from messages. */
   extraSecrets: string[];
-  /** Removes token, OAuth token and extraSecrets from a message. */
+  /** Removes token and extraSecrets from a message. */
   scrub: (message: string) => string;
-  fixWorkDir: string;
   emit: (type: EventType, data: object) => void;
   counts: RepoCounts;
 }

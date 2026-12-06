@@ -9,10 +9,10 @@ export interface ApprovalQueueProps {
   baseUrl?: string;
 }
 
-const REASON_LABEL: Record<Approval['reason'], string> = { major: 'major', 'ai-fix': 'ai-fix', 'conflict-fix': 'conflict fix' };
+const REASON_LABEL: Record<Approval['reason'], string> = { major: 'major', 'manual-fix': 'manual fix', 'conflict-fix': 'conflict fix' };
 const REASON_TITLE: Record<Approval['reason'], string> = {
   major: 'Major version bump',
-  'ai-fix': 'AI fix pushed by the agent',
+  'manual-fix': 'Commits by a person',
   'conflict-fix': 'Merge conflicts resolved by the agent',
 };
 

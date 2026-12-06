@@ -162,8 +162,6 @@ export function createEmitter(
 
 /** Run metadata kept by the status server. */
 export interface ServerMeta {
-  /** ISO timestamp of the last fix attempt for this PR, or null if none. */
-  lastFixAttempt(repo: string, pr: number): Promise<string | null>;
   /** ISO timestamp of the last local scan for this repo, or null if none. */
   lastLocalScan(repo: string): Promise<string | null>;
   /** Ladder state of every stuck PR of a repo by PR number; 'unavailable' = the server could not tell (take no ladder action). */
@@ -187,8 +185,7 @@ function toConflictState(v: unknown): ConflictState | null {
 
 /**
  * HTTP client for the status server's run metadata. Failures are conservative:
- * `lastFixAttempt` answers "just now" (the fix is skipped) and `lastLocalScan`
- * answers null (the scan runs).
+ * `lastLocalScan` answers null (the scan runs).
  */
 export function createServerMeta(
   url: string,
@@ -215,13 +212,6 @@ export function createServerMeta(
   }
 
   return {
-    async lastFixAttempt(repo, pr) {
-      try {
-        return await getField(`/fix-attempts/${encodeURIComponent(repo)}/${pr}`, 'lastAttemptAt');
-      } catch {
-        return new Date().toISOString();
-      }
-    },
     async conflictStates(repo) {
       try {
         const { res, body } = await fetchWithTimeout(

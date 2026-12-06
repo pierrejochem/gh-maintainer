@@ -135,7 +135,7 @@ describe('applyEvent', () => {
   });
 
   test('approval.rejected and approval.closed remove the approval', () => {
-    const req = (pr: number) => ev('approval.requested', { pr, title: 't', url: 'u', reason: 'ai-fix' }, 'r');
+    const req = (pr: number) => ev('approval.requested', { pr, title: 't', url: 'u', reason: 'manual-fix' }, 'r');
     let s = apply(emptyState(), req(1), req(2));
     s = apply(s, ev('approval.rejected', { pr: 1, reason: 'no' }, 'r'));
     expect(s.approvals.map((a) => a.id)).toEqual(['r#2']);
@@ -251,9 +251,9 @@ describe('conflicts', () => {
     expect(s.conflicts['r#4']?.fixOutcome).toBe('failed');
   });
 
-  test('a later ai-fix request keeps the conflict-fix reason', () => {
+  test('a later manual-fix request keeps the conflict-fix reason', () => {
     const req = (reason: string) => ev('approval.requested', { pr: 4, title: 't', url: 'u', reason }, 'r');
-    expect(apply(emptyState(), req('conflict-fix'), req('ai-fix')).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
+    expect(apply(emptyState(), req('conflict-fix'), req('manual-fix')).approvals.map((a) => a.reason)).toEqual(['conflict-fix']);
   });
 
   test('approval.requested accepts conflict-fix', () => {

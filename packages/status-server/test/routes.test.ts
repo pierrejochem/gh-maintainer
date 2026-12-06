@@ -151,7 +151,7 @@ describe('meta routes', () => {
   test('GET /fix-attempts/:repo/:pr returns lastAttemptAt (URL-encoded repo)', async () => {
     const url = `/fix-attempts/${encodeURIComponent('my repo')}/7`;
     expect((await app.inject({ method: 'GET', url, headers: AUTH })).json()).toEqual({ lastAttemptAt: null });
-    ingest(db, [ev('pr.fix_failed', { pr: 7 }, 'my repo', '2026-11-28T11:00:00.000Z')], () => {});
+    db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run('my repo', 7, '2026-11-28T11:00:00.000Z');
     const res = await app.inject({ method: 'GET', url, headers: AUTH });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ lastAttemptAt: '2026-11-28T11:00:00.000Z' });

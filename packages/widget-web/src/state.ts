@@ -44,7 +44,7 @@ export function fromSnapshot(s: StateSnapshot): UiState {
 /** Statuses a repo.done may carry (as the server's ingest); anything else leaves the repo unchanged. */
 const REPO_DONE_STATUSES = new Set<RepoRow['status']>(['ok', 'pending', 'failing']);
 const SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
-const REASONS = new Set<ApprovalReason>(['major', 'ai-fix', 'conflict-fix']);
+const REASONS = new Set<ApprovalReason>(['major', 'manual-fix', 'conflict-fix']);
 const CONFLICT_STATES = new Set(['dirty', 'behind']);
 const LADDER_STEPS = new Set([0, 1, 2, 3]);
 
@@ -185,7 +185,7 @@ export function applyEvent(s: UiState, e: StoredEvent): UiState {
       const id = `${repo}#${d.pr}`;
       const i = s.approvals.findIndex((a) => a.id === id);
       // As on the server: an open conflict-fix approval keeps its reason when the next run asks as ai-fix.
-      const kept = i !== -1 && s.approvals[i]?.reason === 'conflict-fix' && reason === 'ai-fix' ? 'conflict-fix' : reason;
+      const kept = i !== -1 && s.approvals[i]?.reason === 'conflict-fix' && reason === 'manual-fix' ? 'conflict-fix' : reason;
       const approval: Approval = { id, repo, pr: d.pr, title, url, reason: kept, status: 'open' };
       const approvals = i === -1 ? [...s.approvals, approval] : s.approvals.map((a, j) => (j === i ? approval : a));
       return { ...base, approvals };

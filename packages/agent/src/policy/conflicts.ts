@@ -43,7 +43,7 @@ export function decideConflict(
   if (step === 0) return { kind: 'rebase' };
   const since = Date.parse(stuck?.stuckSince ?? '');
   if (Number.isNaN(since)) return WAIT_DONE;
-  const [next, hours] = step === 1 ? (['recreate', cfg.recreateAfterHours] as const) : (['fix', cfg.fixAfterHours] as const);
+  const [next, hours] = step === 1 ? (['recreate', cfg.recreateAfterHours] as const) : (['fix', cfg.manualAfterHours] as const);
   // A step taken late (server outage, reset) still leaves MIN_STEP_GAP_HOURS before the next one.
   const stepAt = Date.parse(stuck?.stepAt ?? '');
   const due = Math.max(since + hours * HOUR_MS, Number.isNaN(stepAt) ? 0 : stepAt + MIN_STEP_GAP_HOURS * HOUR_MS);

@@ -1,7 +1,6 @@
 import type { Config } from '@ghm/core';
 import { RateLimitedError, withDryRun, type GitHub, type RepoSummary } from '@ghm/github';
 import type { Emitter, ServerMeta } from './emitter.js';
-import type { runFix } from './fixer/fixer.js';
 import { runBranches } from './modules/branches.js';
 import { newCounts, type ModuleContext } from './modules/context.js';
 import { runDependabot } from './modules/dependabot.js';
@@ -11,26 +10,20 @@ import { scrubSecrets } from './scrub.js';
 
 /** Stop starting new repos below this many remaining GitHub requests. */
 export const RATE_LIMIT_FLOOR = 100;
-export const DEFAULT_FIX_WORK_DIR = '/work/fix';
 
 export interface RunDeps {
   gh: GitHub;
   cfg: Config;
   emit: Emitter;
   meta: ServerMeta;
-  fix: typeof runFix;
   scan: typeof runScanners;
   clone: (repo: string, ref: string) => Promise<string>;
   conflictFiles: ModuleContext['conflictFiles'];
   now: () => Date;
-  /** GitHub token: handed to the fixer and scrubbed from every error message. */
+  /** GitHub token: scrubbed from every error message. */
   token: string;
-  /** Claude Code OAuth token, passed to the fixer for claude's env only. */
-  claudeOAuthToken?: string;
-  /** Other secret values (e.g. EVENT_TOKEN): the fixer refuses a diff containing them; scrubbed from every message. */
+  /** Other secret values (e.g. EVENT_TOKEN): scrubbed from every message. */
   extraSecrets?: string[];
-  /** Parent dir for fixer clones (default /work/fix). */
-  fixWorkDir?: string;
 }
 
 export interface RunResult {
@@ -90,13 +83,13 @@ const remainingData = (gh: GitHub) => {
  * branch.deleted, and those are not counted. Any other repo error emits
  * `repo.error` and the loop continues (a failure on a single Dependabot PR is
  * only `pr.pending {reason:'error'}`). Repos run in `rotateRepos` order. Every
- * message is scrubbed of the token, the OAuth token and `extraSecrets`. Only a
+ * message is scrubbed of the token and `extraSecrets`. Only a
  * non-rate-limit `listRepos` failure rejects (after `run.finished`).
  */
 export async function runAll(deps: RunDeps): Promise<RunResult> {
   const { cfg, emit, token } = deps;
   const extraSecrets = deps.extraSecrets ?? [];
-  const scrub = (m: string) => scrubSecrets(m, [token, deps.claudeOAuthToken, ...extraSecrets]);
+  const scrub = (m: string) => scrubSecrets(m, [token, ...extraSecrets]);
   const gh = cfg.dryRun ? withDryRun(deps.gh, (type, repo, data) => emit.emit(type, repo, data)) : deps.gh;
   const runStart = deps.now();
   const totals: RunResult = { merged: 0, approvals: 0, fixes: 0, branchesDeleted: 0, errors: 0, rateLimited: false };
@@ -132,17 +125,14 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       gh,
       cfg,
       meta: deps.meta,
-      fix: deps.fix,
       scan: deps.scan,
       clone: deps.clone,
       conflictFiles: deps.conflictFiles,
       now: deps.now,
       runStart,
       token,
-      ...(deps.claudeOAuthToken ? { claudeOAuthToken: deps.claudeOAuthToken } : {}),
       extraSecrets,
       scrub,
-      fixWorkDir: deps.fixWorkDir ?? DEFAULT_FIX_WORK_DIR,
       emit: (type, data) => emit.emit(type, r.name, data),
       counts: newCounts(),
     };

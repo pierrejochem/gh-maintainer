@@ -14,8 +14,6 @@ export type EventType =
   | 'pr.rebase_requested'
   | 'pr.conflict'
   | 'pr.conflict_resolved'
-  | 'pr.fix_pushed'
-  | 'pr.fix_failed'
   | 'approval.requested'
   | 'approval.rejected'
   | 'approval.closed'
@@ -36,7 +34,7 @@ export interface StoredEvent extends AgentEvent {
   id: number;
 }
 
-export type ApprovalReason = 'major' | 'ai-fix' | 'conflict-fix';
+export type ApprovalReason = 'major' | 'manual-fix' | 'conflict-fix';
 
 /** `data` payload of a `repo.findings` event. */
 export interface RepoFindingsData {

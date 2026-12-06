@@ -5,7 +5,7 @@ import { decideConflict, MIN_STEP_GAP_HOURS, stuckKind, type ConflictDecision } 
 const SINCE = '2026-12-01T00:00:00.000Z';
 const H = 3_600_000;
 const at = (hours: number) => new Date(Date.parse(SINCE) + hours * H);
-const cfg = { enabled: true, recreateAfterHours: 24, fixAfterHours: 48 };
+const cfg = { enabled: true, recreateAfterHours: 24, manualAfterHours: 48 };
 const st = (step: ConflictState['step'], stuckSince = SINCE): ConflictState => ({
   stuckSince,
   step,

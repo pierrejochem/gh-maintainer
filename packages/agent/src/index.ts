@@ -5,8 +5,6 @@ export * from './policy/hygiene.js';
 export * from './exec.js';
 export * from './scanners/parse.js';
 export * from './scanners/run.js';
-export * from './fixer/prompt.js';
-export * from './fixer/fixer.js';
 export * from './policy/branches.js';
 export * from './emitter.js';
 export * from './run.js';

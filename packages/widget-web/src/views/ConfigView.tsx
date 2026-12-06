@@ -56,7 +56,7 @@ function Group({ id, title, children }: { id: string; title: string; children: R
 }
 
 function ConfigPanels({ config }: { config: Config }) {
-  const { owner, dryRun, repos, dependabot, branches, fixer, security } = config;
+  const { owner, dryRun, repos, dependabot, branches, security } = config;
   return (
     <>
       <Group id="general" title="General">
@@ -82,7 +82,7 @@ function ConfigPanels({ config }: { config: Config }) {
       </Group>
 
       <Group id="dependabot" title="Dependabot">
-        <Row label="Auto-merged updates" hint="Merged once checks pass. Major bumps and AI fixes always need your approval.">
+        <Row label="Auto-merged updates" hint="Merged once checks pass. Major bumps and manual fixes always need your approval.">
           <Chips items={dependabot.autoMergeTypes} empty="None: every update needs approval" />
         </Row>
         <Row label="Git-commit bumps" hint="Dependencies whose commit bumps (from `abc1234` to `def5678`) are merged once checks pass, like a patch.">
@@ -101,10 +101,10 @@ function ConfigPanels({ config }: { config: Config }) {
         </Row>
         {/* Older agents do not send conflicts. */}
         {dependabot.conflicts && (
-          <Row label="Stuck PRs" hint="Conflicted or out-of-date PRs: @dependabot rebase, then recreate, then an AI conflict fix that waits for your approval. Times count from when the PR got stuck.">
+          <Row label="Stuck PRs" hint="Conflicted or out-of-date PRs: @dependabot rebase, then recreate, then a hand-over to you for a manual fix. Times count from when the PR got stuck.">
             <span className="val">
               {dependabot.conflicts.enabled
-                ? `rebase at once · recreate after ${plural(dependabot.conflicts.recreateAfterHours, 'hour')} · AI fix after ${plural(dependabot.conflicts.fixAfterHours, 'hour')}`
+                ? `rebase at once · recreate after ${plural(dependabot.conflicts.recreateAfterHours, 'hour')} · manual after ${plural(dependabot.conflicts.manualAfterHours, 'hour')}`
                 : 'rebase only'}
             </span>
           </Row>
@@ -117,24 +117,6 @@ function ConfigPanels({ config }: { config: Config }) {
         </Row>
         <Row label="Always kept" hint="Never deleted. Glob patterns, such as release/*.">
           <Chips items={branches.keep} mono empty="None" />
-        </Row>
-      </Group>
-
-      <Group id="fixer" title="Fixer">
-        <Row label="AI fixer" hint={fixer.enabled ? 'Tries to fix failing Dependabot PRs; every fix waits for your approval.' : 'Failing Dependabot PRs stay pending.'}>
-          {fixer.enabled ? <span className="chip chip-on">Enabled</span> : <span className="chip chip-off">Disabled</span>}
-        </Row>
-        <Row label="Time limit" hint="Per fix attempt.">
-          <span className="val">{plural(fixer.timeoutMinutes, 'minute')}</span>
-        </Row>
-        <Row label="Max turns" hint="Agent steps per attempt.">
-          <span className="val">{fixer.maxTurns}</span>
-        </Row>
-        <Row label="Cooldown" hint="Before the same PR is tried again.">
-          <span className="val">{plural(fixer.cooldownHours, 'hour')}</span>
-        </Row>
-        <Row label="Repositories" hint="A fixer push runs the PR's CI with your Actions secrets.">
-          {fixer.repos === undefined ? <span className="val">All repositories</span> : <Chips items={fixer.repos} mono empty="None" />}
         </Row>
       </Group>
 

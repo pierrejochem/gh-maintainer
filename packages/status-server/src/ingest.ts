@@ -8,7 +8,7 @@ class MalformedEvent extends Error {}
 
 const LOCAL_SCANNERS: ReadonlySet<string> = new Set<FindingSource>(['trivy', 'gitleaks', 'osv']);
 const REPO_DONE_STATUSES: ReadonlySet<unknown> = new Set(['ok', 'pending', 'failing']);
-const APPROVAL_REASONS: ReadonlySet<unknown> = new Set(['major', 'ai-fix', 'conflict-fix']);
+const APPROVAL_REASONS: ReadonlySet<unknown> = new Set(['major', 'manual-fix', 'conflict-fix']);
 const CONFLICT_STATES: ReadonlySet<unknown> = new Set(['dirty', 'behind']);
 const LADDER_STEPS: ReadonlySet<unknown> = new Set([0, 1, 2, 3]);
 const NEXT_STEPS: ReadonlySet<unknown> = new Set([null, 'recreate', 'fix']);
@@ -47,7 +47,7 @@ type ApprovalPrev = { title: string; reason: string; status: string } | undefine
  */
 function effectiveReason(prev: ApprovalPrev, reason: unknown): unknown {
   const live = prev?.status === 'open' || prev?.status === 'rejected';
-  return live && prev?.reason === 'conflict-fix' && reason === 'ai-fix' ? 'conflict-fix' : reason;
+  return live && prev?.reason === 'conflict-fix' && reason === 'manual-fix' ? 'conflict-fix' : reason;
 }
 
 /** A human reject sticks until the request changes (new title or new reason). */
@@ -181,21 +181,6 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       const repo = needRepo(e);
       const status = e.type === 'approval.rejected' ? 'rejected' : 'closed';
       db.prepare('UPDATE approvals SET status = ? WHERE id = ?').run(status, `${repo}#${needPr(e)}`);
-      return [];
-    }
-
-    case 'pr.fix_pushed':
-    case 'pr.fix_failed':
-    // A dry-run fix still ran claude: it counts for the cooldown too.
-    case 'action.would_push_fix': {
-      const repo = needRepo(e);
-      const pr = needPr(e);
-      db.prepare('INSERT INTO fix_attempts (repo, pr, at) VALUES (?, ?, ?)').run(repo, pr, e.ts);
-      // A dry run never advances the ladder (spec §4); it still counts for the cooldown above.
-      if (e.data.kind === 'conflict' && e.type !== 'action.would_push_fix') {
-        const outcome = e.type === 'pr.fix_pushed' ? 'pushed' : 'failed';
-        db.prepare('UPDATE conflicts SET step = 3, stepAt = ?, fixOutcome = ?, blocked = NULL WHERE id = ?').run(e.ts, outcome, `${repo}#${pr}`);
-      }
       return [];
     }
 

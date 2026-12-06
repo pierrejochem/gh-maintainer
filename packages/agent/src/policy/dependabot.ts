@@ -2,7 +2,7 @@ import { matchesPattern, type ApprovalReason, type Config, type ConflictKind, ty
 import { stuckKind } from './conflicts.js';
 import { bumpDependency, classifyUpdate, commitBumpDependency, type UpdateType } from './semver.js';
 
-export type PendingReason = 'checks' | 'blocked' | 'too-new';
+export type PendingReason = 'checks' | 'checks-failed' | 'blocked' | 'too-new';
 
 /** The merge rules that apply to one PR, after overrides are resolved. */
 export interface MergePolicy {
@@ -52,7 +52,6 @@ export type PrDecision =
   | { kind: 'merge' }
   | { kind: 'approve'; reason: ApprovalReason }
   | { kind: 'pending'; reason: PendingReason }
-  | { kind: 'fix' }
   | { kind: 'conflict'; state: ConflictKind };
 
 /** mergeable_state values GitHub will accept a merge for. */
@@ -80,9 +79,9 @@ export function decidePr(pr: PrSnapshot, policy: MergePolicy, now: Date): PrDeci
   const { autoMergeTypes, commitBumps } = policy;
   const stuck = stuckKind(pr);
   if (stuck !== null) return { kind: 'conflict', state: stuck };
-  if (pr.foreignCommits) return { kind: 'approve', reason: 'ai-fix' };
+  if (pr.foreignCommits) return { kind: 'approve', reason: 'manual-fix' };
   if (pr.checks === 'pending' || pr.mergeable === null) return { kind: 'pending', reason: 'checks' };
-  if (pr.checks === 'failure') return { kind: 'fix' };
+  if (pr.checks === 'failure') return { kind: 'pending', reason: 'checks-failed' };
   const dep = commitBumpDependency(pr.title);
   const allowedCommitBump = dep !== null && commitBumps.includes(dep);
   if (!allowedCommitBump) {

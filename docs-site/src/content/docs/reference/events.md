@@ -171,6 +171,15 @@ Starts the agent now, outside the schedule, by creating a Job from the CronJob's
 
 The Job is named `<cronjob>-manual-<suffix>`, carries the label `ghm.io/trigger: manual` and the env `GHM_TRIGGER=manual` (the run shows a **manual** badge in the run history), and is removed by Kubernetes shortly after it finishes.
 
+### POST /preview
+
+Evaluates a candidate Dependabot policy against the open Dependabot PRs and answers what the agent would do with each (`merge`, `wait`, `approve` or `stuck`), next to the verdict of the live config. It is read-only: it never writes to GitHub. It is the widget's **Try a policy** panel.
+
+- Body: `{"policy": {...}, "repo": "<name>"}`. `policy` is the `dependabot` section of the config. A missing `policy` is the same as `{}` (all defaults). `repo` is optional and must be a repository the server already lists; without it the preview covers the repositories whose latest run listed at least one Dependabot PR.
+- At most 10 repositories and 100 PRs are evaluated; `truncated` is `true` when more existed.
+- PR data is fetched from GitHub once per repository and kept for 60 seconds, so the policy can be edited and re-evaluated without new GitHub calls. `cached` is `true` only when the request made no GitHub call itself. A request that waited for another request's fetch of the same repository reports `cached: false`.
+- Fetches run one at a time, and a preview that needs a fetch is refused with `503` while fewer than 500 GitHub calls remain. A failing GitHub call fails the whole request with `502 {"error": "github error"}`.
+
 ### POST /events
 
 The agent's ingest route. Inside the cluster only.
@@ -267,6 +276,8 @@ What each check means is explained in [Approve](/gh-maintainer/guides/manual/#ap
 | `ghm_build_info{version,commit}` | gauge | Always 1; carries the server version and commit |
 
 The counters come from the run, approval, finding and conflict tables, not from events, so the 30 day event pruning does not reset them. A server that has never seen a run omits `ghm_run_last_start_timestamp_seconds` and `ghm_run_last_status` until the first run, and `ghm_run_last_finish_timestamp_seconds` until the first run finishes. Labels are fixed values: no repository names and no PR titles.
+
+Sums are rendered as JavaScript numbers, so a very large total may use exponent notation (`1e+21`), which Prometheus accepts. When the latest run's `startedAt` is not a valid timestamp, `ghm_run_last_start_timestamp_seconds` is omitted for that scrape.
 
 **Exposure.** The endpoint has no authentication of its own and the ingress does not route it, so it is reachable only inside the cluster, through the `status-server` Service. The base NetworkPolicy admits only the ingress controller namespaces and the agent pods. A Prometheus in another namespace therefore needs an overlay NetworkPolicy that allows it to reach port 8080 of the status server. Publishing `/metrics` through the ingress is an explicit overlay opt-in; do it only behind basic auth.
 

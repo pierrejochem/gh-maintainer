@@ -10,10 +10,10 @@ All notable changes to gh-maintainer. The format follows
 
 - Run now (opt-in `deploy/components/run-now`). The widget dashboard gets a
   **Run now** button that starts an agent run outside the schedule by creating
-  a Job from the CronJob's template (`POST /run-now`; never starts a second run while another agent Job is
-  active, `409` otherwise, manual clicks are serialised. A scheduled run that
-  fires while a manual run is still going can overlap it; the earlier run is
-  then marked aborted). New event `run.requested`, new `/info`
+  a Job from the CronJob's template (`POST /run-now`). It never starts a second
+  run while another agent Job is active (`409` instead), and manual clicks are
+  serialised. A scheduled run that fires while a manual run is still going can
+  overlap it; the earlier run is then marked aborted. New event `run.requested`, new `/info`
   `capabilities.runNow`, env `RUN_NOW_CRONJOB` and `RUN_NOW_NAMESPACE`. The
   component grants the status server `jobs: create, list` and `cronjobs: get`
   in its namespace; Job create cannot be limited by name, the same class of

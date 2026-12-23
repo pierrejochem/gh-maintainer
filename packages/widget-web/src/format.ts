@@ -43,6 +43,8 @@ export function describeEvent(e: StoredEvent): string {
       return d.dryRun === true ? 'run started (dry run)' : 'run started';
     case 'run.finished':
       return `run finished: ${num(d.merged)} merged, ${num(d.approvals)} approvals, ${num(d.branchesDeleted)} branches deleted, ${num(d.errors)} errors`;
+    case 'run.requested':
+      return `run requested manually: job ${text(d.job)}`;
     case 'run.rate_limited':
       return `rate limited (${typeof d.remaining === 'number' ? `${d.remaining} left` : 'remaining unknown'})`;
     case 'repo.started':

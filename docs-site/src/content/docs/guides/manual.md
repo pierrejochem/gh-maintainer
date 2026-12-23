@@ -251,6 +251,10 @@ Inside a run, every repository that did something sits on a branch line with its
 
 The filter chips (**All**, **Changes**, **Approvals**, **Findings**, **Errors**, each with a count) narrow the list to one kind of event. The layout adapts to the panel's own width, so it also reads well in the narrow desktop window.
 
+### Run now
+
+With the [run-now component](/gh-maintainer/guides/installation/#run-now-optional), the dashboard shows a **Run now** button. It starts an agent run right away and shows the Job's name. While another run is active it answers `a run is already active` and starts nothing. The click appears in the activity feed as `run requested manually`, and the run itself shows in the run history with a **manual** badge. Without the component the button is not shown.
+
 ### Agent config
 
 The **Agent config** tab shows the configuration the agent runs with, read-only: owner, live or dry-run mode, which repositories are included or excluded, which Dependabot update types are merged automatically, the stale-branch rules, the stuck-PR ladder and the local scan interval. The status server reads it from the same `gh-maintainer-config` ConfigMap as the agent (via [`GET /info`](/gh-maintainer/reference/events/#get-info)), so it always matches what the next run uses. To change it, edit your overlay; see the [configuration reference](/gh-maintainer/reference/configuration/).

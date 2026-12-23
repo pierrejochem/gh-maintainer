@@ -37,6 +37,7 @@ Every event has the same envelope:
 |---|---|---|
 | `run.started` | A run begins. Any earlier run still marked `running` is marked `aborted`. | `dryRun` (boolean) |
 | `run.finished` | A run ends, also after a rate limit. Triggers the [stale approval cleanup](/gh-maintainer/guides/manual/#stale-approvals-close-themselves). | `merged`, `approvals`, `branchesDeleted`, `errors` (numbers), `rateLimited` (boolean) |
+| `run.requested` | **Run now** created an agent Job (run id `server`, so it shows as a manual note in the activity feed, not as a run). | `job` (the Job's name) |
 | `run.rate_limited` | The remaining REST quota dropped below 100, or GitHub answered with a rate-limit error. The run stops starting new repositories. | `remaining` (number, or `null` when unknown) |
 
 ### Repository events
@@ -130,6 +131,10 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 | `POST /fix-sessions` | with the fix console component | basic auth + `X-Terminal-Token` + JSON content type | Start (or re-attach to) the session of a PR at step 3. Body `{repo, pr}`, answer `{id, ticket}` |
 | `GET /fix-sessions/:id/tty` | with the fix console component | basic auth + the single-use `ticket` query parameter | WebSocket to the session's terminal. The `Origin` header must match `Host`. |
 | `DELETE /fix-sessions/:id` | with the fix console component | basic auth + `X-Terminal-Token` | Close a session and delete its pod |
+| `POST /run-now` | with the run-now component | basic auth + JSON content type + same `Origin` | Start an agent run now. Body `{}`, answer `202 {"job": "<name>"}`, see [POST /run-now](#post-run-now) |
+| `POST /preview` | yes | basic auth + JSON content type | Dry-evaluate a Dependabot policy against open PRs (widget policy preview) |
+| `GET /runs` | yes | basic auth | Run history, newest first. Query `limit` and `cursor` |
+| `GET /runs/:id` | yes | basic auth | One run with its events. Query `after` and `limit` |
 | `GET /metrics` | no | none, in-cluster only | Prometheus metrics, see [Metrics](#metrics) |
 | `GET /healthz` | no | none | Readiness and liveness probe: `{"ok": true}` |
 
@@ -145,11 +150,26 @@ Returns what the widget's **Agent config** and **About** views show:
   "commit": "5c71786…",
   "owner": "acme",
   "startedAt": "2026-11-29T10:00:00.000Z",
-  "config": { "owner": "acme", "dryRun": false, "branches": { "staleDays": 90, "keep": ["main"] }, "…": "…" }
+  "config": { "owner": "acme", "dryRun": false, "branches": { "staleDays": 90, "keep": ["main"] }, "…": "…" },
+  "capabilities": { "runNow": false }
 }
 ```
 
-`config` is the agent's `config.yaml` (the `gh-maintainer-config` ConfigMap, mounted read-only into the status server at `/config/config.yaml`), parsed with the same validation and defaults as the agent. The file is read on every request, so ConfigMap changes appear without a restart (after the kubelet syncs the volume, usually within a minute). When the file is missing or invalid, `config` is `null` and `configError` says why. `version` is the release version, the branch name for builds of `main`, or `dev` for local builds.
+`config` is the agent's `config.yaml` (the `gh-maintainer-config` ConfigMap, mounted read-only into the status server at `/config/config.yaml`), parsed with the same validation and defaults as the agent. The file is read on every request, so ConfigMap changes appear without a restart (after the kubelet syncs the volume, usually within a minute). When the file is missing or invalid, `config` is `null` and `configError` says why. `capabilities` lists optional features that are enabled by env (`runNow` is true when `RUN_NOW_CRONJOB` and `RUN_NOW_NAMESPACE` are set); the widget uses it to show the **Run now** button. Servers before 1.6.0 omit it, which means all off. `version` is the release version, the branch name for builds of `main`, or `dev` for local builds.
+
+### POST /run-now
+
+Starts the agent now, outside the schedule, by creating a Job from the CronJob's `jobTemplate`. It is the **Run now** button of the widget. The route exists only with the [run-now component](/gh-maintainer/guides/installation/#run-now-optional); otherwise it answers `503 {"error": "run now disabled"}`.
+
+| Answer | Meaning |
+|---|---|
+| `202 {"job": "<name>"}` | The Job was created. The `run.requested` event follows on the stream. |
+| `403` | The `Origin` header does not match `Host`. |
+| `409 {"error": "a run is already active", "job": "<name>"}` | An agent Job is still running. Nothing was created. |
+| `502 {"error": "cluster error"}` | The Kubernetes API did not answer in time or refused. |
+| `503` | Run now is not enabled. |
+
+The Job is named `<cronjob>-manual-<suffix>`, carries the label `ghm.io/trigger: manual` and the env `GHM_TRIGGER=manual` (the run shows a **manual** badge in the run history), and is removed by Kubernetes shortly after it finishes.
 
 ### POST /events
 

@@ -224,6 +224,7 @@ These are set by the manifests. Apart from `OWNER`, you normally don't change th
 | `TERMINAL_TOKEN`, `GITHUB_APP_ID` | from the Secret `gh-maintainer` | Fix console only. Bearer token for the terminal API, and the GitHub App's ID. |
 | `GITHUB_APP_PRIVATE_KEY_FILE` | `/secrets/app.pem` | Fix console only. Path of the App's private key, mounted from the Secret key `GITHUB_APP_PRIVATE_KEY`. |
 | `FIX_SHELL_IMAGE` | `ghcr.io/pierrejochem/gh-maintainer-fix-shell:<release>` | Fix console only. Image of the session pods; pin it to your release in the overlay. |
+| `RUN_NOW_CRONJOB`, `RUN_NOW_NAMESPACE` | `gh-maintainer-agent`, the pod's own namespace | Run now only. Name and namespace of the agent CronJob. Set both or neither: with only one set the status server exits at start. Set by the `deploy/components/run-now` component. |
 | `POD_NAMESPACE` | the pod's own namespace | Fix console only. Namespace for session pods. Defaults to `gh-maintainer`. |
 
 The four variables `TERMINAL_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE` and `FIX_SHELL_IMAGE` belong together: with none of them set, the [fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional) is disabled (`503 terminal disabled`); with only some set, the status server exits at start and names the missing ones. The base manifests set none of them; the `deploy/components/fix-console` component sets all.

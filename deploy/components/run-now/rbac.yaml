@@ -1,0 +1,33 @@
+# The ServiceAccount itself lives in the base (deploy/base/status-server.yaml).
+# What the status server may do in its own namespace to start a run by hand
+# (packages/status-server/src/run-now.ts):
+#   cronjobs  get          read the CronJob's jobTemplate (one named object)
+#   jobs      create, list create the manual Job; list its Jobs to refuse a second run
+# `create` cannot be limited by resourceNames, so the Role covers every Job in the
+# namespace. `list` cannot be limited either (the code filters by label).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: status-server-run-now
+  namespace: gh-maintainer
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, list]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: status-server-run-now
+  namespace: gh-maintainer
+subjects:
+  - kind: ServiceAccount
+    name: status-server
+    namespace: gh-maintainer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: status-server-run-now

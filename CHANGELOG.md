@@ -6,6 +6,28 @@ All notable changes to gh-maintainer. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Run now (opt-in `deploy/components/run-now`). The widget dashboard gets a
+  **Run now** button that starts an agent run outside the schedule by creating
+  a Job from the CronJob's template (`POST /run-now`, one run at a time, `409`
+  while another is active). New event `run.requested`, new `/info`
+  `capabilities.runNow`, env `RUN_NOW_CRONJOB` and `RUN_NOW_NAMESPACE`. The
+  component grants the status server `jobs: create, list` and `cronjobs: get`
+  in its namespace; Job create cannot be limited by name, the same class of
+  privilege as the fix console. Manual runs carry `trigger: manual`.
+- Run history: `GET /runs`, `GET /runs/:id` and a Runs view in the widget.
+- Policy preview: `POST /preview` and a widget panel that shows what the
+  Dependabot policy would do with the open PRs.
+- `GET /metrics`: Prometheus metrics, in-cluster only.
+
+### Changed
+
+- The `status-server` ServiceAccount moved from the fix-console component into
+  the base manifests. Installs without the fix console roll the status-server
+  pod once on the first apply (the Deployment now sets `serviceAccountName`).
+  The agent CronJob's jobTemplate carries the label `app: gh-maintainer-agent`.
+
 ### Fixed
 
 - Approve now merges with `dependabot.mergeMethod` instead of always

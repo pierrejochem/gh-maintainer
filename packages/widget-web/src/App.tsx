@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { connect } from './api.js';
+import { connect, fetchInfo } from './api.js';
 import { ActivityFeed } from './components/ActivityFeed.js';
 import { ApprovalQueue } from './components/ApprovalQueue.js';
 import { ConflictsPanel } from './components/ConflictsPanel.js';
 import { Header } from './components/Header.js';
+import { RunNowButton } from './components/RunNowButton.js';
 import { RepoTiles } from './components/RepoTiles.js';
 import { SecurityPanel } from './components/SecurityPanel.js';
 import { useFixTarget, useRoute } from './route.js';
@@ -31,6 +32,18 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
   const route = useRoute();
   const fix = useFixTarget();
 
+  // Optional server features (Run now). Failure or an older server: everything stays off.
+  const [runNow, setRunNow] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void fetchInfo(baseUrl).then((r) => {
+      if (live) setRunNow(r.ok && r.info.capabilities?.runNow === true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [baseUrl]);
+
   useEffect(() => connect(baseUrl, setState, { onConnectionChange: setConnected }), [baseUrl]);
 
   return (
@@ -45,13 +58,16 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
       ) : route === 'about' ? (
         <AboutView baseUrl={baseUrl} now={now} />
       ) : (
-        <main className="main">
-          <ApprovalQueue approvals={state.approvals} baseUrl={baseUrl} />
-          <ConflictsPanel conflicts={state.conflicts} now={now} />
-          <RepoTiles repos={state.repos} />
-          <SecurityPanel findings={state.findings} />
-          <ActivityFeed feed={state.feed} now={now} />
-        </main>
+        <>
+          {runNow && <RunNowButton baseUrl={baseUrl} />}
+          <main className="main">
+            <ApprovalQueue approvals={state.approvals} baseUrl={baseUrl} />
+            <ConflictsPanel conflicts={state.conflicts} now={now} />
+            <RepoTiles repos={state.repos} />
+            <SecurityPanel findings={state.findings} />
+            <ActivityFeed feed={state.feed} now={now} />
+          </main>
+        </>
       )}
     </div>
   );

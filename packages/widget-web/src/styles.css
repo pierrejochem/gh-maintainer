@@ -1784,3 +1784,13 @@ a.pr-link {
   max-height: 320px;
   overflow: auto;
 }
+.run-now {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px 0;
+  font-size: 12px;
+}
+.run-now-error {
+  color: var(--bad);
+}

@@ -415,6 +415,33 @@ kubectl -n gh-maintainer logs deploy/status-server | grep -i terminal   # no "fi
 
 Then open a stuck PR from the Conflicts panel. While a session runs, `kubectl -n gh-maintainer get pods,secrets -l app=fix-shell` shows its pod and token Secret; closing the session removes both.
 
+## Run now (optional)
+
+The **Run now** button on the widget's dashboard starts an agent run without waiting for the schedule. It is off by default: the button is hidden and `POST /run-now` answers `503`.
+
+Add the component to your overlay's `kustomization.yaml`:
+
+```yaml
+components:
+  - ../../components/run-now
+```
+
+The component adds:
+
+- a Role and RoleBinding that let the status server `create` and `list` Jobs and `get` CronJobs in its own namespace;
+- the env vars `RUN_NOW_NAMESPACE` (the pod's namespace) and `RUN_NOW_CRONJOB` (`gh-maintainer-agent`);
+- the `/run-now` path on the Ingress;
+- `automountServiceAccountToken: true` on the status server, because it now talks to the Kubernetes API.
+
+Notes:
+
+- **Privilege.** Job `create` cannot be limited to one Job name, so the status server's ServiceAccount can create any Job in the namespace. This is the same class of privilege as the [fix console](#manual-fix-console-optional); keep ingress basic auth on. The route itself only creates copies of the CronJob's template, one at a time (`409` while a run is active).
+- **Renamed CronJob.** `RUN_NOW_CRONJOB` is a plain env value: Kustomize's `namePrefix` and `nameSuffix` rename the CronJob but do not touch it. If your overlay renames the CronJob, set the value with a patch that comes after the component.
+- **Pod restart.** Applying the new manifests restarts the status server pod once, also for installs without the fix console: the `status-server` ServiceAccount moved into the base manifests in this release.
+- **Roll back.** Remove the component line and apply again. The button disappears and the route answers `503` again. Jobs that already exist stay until Kubernetes cleans them up.
+
+Check it: `kubectl -n gh-maintainer auth can-i create jobs --as=system:serviceaccount:gh-maintainer:status-server` answers `yes`, and **Run now** on the dashboard shows `Run started: job gh-maintainer-agent-manual-…`.
+
 ## Switch from dry run to live
 
 The base ConfigMap ships with `dryRun: true`, and stays that way: it is the safe default for every new installation. Run in dry run for about a week and review the feed every day (see [Dry-run mode](/gh-maintainer/guides/manual/#dry-run-mode)).

@@ -1,0 +1,57 @@
+# Optional: the "Run now" button (POST /run-now). The status server creates a Job
+# from the agent CronJob's jobTemplate, labelled as a manual run. Off by default;
+# enable it from your overlay:
+#
+#   components:
+#     - ../../components/run-now
+#
+# It combines with the fix-console component (no shared resource ids or env names).
+# Check the render: kubectl kustomize deploy/overlays/<yours> | grep -A12 'kind: Role$'
+#
+# Privilege: the status server's ServiceAccount can create Jobs, which run pods
+# that mount the agent's Secret. Job `create` cannot be limited by resourceNames,
+# so the Role covers every Job in the namespace: whoever controls the status
+# server (a compromised pod or process) can start any Job the API accepts here,
+# not only copies of the CronJob. Same class of privilege as the fix console.
+# Callers of POST /run-now itself can only start copies of the CronJob's template
+# (one at a time). Keep ingress basic auth on.
+#
+# RUN_NOW_CRONJOB is the CronJob's name as written in deploy/base/cronjob.yaml
+# (gh-maintainer-agent). Kustomize's namePrefix/nameSuffix do NOT rewrite env
+# values: if your overlay renames the CronJob, override the env value with a
+# patch that comes after this component.
+#
+# Roll back: remove the component line from your overlay and apply again. The
+# Role, RoleBinding, env vars and ingress path go away, POST /run-now answers
+# 503 again and the widget hides the button. Jobs already created are ordinary
+# Jobs and stay until their history limit removes them.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - rbac.yaml
+patches:
+  - target: { group: apps, version: v1, kind: Deployment, name: status-server }
+    patch: |-
+      # Needed for the Kubernetes API. The base turns it off. Idempotent when the
+      # fix-console component is on as well (same replace).
+      - op: replace
+        path: /spec/template/spec/automountServiceAccountToken
+        value: true
+      # Appended (`/-`), never prepended: overlay patches address the base env by
+      # index (OWNER is env/1).
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: RUN_NOW_NAMESPACE
+          valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: RUN_NOW_CRONJOB, value: gh-maintainer-agent }
+  - target: { group: networking.k8s.io, version: v1, kind: Ingress, name: status-server }
+    patch: |-
+      - op: add
+        path: /spec/rules/0/http/paths/-
+        value:
+          path: /run-now
+          pathType: Exact
+          backend: { service: { name: status-server, port: { name: http } } }

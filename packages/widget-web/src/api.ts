@@ -320,3 +320,33 @@ export async function fetchRunDetail(id: string, opts: ApiOptions = {}): Promise
   }
   return { ok: true, data: detail!, truncated };
 }
+
+export type RunNowResult = { ok: true; job: string } | { ok: false; status: number; reason: string };
+
+function runNowReason(status: number, serverError: unknown): string {
+  switch (status) {
+    case 409:
+      return typeof serverError === 'string' && serverError !== '' ? serverError : 'a run is already active';
+    case 503:
+      return 'run now is not enabled on this server';
+    case 502:
+      return 'could not reach the cluster';
+    default:
+      return `HTTP ${status}`;
+  }
+}
+
+/** POST /run-now: start the agent now instead of at the next schedule tick. Never throws. */
+export async function postRunNow(opts: ApiOptions = {}): Promise<RunNowResult> {
+  const fetchFn = opts.fetch ?? globalThis.fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(`${opts.baseUrl ?? ''}/run-now`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  } catch (err) {
+    return { ok: false, status: 0, reason: err instanceof Error ? err.message : String(err) };
+  }
+  const body = (await jsonOrNull(res)) as { job?: unknown; error?: unknown } | null;
+  if (!res.ok) return { ok: false, status: res.status, reason: runNowReason(res.status, body?.error) };
+  if (!body || typeof body.job !== 'string') return { ok: false, status: res.status, reason: 'invalid response' };
+  return { ok: true, job: body.job };
+}

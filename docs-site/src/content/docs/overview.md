@@ -12,7 +12,7 @@ It is built around **guarded autonomy**: routine, low-risk work happens on its o
 For each repository that is not archived and not a fork, the agent runs three modules in order:
 
 1. **Dependabot.** It looks at every open pull request opened by `dependabot[bot]`:
-   - A green patch or minor bump is squash-merged, pinned to the head SHA whose checks it just read.
+   - A green patch or minor bump is merged (squash by default, see `dependabot.mergeMethod`), pinned to the head SHA whose checks it just read.
    - A bump with merge conflicts, or out of date with its base, gets `@dependabot rebase`, a day later `@dependabot recreate`, and after two days it is handed to you as **needs manual fix**. You resolve it in a terminal in the widget (the optional [fix console](/gh-maintainer/guides/manual/#fix-manually)).
    - A bump with failing CI waits; the agent changes nothing on it.
    - A major bump, an unparseable bump, or any PR with a non-Dependabot commit goes to the approval queue.

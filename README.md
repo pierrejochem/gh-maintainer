@@ -16,7 +16,7 @@
 
 | | |
 |---|---|
-| <img src="media/icons/merge.svg" width="20" height="20" alt=""> **Merges green Dependabot bumps** | Patch and minor bumps with green checks are squash-merged, pinned to the checked head sha. |
+| <img src="media/icons/merge.svg" width="20" height="20" alt=""> **Merges green Dependabot bumps** | Patch and minor bumps with green checks are merged (squash by default, see `dependabot.mergeMethod`), pinned to the checked head sha. |
 | <img src="media/icons/manual-fix.svg" width="20" height="20" alt=""> **Hands stuck PRs to you** | A conflicting PR gets `@dependabot rebase`, then `recreate`, then waits for you. An optional fix console gives you a terminal in a short-lived pod to resolve it. |
 | <img src="media/icons/approval.svg" width="20" height="20" alt=""> **Queues approvals** | Major or unparseable bumps and every PR with a commit you pushed go to an approval queue. You approve or reject from the widget. |
 | <img src="media/icons/branch-prune.svg" width="20" height="20" alt=""> **Deletes stale branches** | Branches older than 90 days with no open PR, or with a merged PR at the tip. Protected names are kept. |

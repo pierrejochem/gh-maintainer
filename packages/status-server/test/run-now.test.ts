@@ -101,7 +101,7 @@ function logSink(): { lines: string[]; stream: Writable } {
   return { lines, stream };
 }
 
-function start(batch?: BatchApiLike, extra: { logStream?: Writable; hub?: ReturnType<typeof createSseHub>; db?: ReturnType<typeof openDb> } = {}) {
+function start(batch?: BatchApiLike, extra: { logStream?: Writable; hub?: ReturnType<typeof createSseHub>; db?: ReturnType<typeof openDb>; timeoutMs?: number } = {}) {
   const db = extra.db ?? openDb(':memory:');
   app = buildServer({
     db,
@@ -109,7 +109,7 @@ function start(batch?: BatchApiLike, extra: { logStream?: Writable; hub?: Return
     gh: {} as GitHub,
     ...(extra.hub ? { hub: extra.hub } : {}),
     ...(extra.logStream ? { logStream: extra.logStream } : {}),
-    ...(batch ? { runNow: { batch, cfg: CFG } } : {}),
+    ...(batch ? { runNow: { batch, cfg: CFG, ...(extra.timeoutMs !== undefined ? { timeoutMs: extra.timeoutMs } : {}) } } : {}),
   });
   return { app, db };
 }
@@ -340,6 +340,68 @@ describe('POST /run-now cluster errors', () => {
     expect(res.statusCode).toBe(502);
     expect(res.json()).toEqual({ error: 'cluster error' });
     expect(f.created).toEqual([]);
+  });
+});
+
+describe('POST /run-now hung cluster calls', () => {
+  const never = () => new Promise<never>(() => {});
+
+  test.each(['create', 'list', 'read'] as const)('hung %s: 502 within the timeout, logged, and the next request is not wedged', async (op) => {
+    const f = fakeBatch();
+    const real = { ...f.batch };
+    let hang = true;
+    const calls: string[] = [];
+    const wrap = <K extends keyof BatchApiLike>(k: K, name: string): BatchApiLike[K] =>
+      (async (p: any) => {
+        calls.push(name);
+        if (hang && name === op) return never();
+        return (real[k] as any)(p);
+      }) as BatchApiLike[K];
+    f.batch.readNamespacedCronJob = wrap('readNamespacedCronJob', 'read');
+    f.batch.listNamespacedJob = wrap('listNamespacedJob', 'list');
+    f.batch.createNamespacedJob = wrap('createNamespacedJob', 'create');
+    const sink = logSink();
+    const { app } = start(f.batch, { logStream: sink.stream, timeoutMs: 30 });
+    const t0 = Date.now();
+    const res = await post(app);
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'cluster error' });
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(sink.lines.some((l) => l.includes('run now failed') && l.includes('RunNowTimeoutError'))).toBe(true);
+    // The lock was released: a second request reaches the cluster and completes.
+    hang = false;
+    const before = calls.length;
+    const second = await post(app);
+    expect(calls.length).toBeGreaterThan(before);
+    expect(second.statusCode).toBe(202);
+  });
+});
+
+describe('POST /run-now event recording', () => {
+  test('ingest failure after a created Job: still 202 {job}, warns run.requested not recorded', async () => {
+    const f = fakeBatch();
+    const sink = logSink();
+    const db = openDb(':memory:');
+    const { app } = start(f.batch, { logStream: sink.stream, db });
+    db.close(); // every insert now throws
+    const res = await post(app);
+    expect(res.statusCode).toBe(202);
+    expect(f.created).toHaveLength(1);
+    expect(res.json()).toEqual({ job: f.created[0].metadata.name });
+    const line = sink.lines.find((l) => l.includes('run.requested not recorded'));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!)).toMatchObject({ level: 40, job: f.created[0].metadata.name });
+  });
+
+  test('event ts equals the requested-at annotation', async () => {
+    const hub = createSseHub();
+    const db = openDb(':memory:');
+    const events: StoredEvent[] = [];
+    hub.subscribe((e) => void events.push(e));
+    const f = fakeBatch();
+    const { app } = start(f.batch, { hub, db });
+    expect((await post(app)).statusCode).toBe(202);
+    expect(events[0]!.ts).toBe(f.created[0].metadata.annotations['ghm.io/requested-at']);
   });
 });
 

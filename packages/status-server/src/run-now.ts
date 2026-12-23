@@ -36,7 +36,12 @@ export interface RunNowContext {
   cfg: RunNowConfig;
   /** Clock for the requested-at annotation (default: new Date()). */
   now?: () => Date;
+  /** Bound on the locked check-and-create (default RUN_NOW_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
+
+/** client-node v2 calls have no default timeout: the locked section gives up after this. */
+export const RUN_NOW_TIMEOUT_MS = 15_000;
 
 const ENV = ['RUN_NOW_CRONJOB', 'RUN_NOW_NAMESPACE'] as const;
 
@@ -72,6 +77,27 @@ export class RunNowError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'RunNowError';
+  }
+}
+
+/** The locked section took longer than its bound (the route maps it to 502). */
+export class RunNowTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`cluster calls did not finish within ${ms} ms`);
+    this.name = 'RunNowTimeoutError';
+  }
+}
+
+/** Rejects with RunNowTimeoutError after `ms`; the timer is always cleared. */
+async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new RunNowTimeoutError(ms)), ms);
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -148,9 +174,15 @@ export async function createManualRun(deps: {
   cfg: RunNowConfig;
   mutex: Mutex;
   now?: () => Date;
+  timeoutMs?: number;
 }): Promise<{ job: string } | { conflict: string }> {
   const { batch, cfg, mutex } = deps;
-  return mutex.run(async () => {
+  // The bound covers the whole locked section, so a hung call releases the mutex.
+  // A timed-out create may still land late: the next request's guard then lists
+  // that Job as active and answers 409, so no duplicate is created.
+  return mutex.run(() => withTimeout(checkAndCreate(), deps.timeoutMs ?? RUN_NOW_TIMEOUT_MS));
+
+  async function checkAndCreate(): Promise<{ job: string } | { conflict: string }> {
     const cronJob = await batch.readNamespacedCronJob({ name: cfg.cronJob, namespace: cfg.namespace });
     // Unfiltered: RBAC cannot restrict list by label, and owner-only (pre-label) Jobs must be seen too.
     const { items } = await batch.listNamespacedJob({ namespace: cfg.namespace });
@@ -160,7 +192,7 @@ export async function createManualRun(deps: {
     const name = created.metadata?.name;
     if (!name) throw new RunNowError('created job has no name');
     return { job: name };
-  });
+  }
 }
 
 /** In-cluster BatchV1Api, created on first use (so startup never touches the cluster). */
@@ -198,6 +230,10 @@ export function clusterErrSummary(err: unknown): Record<string, unknown> {
     name: e.name,
     ...(typeof e.code === 'number' ? { code: e.code } : {}),
     ...(typeof status.reason === 'string' ? { reason: status.reason } : {}),
-    ...(typeof status.message === 'string' ? { message: status.message.slice(0, 300) } : err instanceof RunNowError ? { message: err.message } : {}),
+    ...(typeof status.message === 'string'
+      ? { message: status.message.slice(0, 300) }
+      : err instanceof RunNowError || err instanceof RunNowTimeoutError
+        ? { message: err.message }
+        : {}),
   };
 }

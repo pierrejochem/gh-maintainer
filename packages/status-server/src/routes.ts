@@ -343,15 +343,28 @@ function registerRunNowRoutes(app: FastifyInstance, ctx: RouteContext, requireJs
   const mutex = createMutex();
   app.post('/run-now', { onRequest: [requireJson, sameOriginGuard] }, async (req, reply) => {
     let result: Awaited<ReturnType<typeof createManualRun>>;
+    // One clock for the requested-at annotation and the event ts.
+    const requestedAt = (runNow.now ?? (() => new Date()))();
     try {
-      result = await createManualRun({ batch: runNow.batch, cfg: runNow.cfg, mutex, ...(runNow.now ? { now: runNow.now } : {}) });
+      result = await createManualRun({
+        batch: runNow.batch,
+        cfg: runNow.cfg,
+        mutex,
+        now: () => requestedAt,
+        ...(runNow.timeoutMs !== undefined ? { timeoutMs: runNow.timeoutMs } : {}),
+      });
     } catch (err) {
       req.log.error({ err: clusterErrSummary(err) }, 'run now failed');
       return reply.code(502).send({ error: 'cluster error' });
     }
     if ('conflict' in result) return reply.code(409).send({ error: 'a run is already active', job: result.conflict });
     req.log.info({ job: result.job }, 'run now: job created');
-    ingest(ctx.db, [{ runId: 'server', ts: new Date().toISOString(), type: 'run.requested', data: { job: result.job } }], ctx.hub.publish);
+    try {
+      ingest(ctx.db, [{ runId: 'server', ts: requestedAt.toISOString(), type: 'run.requested', data: { job: result.job } }], ctx.hub.publish);
+    } catch (err) {
+      // The Job exists: report success; the 409 guard still covers a repeat click.
+      req.log.warn({ job: result.job, err: { name: err instanceof Error ? err.name : 'unknown' } }, 'run.requested not recorded');
+    }
     return reply.code(202).send({ job: result.job });
   });
 }

@@ -93,7 +93,7 @@ export function approve(
     }
     if (details.checks !== 'success') return fail(409, 'checks not green');
     if (details.mergeable !== true) return fail(409, 'not mergeable');
-    // e.g. 'blocked' (required review), 'behind': GitHub would answer 405; say why instead of a 502.
+    // e.g. 'blocked' (required review), 'behind': GitHub would answer 405 for the merge; say why instead of a 502. (A 405 that still arrives is told apart below by its message.)
     if (!MERGEABLE_STATES.has(details.mergeableState)) return fail(409, 'blocked by branch protection');
 
     let method: MergeMethod;
@@ -108,7 +108,11 @@ export function approve(
       await gh.mergePr(repo, pr, method, details.headSha);
     } catch (err) {
       if (httpStatus(err) === 409) return fail(409, 'pr changed, re-check');
-      if (httpStatus(err) === 405) return fail(409, 'merge method not allowed on this repo');
+      if (httpStatus(err) === 405) {
+        // GitHub answers 405 both for a merge method the repo disallows and for branch protection.
+        const msg = err instanceof Error ? err.message : '';
+        return fail(409, /not allowed on this repository/i.test(msg) ? 'merge method not allowed on this repo' : 'blocked by branch protection');
+      }
       throw new GitHubCallError(err);
     }
     emit(db, publish, repo, 'pr.merged', { pr, title });

@@ -10,8 +10,10 @@ All notable changes to gh-maintainer. The format follows
 
 - Run now (opt-in `deploy/components/run-now`). The widget dashboard gets a
   **Run now** button that starts an agent run outside the schedule by creating
-  a Job from the CronJob's template (`POST /run-now`, one run at a time, `409`
-  while another is active). New event `run.requested`, new `/info`
+  a Job from the CronJob's template (`POST /run-now`; never starts a second run while another agent Job is
+  active, `409` otherwise, manual clicks are serialised. A scheduled run that
+  fires while a manual run is still going can overlap it; the earlier run is
+  then marked aborted). New event `run.requested`, new `/info`
   `capabilities.runNow`, env `RUN_NOW_CRONJOB` and `RUN_NOW_NAMESPACE`. The
   component grants the status server `jobs: create, list` and `cronjobs: get`
   in its namespace; Job create cannot be limited by name, the same class of
@@ -20,9 +22,13 @@ All notable changes to gh-maintainer. The format follows
 - Policy preview: `POST /preview` and a widget panel that shows what the
   Dependabot policy would do with the open PRs.
 - `GET /metrics`: Prometheus metrics, in-cluster only.
+- `run.started` carries `trigger` (`manual` or `schedule`); the run history
+  shows a **manual** badge.
 
 ### Changed
 
+- The base Ingress routes `/runs` (Prefix) and `/preview` (Exact); apply the
+  manifests to use run history and policy preview.
 - The `status-server` ServiceAccount moved from the fix-console component into
   the base manifests. Installs without the fix console roll the status-server
   pod once on the first apply (the Deployment now sets `serviceAccountName`).

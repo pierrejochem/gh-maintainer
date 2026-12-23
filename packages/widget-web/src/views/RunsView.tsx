@@ -6,10 +6,14 @@ import { describeEvent, formatAge, formatDuration, formatTime } from '../format.
 type Page = { status: 'loading' } | { status: 'error'; reason: string } | { status: 'ok'; runs: RunSummary[]; nextCursor: string | null; more: 'idle' | 'busy' | { error: string } };
 
 /** "3 merged · 1 approvals · 2 branches deleted · 0 errors"; rate-limit count only when non-zero. */
-function totalsLine(t: Record<string, number>): string {
-  const n = (k: string): number => t[k] ?? 0;
+function totalsLine(t: Record<string, unknown>): string {
+  const n = (k: string): number => {
+    const v = t[k];
+    return typeof v === 'number' ? v : 0;
+  };
   const parts = [`${n('merged')} merged`, `${n('approvals')} approvals`, `${n('branchesDeleted')} branches deleted`, `${n('errors')} errors`];
-  if (n('rateLimited') > 0) parts.push(`${n('rateLimited')} rate limited`);
+  if (t.rateLimited === true) parts.push('rate limited');
+  else if (n('rateLimited') > 0) parts.push(`${n('rateLimited')} rate limited`);
   return parts.join(' · ');
 }
 
@@ -47,8 +51,8 @@ function RunDetail({ id, baseUrl }: { id: string; baseUrl: string }) {
     <div className="run-detail">
       {stored ? (
         <p className="muted">
-          {data.dryRun ? 'Dry run' : 'Live run'}
-          {data.trigger ? `, started ${data.trigger === 'manual' ? 'manually' : 'by schedule'}` : ''}
+          {data.dryRun === undefined ? '' : data.dryRun ? 'Dry run' : 'Live run'}
+          {data.trigger ? `${data.dryRun === undefined ? 'Started' : ', started'} ${data.trigger === 'manual' ? 'manually' : 'by schedule'}` : ''}
         </p>
       ) : (
         <p className="muted">Mode and trigger are no longer stored for this run (events are pruned after 30 days).</p>

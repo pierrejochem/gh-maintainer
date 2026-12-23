@@ -14,7 +14,9 @@
 # server (a compromised pod or process) can start any Job the API accepts here,
 # not only copies of the CronJob. Same class of privilege as the fix console.
 # Callers of POST /run-now itself can only start copies of the CronJob's template
-# (one at a time). Keep ingress basic auth on.
+# (Run now never starts a second run while another agent Job is active; manual
+# clicks are serialised. A scheduled run that fires while a manual run is still
+# going can overlap it; the earlier run is then marked aborted). Keep ingress basic auth on.
 #
 # RUN_NOW_CRONJOB is the CronJob's name as written in deploy/base/cronjob.yaml
 # (gh-maintainer-agent). Kustomize's namePrefix/nameSuffix do NOT rewrite env
@@ -24,7 +26,7 @@
 # Roll back: remove the component line from your overlay and apply again. The
 # Role, RoleBinding, env vars and ingress path go away, POST /run-now answers
 # 503 again and the widget hides the button. Jobs already created are ordinary
-# Jobs and stay until their history limit removes them.
+# Jobs; Kubernetes deletes each one 24 h after it finishes (ttlSecondsAfterFinished).
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:

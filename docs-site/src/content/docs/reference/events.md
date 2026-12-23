@@ -35,7 +35,7 @@ Every event has the same envelope:
 
 | Type | When | `data` |
 |---|---|---|
-| `run.started` | A run begins. Any earlier run still marked `running` is marked `aborted`. | `dryRun` (boolean) |
+| `run.started` | A run begins. Any earlier run still marked `running` is marked `aborted`. | `dryRun` (boolean), `trigger` (`manual` when started by **Run now**, else `schedule`; absent from agents before 1.6.0) |
 | `run.finished` | A run ends, also after a rate limit. Triggers the [stale approval cleanup](/gh-maintainer/guides/manual/#stale-approvals-close-themselves). | `merged`, `approvals`, `branchesDeleted`, `errors` (numbers), `rateLimited` (boolean) |
 | `run.requested` | **Run now** created an agent Job (run id `server`, so it shows as a manual note in the activity feed, not as a run). | `job` (the Job's name) |
 | `run.rate_limited` | The remaining REST quota dropped below 100, or GitHub answered with a rate-limit error. The run stops starting new repositories. | `remaining` (number, or `null` when unknown) |
@@ -255,7 +255,7 @@ What each check means is explained in [Approve](/gh-maintainer/guides/manual/#ap
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `ghm_runs_total{status}` | counter | Runs recorded, by status (`running`, `finished`, `aborted`, `error`) |
+| `ghm_runs_total{status}` | counter | Runs recorded, by status (`running`, `finished`, `aborted`, `error`). `status="running"` is the current number of unfinished runs and can go down; use `finished`/`aborted` with `rate()`. |
 | `ghm_run_last_start_timestamp_seconds` | gauge | Start of the latest run, Unix seconds |
 | `ghm_run_last_finish_timestamp_seconds` | gauge | Finish of the latest finished run, Unix seconds |
 | `ghm_run_last_status{status}` | gauge | 1 on the status of the latest run, 0 on the others |
@@ -266,7 +266,7 @@ What each check means is explained in [Approve](/gh-maintainer/guides/manual/#ap
 | `ghm_stuck_prs{step}` | gauge | Stuck Dependabot PRs by ladder step (0 to 3) |
 | `ghm_build_info{version,commit}` | gauge | Always 1; carries the server version and commit |
 
-The counters come from the run, approval, finding and conflict tables, not from events, so the 30 day event pruning does not reset them. A server that has never seen a run omits the two timestamp series and `ghm_run_last_status`. Labels are fixed values: no repository names and no PR titles.
+The counters come from the run, approval, finding and conflict tables, not from events, so the 30 day event pruning does not reset them. A server that has never seen a run omits `ghm_run_last_start_timestamp_seconds` and `ghm_run_last_status` until the first run, and `ghm_run_last_finish_timestamp_seconds` until the first run finishes. Labels are fixed values: no repository names and no PR titles.
 
 **Exposure.** The endpoint has no authentication of its own and the ingress does not route it, so it is reachable only inside the cluster, through the `status-server` Service. The base NetworkPolicy admits only the ingress controller namespaces and the agent pods. A Prometheus in another namespace therefore needs an overlay NetworkPolicy that allows it to reach port 8080 of the status server. Publishing `/metrics` through the ingress is an explicit overlay opt-in; do it only behind basic auth.
 

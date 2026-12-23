@@ -9,7 +9,7 @@ export interface RunSummary {
   finishedAt?: string;
   /** finishedAt - startedAt; absent while the run has no finishedAt. */
   durationMs?: number;
-  totals?: Record<string, number>;
+  totals?: Record<string, number | boolean>;
   /** From the run's `run.started` event; absent once events are pruned (30 days). */
   dryRun?: boolean;
   /** From the run's `run.started` event; absent when pruned or sent by an older agent. */

@@ -198,7 +198,8 @@ export function getState(db: Db): StateSnapshot {
   const repos = (db.prepare('SELECT * FROM repos ORDER BY name').all() as RepoDbRow[]).map(toRepo);
   const approvals = openApprovals(db);
   const lastStart = db.prepare("SELECT data FROM events WHERE type = 'run.started' ORDER BY id DESC LIMIT 1").get() as { data: string } | undefined;
-  const dryRun = lastStart !== undefined && (JSON.parse(lastStart.data) as Record<string, unknown>).dryRun === true;
+  const d = lastStart ? tryParse(lastStart.data) : undefined;
+  const dryRun = typeof d === 'object' && d !== null && (d as Record<string, unknown>).dryRun === true;
   const recent = db.prepare(`SELECT id, runId, ts, type, repo, data FROM events ORDER BY id DESC LIMIT ${RECENT_EVENTS}`).all() as EventDbRow[];
   return {
     run: run ? toRun(run) : null,
@@ -324,8 +325,14 @@ export function getEventsAfter(db: Db, afterId: number, limit: number): StoredEv
   return rows.map(toEvent);
 }
 
+/** A corrupt or non-object stored payload reads as an empty object instead of throwing. */
+function toData(text: string): Record<string, unknown> {
+  const d = tryParse(text);
+  return typeof d === 'object' && d !== null && !Array.isArray(d) ? (d as Record<string, unknown>) : {};
+}
+
 function toEvent(r: EventDbRow): StoredEvent {
-  const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: JSON.parse(r.data) as Record<string, unknown> };
+  const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: toData(r.data) };
   if (r.repo !== null) e.repo = r.repo;
   return e;
 }

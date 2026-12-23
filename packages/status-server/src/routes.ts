@@ -178,7 +178,7 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
       return reply.code(200).send(await preview(req.body));
     } catch (err) {
       if (!(err instanceof PreviewError)) throw err;
-      if (err.status >= 500) req.log.warn({ status: err.status }, 'preview refused');
+      if (err.status >= 500) req.log.warn({ status: err.status, ...(err.cause ? { upstreamStatus: err.cause.status, errName: err.cause.name } : {}) }, 'preview refused');
       return reply.code(err.status).send(err.body);
     }
   });
@@ -193,7 +193,8 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   // UI routes (behind ingress basic auth): run history. Lists are permanent; per-run events live 30 days.
   app.get<{ Querystring: { limit?: string | string[]; cursor?: string | string[] } }>('/runs', async (req, reply) => {
     const { limit, cursor } = req.query;
-    if (Array.isArray(cursor) || Array.isArray(limit)) return reply.code(400).send({ error: 'invalid cursor' });
+    if (Array.isArray(cursor)) return reply.code(400).send({ error: 'invalid cursor' });
+    if (Array.isArray(limit)) return reply.code(400).send({ error: 'invalid query' });
     try {
       return listRuns(db, { limit: parseLimit(limit, RUNS_DEFAULT_LIMIT), ...(cursor ? { cursor } : {}) });
     } catch (err) {
@@ -544,6 +545,6 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
 
 /** `?limit=`: a non-numeric value means the default; the clamp to the route's maximum is done by the query. */
 function parseLimit(v: string | string[] | undefined, dflt: number): number {
-  const n = typeof v === 'string' ? Number(v) : NaN;
+  const n = typeof v === 'string' && v !== '' ? Number(v) : NaN;
   return Number.isFinite(n) ? n : dflt;
 }

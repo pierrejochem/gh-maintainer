@@ -38,9 +38,11 @@ export interface PreviewDeps {
 
 /** A failure with the HTTP answer to give. */
 export class PreviewError extends Error {
+  /** `cause` is for the server log only; it is never sent to the client. */
   constructor(
     readonly status: number,
     readonly body: Record<string, unknown>,
+    readonly cause?: { name: string; status?: number },
   ) {
     super(String(body.error));
   }
@@ -128,7 +130,8 @@ export function createPreview(deps: PreviewDeps): (body: unknown) => Promise<Pre
         prs = await deps.gh.listDependabotPrs(repo, want);
       } catch (err) {
         if (err instanceof RateLimitedError) throw new PreviewError(503, { error: 'github rate limited' });
-        throw new PreviewError(502, { error: 'github error' });
+        const status = (err as { status?: unknown } | null)?.status;
+        throw new PreviewError(502, { error: 'github error' }, { name: err instanceof Error ? err.name : typeof err, ...(typeof status === 'number' ? { status } : {}) });
       }
       cache.set(repo, { at: now(), cap: want, prs });
       while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value as string);

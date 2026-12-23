@@ -3,7 +3,7 @@ import type { GitHub } from '@ghm/github';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
-import { buildServer, createSseHub, getRun, ingest, listRuns, openDb } from '../src/index.js';
+import { buildServer, createSseHub, getEventsAfter, getRun, ingest, listRuns, openDb } from '../src/index.js';
 
 let db: Db;
 let app: FastifyInstance;
@@ -32,6 +32,21 @@ beforeEach(() => {
 
 afterEach(async () => {
   await app.close();
+});
+
+describe('corrupt event rows', () => {
+  test('GET /state and the SSE replay survive a corrupt events row', async () => {
+    start('r-c', '2026-12-01T10:00:00.000Z');
+    for (const bad of ['{not json', '[1,2]', 'null', '"s"']) {
+      db.prepare("INSERT INTO events (runId, ts, type, repo, data) VALUES ('r-c', 'x', 'run.started', NULL, ?)").run(bad);
+    }
+    const res = await app.inject({ method: 'GET', url: '/state' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().dryRun).toBe(false);
+    const replay = getEventsAfter(db, 0, 100);
+    expect(replay.length).toBeGreaterThan(0);
+    for (const e of replay) expect(typeof e.data === 'object' && e.data !== null && !Array.isArray(e.data)).toBe(true);
+  });
 });
 
 describe('GET /runs', () => {
@@ -90,6 +105,14 @@ describe('GET /runs', () => {
     expect((await getRuns(`?cursor=${c}&cursor=${c}`)).status).toBe(400);
   });
 
+  test('array limit answers invalid query, array cursor invalid cursor', async () => {
+    const l = await app.inject({ method: 'GET', url: '/runs?limit=1&limit=2' });
+    expect(l.statusCode).toBe(400);
+    expect(l.json()).toEqual({ error: 'invalid query' });
+    const c = await app.inject({ method: 'GET', url: '/runs?cursor=a&cursor=b' });
+    expect(c.json()).toEqual({ error: 'invalid cursor' });
+  });
+
   test('limit clamped to 1..100', async () => {
     for (let i = 0; i < 105; i++) db.prepare("INSERT INTO runs (id, status, startedAt) VALUES (?, 'finished', ?)").run(`r${i}`, `2026-12-01T00:00:${String(i % 60).padStart(2, '0')}.000Z`);
     expect((await getRuns('?limit=1000')).body.runs).toHaveLength(100);
@@ -97,6 +120,7 @@ describe('GET /runs', () => {
     expect((await getRuns('?limit=-5')).body.runs).toHaveLength(1);
     expect((await getRuns('')).body.runs).toHaveLength(20);
     expect((await getRuns('?limit=abc')).body.runs).toHaveLength(20);
+    expect((await getRuns('?limit=')).body.runs).toHaveLength(20);
   });
 
   test('summary has durationMs, totals, dryRun and trigger', async () => {

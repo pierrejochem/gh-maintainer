@@ -48,7 +48,7 @@ function seed(): void {
   c.run('a#12', 12, 3);
 }
 
-const GOLDEN = `# HELP ghm_runs_total Agent runs recorded, by status.
+const GOLDEN = `# HELP ghm_runs_total Agent runs recorded, by status. status="running" is the current number of unfinished runs and can go down; use finished/aborted with rate().
 # TYPE ghm_runs_total counter
 ghm_runs_total{status="running"} 1
 ghm_runs_total{status="finished"} 2

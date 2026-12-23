@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Db } from '../src/index.js';
 import { buildServer, ingest, openDb, SNAPSHOT_TTL_MS } from '../src/index.js';
@@ -272,6 +273,25 @@ describe('POST /preview', () => {
     expect(res.statusCode).toBe(502);
     expect(res.json()).toEqual({ error: 'github error' });
     expect((await post({ policy: {}, repo: 'r' })).statusCode).toBe(200);
+  });
+
+  test('502 logs status and error name at warn, never the message', async () => {
+    const gh = fakeGh({ r: [snap(1)] });
+    gh.listDependabotPrs.mockRejectedValueOnce(Object.assign(new TypeError('boom token=abc'), { status: 500 }));
+    let logs = '';
+    app = buildServer({
+      db,
+      eventToken: 't',
+      gh,
+      previewNow: () => clock,
+      logStream: new Writable({ write: (c: Buffer, _e, cb) => ((logs += c.toString()), cb()) }),
+      info: { version: 'dev', commit: 'x', owner: 'o', startedAt: 'now' },
+    });
+    db.prepare("INSERT OR IGNORE INTO repos (name, status, lastRunId) VALUES ('r', 'ok', 'r1')").run();
+    expect((await post({ policy: {}, repo: 'r' })).statusCode).toBe(502);
+    expect(logs).toContain('"errName":"TypeError"');
+    expect(logs).toContain('"upstreamStatus":500');
+    expect(logs).not.toContain('token=abc');
   });
 
   test('never calls write methods', async () => {

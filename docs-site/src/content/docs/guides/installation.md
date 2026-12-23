@@ -435,7 +435,7 @@ The component adds:
 
 Notes:
 
-- **Privilege.** Job `create` cannot be limited to one Job name, so the status server's ServiceAccount can create any Job in the namespace. This is the same class of privilege as the [fix console](#manual-fix-console-optional); keep ingress basic auth on. The route itself only creates copies of the CronJob's template, one at a time (`409` while a run is active).
+- **Privilege.** Job `create` cannot be limited to one Job name, so the status server's ServiceAccount can create any Job in the namespace. This is the same class of privilege as the [fix console](#manual-fix-console-optional); keep ingress basic auth on. The route itself only creates copies of the CronJob's template, never starting a second run while another agent Job is active (`409`; manual clicks are serialised). A scheduled run that fires while a manual run is still going can overlap it; the earlier run is then marked aborted.
 - **Renamed CronJob.** `RUN_NOW_CRONJOB` is a plain env value: Kustomize's `namePrefix` and `nameSuffix` rename the CronJob but do not touch it. If your overlay renames the CronJob, set the value with a patch that comes after the component.
 - **Pod restart.** Applying the new manifests restarts the status server pod once, also for installs without the fix console: the `status-server` ServiceAccount moved into the base manifests in this release.
 - **Roll back.** Remove the component line and apply again. The button disappears and the route answers `503` again. Jobs that already exist stay until Kubernetes cleans them up.

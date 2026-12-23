@@ -6,7 +6,7 @@ export interface RunRow {
   status: 'running' | 'finished' | 'aborted' | 'error';
   startedAt: string;
   finishedAt?: string;
-  totals?: Record<string, number>;
+  totals?: Record<string, number | boolean>;
 }
 
 export interface RepoRow {

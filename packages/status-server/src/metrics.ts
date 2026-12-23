@@ -72,7 +72,7 @@ export function renderMetrics(db: Db, info: ServerInfo): string {
   const finish = epochSeconds(lastFinish?.finishedAt);
 
   const parts = [
-    family('ghm_runs_total', 'counter', 'Agent runs recorded, by status.', byLabel('status', RUN_STATUSES, counts(db, 'SELECT status AS k, count(*) AS n FROM runs GROUP BY status'))),
+    family('ghm_runs_total', 'counter', 'Agent runs recorded, by status. status="running" is the current number of unfinished runs and can go down; use finished/aborted with rate().', byLabel('status', RUN_STATUSES, counts(db, 'SELECT status AS k, count(*) AS n FROM runs GROUP BY status'))),
     family('ghm_run_last_start_timestamp_seconds', 'gauge', 'Start time of the latest run, Unix seconds.', start === undefined ? [] : [{ value: start }]),
     family('ghm_run_last_finish_timestamp_seconds', 'gauge', 'Finish time of the latest finished run, Unix seconds.', finish === undefined ? [] : [{ value: finish }]),
     family(

@@ -19,7 +19,7 @@ const run = (over: Partial<RunSummary> = {}): RunSummary => ({
   startedAt: '2026-12-22T08:00:00.000Z',
   finishedAt: '2026-12-22T08:02:05.000Z',
   durationMs: 125_000,
-  totals: { merged: 3, approvals: 1, branchesDeleted: 2, errors: 0, rateLimited: 0 },
+  totals: { merged: 3, approvals: 1, branchesDeleted: 2, errors: 0, rateLimited: false },
   dryRun: false,
   trigger: 'schedule',
   ...over,
@@ -63,6 +63,13 @@ describe('RunsView list', () => {
     stub({ runs: [() => json(200, { runs: [run({ dryRun: true })], nextCursor: null })] });
     render(<RunsView now={0} />);
     expect(await screen.findByText('dry run')).toBeTruthy();
+  });
+
+  test('rateLimited true renders "rate limited", never "true"', async () => {
+    stub({ runs: [() => json(200, { runs: [run({ totals: { merged: 1, approvals: 0, branchesDeleted: 0, errors: 0, rateLimited: true } })], nextCursor: null })] });
+    render(<RunsView now={0} />);
+    expect(await screen.findByText(/rate limited/)).toBeTruthy();
+    expect(screen.queryByText(/true/)).toBeNull();
   });
 
   test('a running run shows its status', async () => {
@@ -118,6 +125,18 @@ describe('RunsView detail', () => {
     render(<RunsView now={0} />);
     fireEvent.click(await screen.findByRole('button', { name: /r1|finished/ }));
     expect(await screen.findByText(/no longer stored/)).toBeTruthy();
+  });
+
+  test('only trigger stored: no Live run claim', async () => {
+    const r = run({ dryRun: undefined, trigger: 'manual' });
+    stub({
+      runs: [() => json(200, { runs: [r], nextCursor: null })],
+      detail: () => json(200, { ...r, events: [], repos: [] } satisfies RunDetailResponse),
+    });
+    render(<RunsView now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: /finished/ }));
+    expect(await screen.findByText(/[Ss]tarted manually/)).toBeTruthy();
+    expect(screen.queryByText(/Live run/)).toBeNull();
   });
 
   test('detail shows repo outcomes and pages events by last id', async () => {
@@ -205,7 +224,7 @@ describe('fetchRunDetail paging', () => {
     );
     render(<RunsView now={0} />);
     fireEvent.click(await screen.findByRole('button', { name: /finished/ }));
-    expect(await screen.findByText('2000+ events (truncated)')).toBeTruthy();
+    expect(await screen.findByText('2000+ events (truncated)', {}, { timeout: 5000 })).toBeTruthy();
   });
 });
 

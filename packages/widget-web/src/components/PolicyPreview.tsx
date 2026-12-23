@@ -45,6 +45,7 @@ function PrRow({ p }: { p: PreviewPr }) {
 function Results({ data }: { data: PreviewResponse }) {
   const prs = data.repos.flatMap((r) => r.prs.map((p) => ({ ...p, title: data.repos.length > 1 ? `${r.repo}: ${p.title}` : p.title })));
   if (prs.length === 0) return <p className="muted panel-hint">No open Dependabot PRs to evaluate.</p>;
+  const compared = prs.some((p) => p.current !== undefined);
   return (
     <div className="preview-results">
       {GROUPS.map((g) => {
@@ -66,7 +67,7 @@ function Results({ data }: { data: PreviewResponse }) {
       <p className="muted panel-hint">
         {data.cached ? 'From cached PR data. ' : ''}
         {data.truncated ? 'Result cut short by the repository or PR limit. ' : ''}
-        Highlighted rows differ from the live config.
+        {compared ? 'Highlighted rows differ from the live config.' : 'The live config could not be read, so nothing is compared with it.'}
       </p>
     </div>
   );
@@ -101,13 +102,13 @@ export function PolicyPreview({ dependabot, baseUrl = '' }: { dependabot: Depend
   return (
     <section className="panel panel-preview" aria-labelledby={`${id}-h`}>
       <h2 id={`${id}-h`}>Try a policy</h2>
-      <p className="muted panel-hint">
+      <p id={`${id}-hint`} className="muted panel-hint">
         Edit the rules and see what the agent would do with the open Dependabot PRs. Nothing is saved or merged.
       </p>
       <label className="preview-label" htmlFor={`${id}-policy`}>
         Policy (JSON)
       </label>
-      <textarea id={`${id}-policy`} className="preview-policy" spellCheck={false} rows={10} value={text} onChange={(e) => setText(e.target.value)} />
+      <textarea id={`${id}-policy`} className="preview-policy" aria-describedby={`${id}-hint`} spellCheck={false} rows={10} value={text} onChange={(e) => setText(e.target.value)} />
       <label className="preview-label" htmlFor={`${id}-repo`}>
         Repository (optional)
       </label>
@@ -129,7 +130,10 @@ export function PolicyPreview({ dependabot, baseUrl = '' }: { dependabot: Depend
           )}
         </div>
       )}
-      {run.status === 'done' && <Results data={run.data} />}
+      {/* Mounted before the first run: a live region that appears together with its text is often not announced. */}
+      <div aria-live="polite" data-testid="preview-live">
+        {run.status === 'done' && <Results data={run.data} />}
+      </div>
     </section>
   );
 }

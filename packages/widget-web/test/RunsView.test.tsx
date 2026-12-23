@@ -1,5 +1,5 @@
 import type { RunDetailResponse, RunsResponse, RunSummary } from '@ghm/core';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { fetchRunDetail, fetchRuns } from '../src/api.js';
 import { RunsView } from '../src/views/RunsView.js';
@@ -46,7 +46,8 @@ describe('RunsView list', () => {
     expect(within(row).getByText('finished')).toBeTruthy();
     expect(within(row).getByText('2m 5s')).toBeTruthy();
     expect(row.textContent).toContain('3 merged');
-    expect(row.textContent).toContain('1 approvals');
+    expect(row.textContent).toContain('1 approval');
+    expect(row.textContent).not.toContain('1 approvals');
     expect(row.textContent).toContain('2 branches deleted');
     expect(row.textContent).toContain('0 errors');
   });
@@ -115,6 +116,74 @@ describe('RunsView list', () => {
   });
 });
 
+describe('RunsView list a11y and races', () => {
+  test('singular counts: 1 approval, 1 error, 1 branch deleted', async () => {
+    stub({ runs: [() => json(200, { runs: [run({ totals: { merged: 1, approvals: 1, branchesDeleted: 1, errors: 1 } })], nextCursor: null })] });
+    render(<RunsView now={0} />);
+    const row = await screen.findByRole('listitem');
+    expect(row.textContent).toContain('1 merged · 1 approval · 1 branch deleted · 1 error');
+  });
+
+  test('the run button has a short accessible name; totals and duration are its description', async () => {
+    stub({ runs: [() => json(200, { runs: [run({ trigger: 'manual', dryRun: true })], nextCursor: null })] });
+    render(<RunsView now={Date.parse('2026-12-22T09:00:00.000Z')} />);
+    const btn = await screen.findByRole('button', { name: 'finished, manual, dry run, 1h 0m ago' });
+    const ids = btn.getAttribute('aria-describedby')!.split(' ');
+    expect(ids).toHaveLength(2);
+    expect(ids.map((i) => document.getElementById(i)!.textContent)).toEqual(['2m 5s', expect.stringContaining('3 merged')]);
+  });
+
+  test('a double click on Load more in one tick fetches the page once', async () => {
+    const fn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('cursor=abc')) return json(200, { runs: [run({ id: 'b' })], nextCursor: null });
+      return json(200, { runs: [run({ id: 'a' })], nextCursor: 'abc' });
+    });
+    vi.stubGlobal('fetch', fn);
+    render(<RunsView now={0} />);
+    const more = await screen.findByRole('button', { name: 'Load more' });
+    act(() => {
+      more.click();
+      more.click();
+    });
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+    expect(fn.mock.calls.filter(([u]) => String(u).includes('cursor=abc'))).toHaveLength(1);
+  });
+
+  test('a Load more answer that arrives after the list was reloaded is dropped', async () => {
+    let release!: (r: Response) => void;
+    const late = new Promise<Response>((r) => (release = r));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('cursor=abc')) return late;
+        return url.startsWith('http://two') ? json(200, { runs: [run({ id: 'two' })], nextCursor: null }) : json(200, { runs: [run({ id: 'one' })], nextCursor: 'abc' });
+      }),
+    );
+    const { rerender } = render(<RunsView baseUrl="http://one" now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    rerender(<RunsView baseUrl="http://two" now={0} />);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Load more|Loading/ })).toBeNull());
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    await act(async () => {
+      release(json(200, { runs: [run({ id: 'stale' })], nextCursor: null }));
+      await late;
+    });
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  test('Retry moves focus to the heading; Load more moves it to the first new run', async () => {
+    stub({ runs: [() => json(500, {}), () => json(200, { runs: [run({ id: 'a' })], nextCursor: 'abc' }), () => json(200, { runs: [run({ id: 'b' })], nextCursor: null })] });
+    render(<RunsView now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByRole('listitem');
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Run history' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+    await waitFor(() => expect(document.activeElement).toBe(within(screen.getAllByRole('listitem')[1]!).getByRole('button')));
+  });
+});
+
 describe('RunsView detail', () => {
   test('expanded detail shows "no longer stored" when events pruned', async () => {
     const pruned = run({ dryRun: undefined, trigger: undefined });
@@ -123,7 +192,7 @@ describe('RunsView detail', () => {
       detail: () => json(200, { ...pruned, events: [], repos: [] } satisfies RunDetailResponse),
     });
     render(<RunsView now={0} />);
-    fireEvent.click(await screen.findByRole('button', { name: /r1|finished/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /finished/ }));
     expect(await screen.findByText(/no longer stored/)).toBeTruthy();
   });
 
@@ -210,15 +279,12 @@ describe('fetchRunDetail paging', () => {
   });
 
   test('RunsView shows the truncated text', async () => {
-    let next = 1;
+    // Pages follow the `after` parameter, so the result does not depend on how many fetches the mount makes.
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
-        if (/\/runs\/r1/.test(String(input))) {
-          const e = evs(next, 200);
-          next += 200;
-          return json(200, body(e));
-        }
+        const url = String(input);
+        if (/\/runs\/r1/.test(url)) return json(200, body(evs(Number(/after=(\d+)/.exec(url)![1]) + 1, 200)));
         return json(200, { runs: [run()], nextCursor: null });
       }),
     );

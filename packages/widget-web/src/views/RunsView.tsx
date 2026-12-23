@@ -1,17 +1,24 @@
 import type { RunDetailResponse, RunSummary } from '@ghm/core';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { fetchRunDetail, fetchRuns } from '../api.js';
-import { describeEvent, formatAge, formatDuration, formatTime } from '../format.js';
+import { describeEvent, formatAgo, formatDuration, formatTime } from '../format.js';
 
 type Page = { status: 'loading' } | { status: 'error'; reason: string } | { status: 'ok'; runs: RunSummary[]; nextCursor: string | null; more: 'idle' | 'busy' | { error: string } };
 
-/** "3 merged · 1 approvals · 2 branches deleted · 0 errors"; rate-limit count only when non-zero. */
+const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** "3 merged · 1 approval · 2 branches deleted · 0 errors"; rate-limit count only when non-zero. */
 function totalsLine(t: Record<string, unknown>): string {
   const n = (k: string): number => {
     const v = t[k];
     return typeof v === 'number' ? v : 0;
   };
-  const parts = [`${n('merged')} merged`, `${n('approvals')} approvals`, `${n('branchesDeleted')} branches deleted`, `${n('errors')} errors`];
+  const parts = [
+    `${n('merged')} merged`,
+    count(n('approvals'), 'approval', 'approvals'),
+    `${count(n('branchesDeleted'), 'branch', 'branches')} deleted`,
+    count(n('errors'), 'error', 'errors'),
+  ];
   if (t.rateLimited === true) parts.push('rate limited');
   else if (n('rateLimited') > 0) parts.push(`${n('rateLimited')} rate limited`);
   return parts.join(' · ');
@@ -85,17 +92,37 @@ function RunDetail({ id, baseUrl }: { id: string; baseUrl: string }) {
 function RunItem({ run, baseUrl, now }: { run: RunSummary; baseUrl: string; now: number }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
+  const when = formatAgo(run.startedAt, now);
+  // A short name (status, flags, age); duration and totals are the description.
+  const name = [run.status, ...(run.trigger === 'manual' ? ['manual'] : []), ...(run.dryRun ? ['dry run'] : []), when].join(', ');
+  const described = [...(run.durationMs !== undefined ? [`${panel}-d`] : []), ...(run.totals ? [`${panel}-t`] : [])].join(' ');
   return (
     <li className="run-item">
-      <button type="button" className="run-head" aria-expanded={open} aria-controls={panel} onClick={() => setOpen((o) => !o)}>
+      <button
+        type="button"
+        className="run-head"
+        aria-label={name}
+        {...(described ? { 'aria-describedby': described } : {})}
+        aria-expanded={open}
+        aria-controls={panel}
+        onClick={() => setOpen((o) => !o)}
+      >
         <span className={`chip run-status run-status-${run.status}`}>{run.status}</span>
         {run.trigger === 'manual' && <span className="chip chip-neutral">manual</span>}
         {run.dryRun && <span className="badge badge-dry">dry run</span>}
         <span className="run-when" title={new Date(run.startedAt).toLocaleString()}>
-          {formatAge(run.startedAt, now) === 'now' ? 'just now' : `${formatAge(run.startedAt, now)} ago`}
+          {when}
         </span>
-        {run.durationMs !== undefined && <span className="run-duration muted">{formatDuration(run.durationMs)}</span>}
-        {run.totals && <span className="run-totals muted">{totalsLine(run.totals)}</span>}
+        {run.durationMs !== undefined && (
+          <span id={`${panel}-d`} className="run-duration muted">
+            {formatDuration(run.durationMs)}
+          </span>
+        )}
+        {run.totals && (
+          <span id={`${panel}-t`} className="run-totals muted">
+            {totalsLine(run.totals)}
+          </span>
+        )}
       </button>
       <div id={panel} hidden={!open}>
         {open && <RunDetail id={run.id} baseUrl={baseUrl} />}
@@ -108,9 +135,19 @@ function RunItem({ run, baseUrl, now }: { run: RunSummary; baseUrl: string; now:
 export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number }) {
   const [page, setPage] = useState<Page>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  /** Bumped on every reload: a Load more answer from an older list is dropped. */
+  const generation = useRef(0);
+  /** Set synchronously, so two clicks in one tick cannot both fetch the same page. */
+  const loadingMore = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  /** Where focus goes once the next render has the content: the heading (after Retry) or a run (after Load more). */
+  const [focusTarget, setFocusTarget] = useState<'heading' | number | null>(null);
 
   useEffect(() => {
     let live = true;
+    generation.current++;
+    loadingMore.current = false;
     setPage({ status: 'loading' });
     void fetchRuns({}, { baseUrl }).then((r) => {
       if (!live) return;
@@ -121,11 +158,25 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
     };
   }, [baseUrl, attempt]);
 
+  // The control that was clicked is gone after a Retry or a page load: put focus where the new content starts.
+  useEffect(() => {
+    if (focusTarget === null || page.status === 'loading') return;
+    if (focusTarget === 'heading') headingRef.current?.focus();
+    else listRef.current?.querySelectorAll<HTMLElement>('.run-head')[focusTarget]?.focus();
+    setFocusTarget(null);
+  }, [focusTarget, page]);
+
   const loadMore = useCallback(async () => {
-    if (page.status !== 'ok' || page.nextCursor === null || page.more === 'busy') return;
+    if (loadingMore.current || page.status !== 'ok' || page.nextCursor === null) return;
+    loadingMore.current = true;
+    const gen = generation.current;
     const cursor = page.nextCursor;
+    const before = page.runs.length;
     setPage({ ...page, more: 'busy' });
     const r = await fetchRuns({ cursor }, { baseUrl });
+    if (gen !== generation.current) return;
+    loadingMore.current = false;
+    if (r.ok) setFocusTarget(before);
     setPage((p) => {
       if (p.status !== 'ok') return p;
       return r.ok ? { status: 'ok', runs: [...p.runs, ...r.data.runs], nextCursor: r.data.nextCursor, more: 'idle' } : { ...p, more: { error: r.reason } };
@@ -135,7 +186,9 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
   return (
     <main className="view view-runs" aria-label="Run history">
       <section className="panel" aria-labelledby="runs-h">
-        <h2 id="runs-h">Run history</h2>
+        <h2 id="runs-h" ref={headingRef} tabIndex={-1}>
+          Run history
+        </h2>
         <div aria-live="polite">
           {page.status === 'loading' && (
             <p className="empty empty-loading" role="status">
@@ -146,7 +199,14 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
             <div role="alert">
               <p className="error-text">Could not load runs: {page.reason}</p>
               <div className="panel-actions">
-                <button type="button" className="btn" onClick={() => setAttempt((n) => n + 1)}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setFocusTarget('heading');
+                    setAttempt((n) => n + 1);
+                  }}
+                >
                   Retry
                 </button>
               </div>
@@ -155,7 +215,7 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
           {page.status === 'ok' && page.runs.length === 0 && <p className="empty">No runs recorded yet.</p>}
         </div>
         {page.status === 'ok' && page.runs.length > 0 && (
-          <ul className="run-list">
+          <ul className="run-list" ref={listRef}>
             {page.runs.map((r) => (
               <RunItem key={r.id} run={r} baseUrl={baseUrl} now={now} />
             ))}

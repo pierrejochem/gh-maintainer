@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { StoredEvent } from '@ghm/core';
-import { describeEvent, ladderText, lastRunLabel } from '../src/format.js';
+import { describeEvent, formatAgo, ladderText, lastRunLabel } from '../src/format.js';
 import type { ConflictRow } from '@ghm/core';
 
 describe('lastRunLabel()', () => {
@@ -14,6 +14,16 @@ describe('lastRunLabel()', () => {
   test('older: "last run <age> ago"', () => {
     expect(lastRunLabel(start, at(42))).toBe('last run 42s ago');
     expect(lastRunLabel(start, at(2 * 3600 + 5 * 60))).toBe('last run 2h 5m ago');
+  });
+});
+
+describe('formatAgo()', () => {
+  const start = '2026-12-23T10:00:00.000Z';
+  const at = (s: number) => Date.parse(start) + s * 1000;
+  test('"just now" for a fresh timestamp, "<age> ago" otherwise, "? ago" for an invalid one', () => {
+    expect(formatAgo(start, at(2))).toBe('just now');
+    expect(formatAgo(start, at(300))).toBe('5m ago');
+    expect(formatAgo('not a date', at(0))).toBe('? ago');
   });
 });
 

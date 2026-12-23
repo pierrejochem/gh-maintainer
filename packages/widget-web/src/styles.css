@@ -373,7 +373,8 @@ a:hover {
   box-shadow: 0 1px 0 var(--edge);
   transform: translateY(2px);
 }
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled='true'] {
   opacity: 0.55;
   cursor: progress;
 }

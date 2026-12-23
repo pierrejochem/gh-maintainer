@@ -9,6 +9,8 @@ export function RunNowButton({ baseUrl = '' }: { baseUrl?: string }) {
   const [outcome, setOutcome] = useState<Outcome>(null);
 
   const click = async (): Promise<void> => {
+    // aria-disabled keeps focus on the button while busy (`disabled` would drop it), so the click itself is guarded.
+    if (busy) return;
     setBusy(true);
     setOutcome(null);
     const res = await postRunNow({ baseUrl });
@@ -19,15 +21,14 @@ export function RunNowButton({ baseUrl = '' }: { baseUrl?: string }) {
 
   return (
     <div className="run-now">
-      <button type="button" className="btn" disabled={busy} onClick={() => void click()}>
+      <button type="button" className="btn" aria-disabled={busy} onClick={() => void click()}>
         {busy ? 'Starting…' : 'Run now'}
       </button>
-      {outcome?.kind === 'ok' && <span role="status">Run started: job {outcome.job}</span>}
-      {outcome?.kind === 'error' && (
-        <span role="alert" className="run-now-error">
-          {outcome.reason}
-        </span>
-      )}
+      {/* Live regions are mounted empty and filled later: a region that appears with its text is often not announced. */}
+      <span role="status">{outcome?.kind === 'ok' ? `Run started: job ${outcome.job}` : ''}</span>
+      <span role="alert" className="run-now-error">
+        {outcome?.kind === 'error' ? outcome.reason : ''}
+      </span>
     </div>
   );
 }

@@ -127,3 +127,80 @@ test('postPreview maps network failure to a reason', async () => {
   const r = await postPreview({}, undefined, { fetch: async () => Promise.reject(new Error('down')) });
   expect(r).toEqual({ ok: false, status: 0, reason: 'down', issues: [] });
 });
+
+test('a 502 with a non-JSON body shows an HTTP reason', async () => {
+  stub(() => new Response('<html>bad gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }));
+  render(<PolicyPreview dependabot={live} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(/HTTP 502/);
+});
+
+test.each(['[1]', '"text"', 'null', '5'])('policy input %s that is not a JSON object is reported without a request', (value) => {
+  const fn = stub(() => json(200, response));
+  render(<PolicyPreview dependabot={live} />);
+  fireEvent.change(screen.getByLabelText('Policy (JSON)'), { target: { value } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(screen.getByRole('alert').textContent).toMatch(/must be a JSON object/);
+  expect(fn).not.toHaveBeenCalled();
+});
+
+test('the button is disabled and reads Evaluating while a request is in flight', async () => {
+  let release: (r: Response) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((res) => (release = res))));
+  render(<PolicyPreview dependabot={live} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  const busy = (await screen.findByRole('button', { name: 'Evaluating…' })) as HTMLButtonElement;
+  expect(busy.disabled).toBe(true);
+  release(json(200, response));
+  expect(((await screen.findByRole('button', { name: 'Preview' })) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test('a verdict group without PRs is not rendered', async () => {
+  stub(() => json(200, response));
+  render(<PolicyPreview dependabot={live} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByRole('region', { name: 'Would merge' });
+  expect(screen.queryByRole('region', { name: 'Needs approval' })).toBeNull();
+});
+
+test('with several repositories each PR title is prefixed with its repository', async () => {
+  const two: PreviewResponse = {
+    ...response,
+    repos: [
+      { repo: 'app', prs: [{ pr: 1, title: 'bump a', url: 'https://github.com/acme/app/pull/1', verdict: 'merge' }] },
+      { repo: 'lib', prs: [{ pr: 1, title: 'bump a', url: 'https://github.com/acme/lib/pull/1', verdict: 'merge' }] },
+    ],
+  };
+  stub(() => json(200, two));
+  render(<PolicyPreview dependabot={live} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(await screen.findByText('app: bump a')).toBeTruthy();
+  expect(screen.getByText('lib: bump a')).toBeTruthy();
+});
+
+test('a note says so when the live config could not be compared', async () => {
+  const noCurrent: PreviewResponse = { ...response, cached: false, repos: [{ repo: 'app', prs: [{ pr: 9, title: 'x', url: 'https://github.com/a/b/pull/9', verdict: 'merge' }] }] };
+  stub(() => json(200, noCurrent));
+  render(<PolicyPreview dependabot={live} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByText('x');
+  expect(screen.getByText(/live config could not be read/)).toBeTruthy();
+  expect(screen.queryByText(/Highlighted rows differ/)).toBeNull();
+});
+
+test('results are announced through a live region that exists before the first run', async () => {
+  stub(() => json(200, response));
+  render(<PolicyPreview dependabot={live} />);
+  const region = screen.getByTestId('preview-live');
+  expect(region.getAttribute('aria-live')).toBe('polite');
+  expect(region.textContent).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByRole('region', { name: 'Would merge' });
+  expect(region.textContent).toContain('bump a');
+});
+
+test('the policy box is described by its hint', () => {
+  render(<PolicyPreview dependabot={live} />);
+  const box = screen.getByLabelText('Policy (JSON)');
+  expect(document.getElementById(box.getAttribute('aria-describedby')!)!.textContent).toMatch(/Nothing is saved or merged/);
+});

@@ -14,10 +14,15 @@ export function formatAge(fromIso: string, now: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
+/** "just now" or "5m ago". */
+export function formatAgo(fromIso: string, now: number): string {
+  const age = formatAge(fromIso, now);
+  return age === 'now' ? 'just now' : `${age} ago`;
+}
+
 /** Header text for the last run: "last run just now" or "last run 5m ago". */
 export function lastRunLabel(startedIso: string, now: number): string {
-  const age = formatAge(startedIso, now);
-  return age === 'now' ? 'last run just now' : `last run ${age} ago`;
+  return `last run ${formatAgo(startedIso, now)}`;
 }
 
 /** Local HH:MM:SS. */

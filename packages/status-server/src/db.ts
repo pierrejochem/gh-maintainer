@@ -135,10 +135,22 @@ interface FindingDbRow {
   url: string | null;
 }
 
+/** JSON.parse that returns undefined instead of throwing on a corrupt stored value. */
+function tryParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 function toRun(r: RunDbRow): RunRow {
   const run: RunRow = { id: r.id, status: r.status, startedAt: r.startedAt };
   if (r.finishedAt !== null) run.finishedAt = r.finishedAt;
-  if (r.totals !== null) run.totals = JSON.parse(r.totals) as Record<string, number>;
+  if (r.totals !== null) {
+    const totals = tryParse(r.totals);
+    if (totals !== undefined) run.totals = totals as Record<string, number>;
+  }
   return run;
 }
 
@@ -354,7 +366,8 @@ function startInfo(db: Db, ids: string[]): Map<string, Pick<RunSummary, 'dryRun'
   const marks = ids.map(() => '?').join(',');
   const rows = db.prepare(`SELECT runId, data FROM events WHERE type = 'run.started' AND runId IN (${marks}) ORDER BY id`).all(...ids) as { runId: string; data: string }[];
   for (const r of rows) {
-    const d = JSON.parse(r.data) as Record<string, unknown>;
+    const d = tryParse(r.data) as Record<string, unknown> | undefined;
+    if (typeof d !== 'object' || d === null) continue;
     const info: Pick<RunSummary, 'dryRun' | 'trigger'> = {};
     if (typeof d.dryRun === 'boolean') info.dryRun = d.dryRun;
     if (d.trigger === 'manual' || d.trigger === 'schedule') info.trigger = d.trigger;
@@ -395,11 +408,14 @@ export function getRun(db: Db, id: string, opts: { after?: number; limit: number
   const row = db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as RunDbRow | undefined;
   if (!row) return undefined;
   const limit = Math.min(RUN_EVENTS_MAX_LIMIT, Math.max(1, Math.trunc(opts.limit)));
-  const events = (db.prepare('SELECT id, runId, ts, type, repo, data FROM events WHERE runId = ? AND id > ? ORDER BY id LIMIT ?').all(id, opts.after ?? 0, limit) as EventDbRow[]).map(toEvent);
+  const events = (db.prepare('SELECT id, runId, ts, type, repo, data FROM events WHERE runId = ? AND id > ? ORDER BY id LIMIT ?').all(id, opts.after ?? 0, limit) as EventDbRow[]).flatMap((r) =>
+    tryParse(r.data) === undefined ? [] : [toEvent(r)],
+  );
   const outcomes = new Map<string, RunRepoOutcome>();
   const done = db.prepare("SELECT type, repo, data FROM events WHERE runId = ? AND type IN ('repo.done', 'repo.error') AND repo IS NOT NULL ORDER BY id").all(id) as { type: string; repo: string; data: string }[];
   for (const e of done) {
-    const d = JSON.parse(e.data) as Record<string, unknown>;
+    const d = tryParse(e.data) as Record<string, unknown> | undefined;
+    if (typeof d !== 'object' || d === null) continue;
     const o: RunRepoOutcome = { repo: e.repo, status: e.type === 'repo.error' ? 'error' : typeof d.status === 'string' ? d.status : 'ok' };
     if (e.type === 'repo.error' && typeof d.message === 'string') o.message = d.message;
     outcomes.delete(e.repo);

@@ -185,3 +185,39 @@ describe('GET /runs/:id', () => {
     expect((await app.inject({ method: 'GET', url: `${url}?after=-1` })).statusCode).toBe(400);
   });
 });
+
+describe('corrupt stored JSON', () => {
+  const id = '2026-12-01T10:00:00.000Z';
+
+  test('run row with corrupt totals still lists, without totals', async () => {
+    start(id, id, { dryRun: true });
+    db.prepare("UPDATE runs SET status = 'finished', finishedAt = ?, totals = '{oops' WHERE id = ?").run('2026-12-01T10:00:05.000Z', id);
+    const res = await app.inject({ method: 'GET', url: '/runs' });
+    expect(res.statusCode).toBe(200);
+    const run = res.json<RunsResponse>().runs[0]!;
+    expect(run).toMatchObject({ id, status: 'finished', durationMs: 5000, dryRun: true });
+    expect(run).not.toHaveProperty('totals');
+  });
+
+  test('corrupt run.started data leaves dryRun and trigger absent, row present', async () => {
+    start(id, id, { dryRun: true, trigger: 'manual' });
+    db.prepare("UPDATE events SET data = 'not json' WHERE type = 'run.started'").run();
+    const res = await app.inject({ method: 'GET', url: '/runs' });
+    expect(res.statusCode).toBe(200);
+    const run = res.json<RunsResponse>().runs[0]!;
+    expect(run.id).toBe(id);
+    expect(run).not.toHaveProperty('dryRun');
+    expect(run).not.toHaveProperty('trigger');
+  });
+
+  test('GET /runs/:id skips a corrupt event and keeps the rest', async () => {
+    start(id);
+    ingest(db, [ev(id, 'repo.done', id, { status: 'ok' }, 'a'), ev(id, 'repo.error', id, { message: 'boom' }, 'b'), ev(id, 'repo.done', id, { status: 'ok' }, 'c')], () => {});
+    db.prepare("UPDATE events SET data = '{bad' WHERE type = 'repo.error'").run();
+    const res = await app.inject({ method: 'GET', url: `/runs/${encodeURIComponent(id)}` });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<RunDetailResponse>();
+    expect(body.events.map((e) => e.type)).toEqual(['run.started', 'repo.done', 'repo.done']);
+    expect(body.repos).toEqual([{ repo: 'a', status: 'ok' }, { repo: 'c', status: 'ok' }]);
+  });
+});

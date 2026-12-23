@@ -1,6 +1,6 @@
-import type { ConflictState, PrSnapshot } from '@ghm/core';
+import type { ConflictState, PrSnapshot } from '../src/index.js';
 import { expect, test } from 'vitest';
-import { decideConflict, MIN_STEP_GAP_HOURS, stuckKind, type ConflictDecision } from '../src/policy/conflicts.js';
+import { decideConflict, MIN_STEP_GAP_HOURS, stuckKind, type ConflictDecision } from '../src/index.js';
 
 const SINCE = '2026-12-01T00:00:00.000Z';
 const H = 3_600_000;

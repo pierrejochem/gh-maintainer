@@ -1,7 +1,6 @@
 import type { ApprovalReason, ConflictKind, ConflictState, PrConflictData, PrSnapshot } from '@ghm/core';
 import { RateLimitedError } from '@ghm/github';
-import { decideConflict } from '../policy/conflicts.js';
-import { decidePr, resolvePolicy } from '../policy/dependabot.js';
+import { decideConflict, decidePr, resolvePolicy } from '@ghm/core';
 import type { ModuleContext } from './context.js';
 
 const prUrl = (ctx: ModuleContext, pr: number) => `https://github.com/${ctx.cfg.owner}/${ctx.repo}/pull/${pr}`;

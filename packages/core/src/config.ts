@@ -26,6 +26,32 @@ const DependabotOverrideSchema = z
 
 export type DependabotOverride = z.infer<typeof DependabotOverrideSchema>;
 
+export const DependabotConfigSchema = z
+  .object({
+    autoMergeTypes: AutoMergeTypes.default(['patch', 'minor']),
+    mergeMethod: z.enum(['squash', 'merge', 'rebase']).default('squash'),
+    /** Dependencies whose git-commit bumps (`from `abc1234` to `def5678``) auto-merge when green. Default: none. */
+    commitBumps: z.array(z.string().min(1)).default([]),
+    /** A PR younger than this (by created_at) is not auto-merged yet. 0 = no wait. */
+    minReleaseAgeHours: z.number().nonnegative().default(0),
+    overrides: z.array(DependabotOverrideSchema).default([]),
+    /** Escalation ladder for conflicted/behind PRs: rebase at once, recreate, then hand over to a person (manual). */
+    conflicts: z
+      .object({
+        /** false: only `@dependabot rebase` (step 1); no recreate, no manual hand-over. */
+        enabled: z.boolean().default(true),
+        /** Hours after the PR first got stuck before `@dependabot recreate`. */
+        recreateAfterHours: z.number().positive().default(24),
+        /** Hours after the PR first got stuck before the PR is handed to a person. */
+        manualAfterHours: z.number().positive().default(48),
+      })
+      .strict()
+      .refine((c) => c.manualAfterHours > c.recreateAfterHours, 'manualAfterHours must be greater than recreateAfterHours')
+      .prefault({}),
+  })
+  .strict()
+  .prefault({});
+
 // Shape and defaults follow spec §5. `owner` has no default: every install names
 // its own account, and a placeholder such as CHANGE_ME fails validation.
 export const ConfigSchema = z.object({
@@ -38,31 +64,7 @@ export const ConfigSchema = z.object({
     })
     .strict()
     .prefault({}),
-  dependabot: z
-    .object({
-      autoMergeTypes: AutoMergeTypes.default(['patch', 'minor']),
-      mergeMethod: z.enum(['squash', 'merge', 'rebase']).default('squash'),
-      /** Dependencies whose git-commit bumps (`from `abc1234` to `def5678``) auto-merge when green. Default: none. */
-      commitBumps: z.array(z.string().min(1)).default([]),
-      /** A PR younger than this (by created_at) is not auto-merged yet. 0 = no wait. */
-      minReleaseAgeHours: z.number().nonnegative().default(0),
-      overrides: z.array(DependabotOverrideSchema).default([]),
-      /** Escalation ladder for conflicted/behind PRs: rebase at once, recreate, then hand over to a person (manual). */
-      conflicts: z
-        .object({
-          /** false: only `@dependabot rebase` (step 1); no recreate, no manual hand-over. */
-          enabled: z.boolean().default(true),
-          /** Hours after the PR first got stuck before `@dependabot recreate`. */
-          recreateAfterHours: z.number().positive().default(24),
-          /** Hours after the PR first got stuck before the PR is handed to a person. */
-          manualAfterHours: z.number().positive().default(48),
-        })
-        .strict()
-        .refine((c) => c.manualAfterHours > c.recreateAfterHours, 'manualAfterHours must be greater than recreateAfterHours')
-        .prefault({}),
-    })
-    .strict()
-    .prefault({}),
+  dependabot: DependabotConfigSchema,
   branches: z
     .object({
       staleDays: z.number().int().positive().default(90),

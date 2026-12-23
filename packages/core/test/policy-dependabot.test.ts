@@ -1,8 +1,8 @@
-import type { PrSnapshot } from '@ghm/core';
+import type { PrSnapshot } from '../src/index.js';
 import { describe, expect, test } from 'vitest';
-import type { Config } from '@ghm/core';
-import { decidePr, resolvePolicy, type MergePolicy } from '../src/policy/dependabot.js';
-import { bumpDependency, classifyUpdate, type UpdateType } from '../src/policy/semver.js';
+import type { Config } from '../src/index.js';
+import { decidePr, resolvePolicy, type MergePolicy } from '../src/index.js';
+import { bumpDependency, classifyUpdate, type UpdateType } from '../src/index.js';
 
 const NOW = new Date('2026-12-02T12:00:00Z');
 const HOUR = 3_600_000;

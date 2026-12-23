@@ -16,7 +16,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "semver": "^7.8.6",
     "yaml": "^2",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/semver": "^7.8.0"
   }
 }

@@ -1,4 +1,4 @@
-import type { Config } from '@ghm/core';
+import type { Config } from '../config.js';
 import semver from 'semver';
 
 /** Config's auto-mergeable types plus 'major' (which is never auto-merged). */

@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { isGitHubLogin, loadConfig } from '../src/index.js';
+import { parse } from 'yaml';
+import { DependabotConfigSchema, isGitHubLogin, loadConfig } from '../src/index.js';
 
 test('loadConfig applies spec defaults', () => {
   const c = loadConfig('owner: pierrejochem');
@@ -71,4 +72,11 @@ test('dependabot.conflicts rejects manualAfterHours <= recreateAfterHours; fixAf
 test('dependabot.conflicts rejects unknown key and non-positive hours', () => {
   expect(() => loadConfig('owner: me\ndependabot: {conflicts: {foo: 1}}')).toThrow();
   expect(() => loadConfig('owner: me\ndependabot: {conflicts: {recreateAfterHours: 0}}')).toThrow();
+});
+
+test('config parses identically after schema extraction', () => {
+  const yaml = 'owner: octocat\ndependabot:\n  mergeMethod: rebase\n  commitBumps: [kiosk-kit]\n  minReleaseAgeHours: 12\n  conflicts:\n    recreateAfterHours: 10\n    manualAfterHours: 20\n';
+  const cfg = loadConfig(yaml);
+  expect(DependabotConfigSchema.parse(parse(yaml).dependabot)).toEqual(cfg.dependabot);
+  expect(DependabotConfigSchema.parse(undefined)).toEqual(loadConfig('owner: octocat').dependabot);
 });

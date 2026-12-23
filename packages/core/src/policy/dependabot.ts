@@ -1,4 +1,7 @@
-import { matchesPattern, type ApprovalReason, type Config, type ConflictKind, type PrSnapshot } from '@ghm/core';
+import type { Config } from '../config.js';
+import type { ApprovalReason, ConflictKind } from '../events.js';
+import type { PrSnapshot } from '../github-types.js';
+import { matchesPattern } from '../pattern.js';
 import { stuckKind } from './conflicts.js';
 import { bumpDependency, classifyUpdate, commitBumpDependency, type UpdateType } from './semver.js';
 

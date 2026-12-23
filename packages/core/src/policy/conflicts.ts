@@ -1,4 +1,6 @@
-import type { Config, ConflictKind, ConflictState, PrSnapshot } from '@ghm/core';
+import type { Config } from '../config.js';
+import type { ConflictKind, ConflictState } from '../events.js';
+import type { PrSnapshot } from '../github-types.js';
 
 const HOUR_MS = 3_600_000;
 

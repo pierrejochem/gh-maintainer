@@ -20,6 +20,8 @@ export interface BuildServerOptions {
   hub?: SseHub;
   /** SSE ping interval (default 15s). */
   pingIntervalMs?: number;
+  /** Clock for the preview snapshot cache (default Date.now). */
+  previewNow?: () => number;
   /** Version, owner and agent config path for GET /info (default: "dev", no config). */
   info?: ServerInfo;
   /** Enables JSON logging to this stream (default: logging off). */
@@ -59,6 +61,7 @@ export function buildServer(opts: BuildServerOptions): FastifyInstance {
     gh: opts.gh,
     info: opts.info ?? { version: 'dev', commit: 'unknown', owner: '', startedAt: new Date().toISOString() },
     ...(opts.pingIntervalMs !== undefined ? { pingIntervalMs: opts.pingIntervalMs } : {}),
+    ...(opts.previewNow ? { previewNow: opts.previewNow } : {}),
     ...(opts.terminal ? { terminal: opts.terminal } : {}),
   });
   if (opts.staticDir !== undefined) {

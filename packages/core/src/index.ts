@@ -5,6 +5,7 @@ export * from './github-types.js';
 export * from './state.js';
 export * from './info.js';
 export * from './pattern.js';
+export * from './preview.js';
 export * from './policy/semver.js';
 export * from './policy/conflicts.js';
 export * from './policy/dependabot.js';

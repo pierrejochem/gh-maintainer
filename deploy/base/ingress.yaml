@@ -37,6 +37,9 @@ spec:
           - path: /info
             pathType: Exact
             backend: { service: { name: status-server, port: { name: http } } }
+          - path: /preview
+            pathType: Exact
+            backend: { service: { name: status-server, port: { name: http } } }
           - path: /stream
             pathType: Exact
             backend: { service: { name: status-server, port: { name: http } } }

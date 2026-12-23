@@ -8,7 +8,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { ApprovalResult } from './approve.js';
 import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
-import { fileMergeMethod, readInfo, type ServerInfo } from './info.js';
+import { fileMergeMethod, readAgentConfig, readInfo, type ServerInfo } from './info.js';
+import { createPreview, PREVIEW_BODY_LIMIT, PreviewError } from './preview.js';
 import type { Db } from './db.js';
 import { getConflict, getState, repoConflicts, lastEventId, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
@@ -41,6 +42,8 @@ export interface RouteContext {
   /** Facts for GET /info. */
   info: ServerInfo;
   pingIntervalMs?: number;
+  /** Clock for the preview snapshot cache (default Date.now). */
+  previewNow?: () => number;
   /** Manual-fix terminal. Absent: disabled, its routes answer 503. */
   terminal?: TerminalContext;
 }
@@ -152,6 +155,27 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     if (!parsed.success) return reply.code(400).send({ error: 'invalid body', issues: parsed.error.issues });
     const reason = parsed.data.reason?.trim() || 'rejected';
     return respond(req, reply, () => reject(db, ctx.gh, req.params.id, reason, hub.publish));
+  });
+
+  // UI route: evaluates a candidate Dependabot policy on cached read-only PR snapshots. Reads GitHub, never writes.
+  const preview = createPreview({
+    gh: ctx.gh,
+    db,
+    owner: ctx.info.owner,
+    liveConfig: async () => {
+      const read = await readAgentConfig(ctx.info.configPath);
+      return 'config' in read ? read.config : null;
+    },
+    ...(ctx.previewNow ? { now: ctx.previewNow } : {}),
+  });
+  app.post('/preview', { onRequest: requireJson, bodyLimit: PREVIEW_BODY_LIMIT }, async (req, reply) => {
+    try {
+      return reply.code(200).send(await preview(req.body));
+    } catch (err) {
+      if (!(err instanceof PreviewError)) throw err;
+      if (err.status >= 500) req.log.warn({ status: err.status }, 'preview refused');
+      return reply.code(err.status).send(err.body);
+    }
   });
 
   app.get('/healthz', async () => ({ ok: true }));

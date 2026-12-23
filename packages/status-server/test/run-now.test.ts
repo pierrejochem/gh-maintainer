@@ -3,7 +3,7 @@ import type { StoredEvent } from '@ghm/core';
 import type { GitHub } from '@ghm/github';
 import type { FastifyInstance } from 'fastify';
 import { Writable } from 'node:stream';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { BatchApiLike, RunNowConfig } from '../src/index.js';
 import { buildServer, createMutex, createManualRun, createSseHub, openDb, openEventStream, parseRunNowEnv } from '../src/index.js';
 
@@ -51,7 +51,8 @@ function fakeBatch(opts: { jobs?: FakeJob[]; readError?: unknown; listError?: un
   const created: any[] = [];
   const calls: { op: string; arg: any }[] = [];
   let n = 0;
-  const tick = () => new Promise((r) => setTimeout(r, opts.delayMs ?? 0));
+  // No delay: resolve on a microtask, so fake-timer tests need no timer advance.
+  const tick = () => (opts.delayMs ? new Promise((r) => setTimeout(r, opts.delayMs)) : Promise.resolve());
   const batch: BatchApiLike = {
     async readNamespacedCronJob(p) {
       calls.push({ op: 'read', arg: p });
@@ -101,7 +102,7 @@ function logSink(): { lines: string[]; stream: Writable } {
   return { lines, stream };
 }
 
-function start(batch?: BatchApiLike, extra: { logStream?: Writable; hub?: ReturnType<typeof createSseHub>; db?: ReturnType<typeof openDb>; timeoutMs?: number } = {}) {
+function start(batch?: BatchApiLike, extra: { logStream?: Writable; hub?: ReturnType<typeof createSseHub>; db?: ReturnType<typeof openDb>; timeoutMs?: number; now?: () => Date } = {}) {
   const db = extra.db ?? openDb(':memory:');
   app = buildServer({
     db,
@@ -109,7 +110,7 @@ function start(batch?: BatchApiLike, extra: { logStream?: Writable; hub?: Return
     gh: {} as GitHub,
     ...(extra.hub ? { hub: extra.hub } : {}),
     ...(extra.logStream ? { logStream: extra.logStream } : {}),
-    ...(batch ? { runNow: { batch, cfg: CFG, ...(extra.timeoutMs !== undefined ? { timeoutMs: extra.timeoutMs } : {}) } } : {}),
+    ...(batch ? { runNow: { batch, cfg: CFG, ...(extra.timeoutMs !== undefined ? { timeoutMs: extra.timeoutMs } : {}), ...(extra.now ? { now: extra.now } : {}) } } : {}),
   });
   return { app, db };
 }
@@ -377,6 +378,42 @@ describe('POST /run-now hung cluster calls', () => {
   });
 });
 
+describe('POST /run-now abandoned after a timeout', () => {
+  function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  }
+
+  test.each(['read', 'list'] as const)('%s answering after the timeout fired: 502 and no Job is ever created', async (op) => {
+    const f = fakeBatch();
+    const late = deferred<void>();
+    const realRead = f.batch.readNamespacedCronJob.bind(f.batch);
+    const realList = f.batch.listNamespacedJob.bind(f.batch);
+    if (op === 'read') f.batch.readNamespacedCronJob = async (p) => (await late.promise, realRead(p));
+    else f.batch.listNamespacedJob = async (p) => (await late.promise, realList(p));
+    const { app } = start(f.batch, { timeoutMs: 20 });
+    const res = await post(app);
+    expect(res.statusCode).toBe(502);
+    late.resolve();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(f.calls.filter((c) => c.op === 'create')).toEqual([]);
+    expect(f.created).toEqual([]);
+  });
+
+  test('the timeout timer is cleared on success', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeBatch();
+      const r = await createManualRun({ batch: f.batch, cfg: CFG, mutex: createMutex(), timeoutMs: 1000 });
+      expect(r).toHaveProperty('job');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('POST /run-now event recording', () => {
   test('ingest failure after a created Job: still 202 {job}, warns run.requested not recorded', async () => {
     const f = fakeBatch();
@@ -399,9 +436,13 @@ describe('POST /run-now event recording', () => {
     const events: StoredEvent[] = [];
     hub.subscribe((e) => void events.push(e));
     const f = fakeBatch();
-    const { app } = start(f.batch, { hub, db });
+    // Advances one second per call: two reads of the clock would differ.
+    let calls = 0;
+    const now = () => new Date(Date.UTC(2026, 11, 23, 10, 0, calls++));
+    const { app } = start(f.batch, { hub, db, now });
     expect((await post(app)).statusCode).toBe(202);
     expect(events[0]!.ts).toBe(f.created[0].metadata.annotations['ghm.io/requested-at']);
+    expect(events[0]!.ts).toBe('2026-12-23T10:00:00.000Z');
   });
 });
 

@@ -88,14 +88,23 @@ export class RunNowTimeoutError extends Error {
   }
 }
 
-/** Rejects with RunNowTimeoutError after `ms`; the timer is always cleared. */
-async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+/** Set when the timeout fired: the abandoned work must stop before it changes the cluster. */
+interface TimeoutSignal {
+  timedOut: boolean;
+}
+
+/** Rejects with RunNowTimeoutError after `ms` and flags `signal`; the timer is always cleared. */
+async function withTimeout<T>(run: (signal: TimeoutSignal) => Promise<T>, ms: number): Promise<T> {
+  const signal: TimeoutSignal = { timedOut: false };
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new RunNowTimeoutError(ms)), ms);
+    timer = setTimeout(() => {
+      signal.timedOut = true;
+      reject(new RunNowTimeoutError(ms));
+    }, ms);
   });
   try {
-    return await Promise.race([p, timeout]);
+    return await Promise.race([run(signal), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -177,18 +186,29 @@ export async function createManualRun(deps: {
   timeoutMs?: number;
 }): Promise<{ job: string } | { conflict: string }> {
   const { batch, cfg, mutex } = deps;
+  const ms = deps.timeoutMs ?? RUN_NOW_TIMEOUT_MS;
   // The bound covers the whole locked section, so a hung call releases the mutex.
-  // A timed-out create may still land late: the next request's guard then lists
-  // that Job as active and answers 409, so no duplicate is created.
-  return mutex.run(() => withTimeout(checkAndCreate(), deps.timeoutMs ?? RUN_NOW_TIMEOUT_MS));
+  // Abandoned work checks the signal after each read and never starts a create
+  // once the timeout fired. Residual window: a create ALREADY IN FLIGHT when the
+  // timeout fires can still land late, after the next request listed Jobs. That
+  // needs a create slower than the bound that still succeeds plus a re-click,
+  // costs at most one duplicate manual run, and is accepted.
+  return mutex.run(() => withTimeout(checkAndCreate, ms));
 
-  async function checkAndCreate(): Promise<{ job: string } | { conflict: string }> {
+  async function checkAndCreate(signal: TimeoutSignal): Promise<{ job: string } | { conflict: string }> {
+    const abandoned = (): void => {
+      if (signal.timedOut) throw new RunNowTimeoutError(ms);
+    };
     const cronJob = await batch.readNamespacedCronJob({ name: cfg.cronJob, namespace: cfg.namespace });
+    abandoned();
     // Unfiltered: RBAC cannot restrict list by label, and owner-only (pre-label) Jobs must be seen too.
     const { items } = await batch.listNamespacedJob({ namespace: cfg.namespace });
+    abandoned();
     const active = items.find((j) => isAgentJob(j, cfg, cronJob.metadata?.uid) && !finished(j));
     if (active) return { conflict: active.metadata?.name ?? 'unknown' };
-    const created = await batch.createNamespacedJob({ namespace: cfg.namespace, body: manualJobManifest(cronJob, cfg, (deps.now ?? (() => new Date()))()) });
+    const body = manualJobManifest(cronJob, cfg, (deps.now ?? (() => new Date()))());
+    abandoned();
+    const created = await batch.createNamespacedJob({ namespace: cfg.namespace, body });
     const name = created.metadata?.name;
     if (!name) throw new RunNowError('created job has no name');
     return { job: name };

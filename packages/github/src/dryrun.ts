@@ -16,6 +16,10 @@ export function withDryRun(gh: GitHub, emit: DryRunEmit): GitHub {
     listAlerts: (repo) => gh.listAlerts(repo),
     hygiene: (repo, defaultBranch) => gh.hygiene(repo, defaultBranch),
     listWorkflowFiles: (repo) => gh.listWorkflowFiles(repo),
+    housekeepingRuns: (repo, cutoffIso) => gh.housekeepingRuns(repo, cutoffIso),
+    housekeepingPrs: (repo, cutoffIso, max) => gh.housekeepingPrs(repo, cutoffIso, max),
+    housekeepingIssues: (repo, cutoffIso, max) => gh.housekeepingIssues(repo, cutoffIso, max),
+    protectionAudit: (repo, branch) => gh.protectionAudit(repo, branch),
     rateRemaining: () => gh.rateRemaining(),
 
     async mergePr(repo, pr, method, sha) {

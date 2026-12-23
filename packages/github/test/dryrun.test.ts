@@ -32,6 +32,10 @@ function fake(): GitHub {
       isEmpty: false,
     })),
     listWorkflowFiles: vi.fn(async () => []),
+    housekeepingRuns: vi.fn(async () => ({ count: 3, oldestAt: '2026-01-01T00:00:00Z' })),
+    housekeepingPrs: vi.fn(async () => ({ items: [], total: 0, more: false })),
+    housekeepingIssues: vi.fn(async () => ({ items: [], total: 0, more: false })),
+    protectionAudit: vi.fn(async () => ({ protected: false, findings: ['no-protection' as const] })),
     rateRemaining: vi.fn(() => 42),
     mergePr: vi.fn(async () => {}),
     comment: vi.fn(async () => {}),
@@ -80,6 +84,21 @@ test('read methods pass through to the inner client', async () => {
   for (const k of ['listBranches', 'listAlerts', 'listWorkflowFiles'] as const) {
     expect(inner[k]).toHaveBeenCalledWith('r');
   }
+  expect(emit).not.toHaveBeenCalled();
+});
+
+test('housekeeping reads pass through and emit nothing', async () => {
+  const inner = fake();
+  const emit = vi.fn();
+  const g = withDryRun(inner, emit);
+  expect(await g.housekeepingRuns('r', 'c')).toEqual({ count: 3, oldestAt: '2026-01-01T00:00:00Z' });
+  expect(inner.housekeepingRuns).toHaveBeenCalledWith('r', 'c');
+  await g.housekeepingPrs('r', 'c', 20);
+  expect(inner.housekeepingPrs).toHaveBeenCalledWith('r', 'c', 20);
+  await g.housekeepingIssues('r', 'c', 20);
+  expect(inner.housekeepingIssues).toHaveBeenCalledWith('r', 'c', 20);
+  expect(await g.protectionAudit('r', 'main')).toEqual({ protected: false, findings: ['no-protection'] });
+  expect(inner.protectionAudit).toHaveBeenCalledWith('r', 'main');
   expect(emit).not.toHaveBeenCalled();
 });
 

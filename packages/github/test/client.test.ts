@@ -668,3 +668,109 @@ test('foreignCommits: Dependabot author but a foreign committer → true', async
 test('foreignCommits: a dependabot name with a non-Dependabot email and no login → true', async () => {
   expect(await foreignFor([commit({ login: null, email: 'evil@example.com' })])).toBe(true);
 });
+
+// --- housekeeping reads ---
+
+const CUTOFF = '2026-11-01T00:00:00Z';
+
+test('housekeepingRuns counts runs created before the cutoff and reads the oldest from the last page', async () => {
+  nock(API)
+    .get(`${R}/actions/runs`)
+    .query((q) => q.created === `<${CUTOFF}` && q.per_page === '1' && (q.page === undefined || q.page === '1'))
+    .reply(200, { total_count: 7, workflow_runs: [{ id: 1, created_at: '2026-10-30T00:00:00Z' }] });
+  nock(API)
+    .get(`${R}/actions/runs`)
+    .query((q) => q.created === `<${CUTOFF}` && q.per_page === '1' && q.page === '7')
+    .reply(200, { total_count: 7, workflow_runs: [{ id: 7, created_at: '2026-01-02T03:04:05Z' }] });
+  expect(await gh().housekeepingRuns('r', CUTOFF)).toEqual({ count: 7, oldestAt: '2026-01-02T03:04:05Z' });
+});
+
+test('housekeepingRuns makes one call and no oldestAt when nothing is old', async () => {
+  nock(API).get(`${R}/actions/runs`).query(true).reply(200, { total_count: 0, workflow_runs: [] });
+  expect(await gh().housekeepingRuns('r', CUTOFF)).toEqual({ count: 0 });
+});
+
+test('housekeepingRuns rethrows 403 and 404', async () => {
+  nock(API).get(`${R}/actions/runs`).query(true).reply(403, { message: 'Resource not accessible by integration' });
+  await expect(gh().housekeepingRuns('r', CUTOFF)).rejects.toMatchObject({ status: 403 });
+  nock(API).get(`${R}/actions/runs`).query(true).reply(404, { message: 'Not Found' });
+  await expect(gh().housekeepingRuns('r', CUTOFF)).rejects.toMatchObject({ status: 404 });
+});
+
+function hkPull(n: number, login: string, updated: string, over: Record<string, unknown> = {}) {
+  return { number: n, title: `PR ${n}`, html_url: `https://github.com/${OWNER}/r/pull/${n}`, updated_at: updated, user: { login }, draft: false, ...over };
+}
+
+test('housekeepingPrs filters dependabot, drafts and fresh PRs, keeps order, cuts at max', async () => {
+  nock(API)
+    .get(`${R}/pulls`)
+    .query((q) => q.state === 'open' && q.sort === 'updated' && q.direction === 'asc' && q.per_page === '100')
+    .reply(200, [
+      hkPull(1, 'dependabot[bot]', '2026-01-01T00:00:00Z'),
+      hkPull(2, 'alice', '2026-02-01T00:00:00Z', { draft: true }),
+      hkPull(3, 'bob', '2026-03-01T00:00:00Z'),
+      hkPull(4, 'carol', '2026-04-01T00:00:00Z'),
+      hkPull(5, 'dave', '2026-05-01T00:00:00Z'),
+      hkPull(6, 'erin', '2026-12-01T00:00:00Z'),
+    ]);
+  const out = await gh().housekeepingPrs('r', CUTOFF, 2);
+  expect(out.items.map((i) => i.number)).toEqual([3, 4]);
+  expect(out.total).toBe(3);
+  expect(out.more).toBe(false);
+  expect(out.items[0]).toEqual({ number: 3, title: 'PR 3', url: `https://github.com/${OWNER}/r/pull/3`, updatedAt: '2026-03-01T00:00:00Z', author: 'bob' });
+});
+
+test('housekeepingPrs: a full page of dependabot PRs yields no items and more=true', async () => {
+  nock(API)
+    .get(`${R}/pulls`)
+    .query(true)
+    .reply(200, Array.from({ length: 100 }, (_, i) => hkPull(i + 1, 'dependabot[bot]', '2026-01-01T00:00:00Z')));
+  expect(await gh().housekeepingPrs('r', CUTOFF, 20)).toEqual({ items: [], total: 0, more: true });
+});
+
+test('housekeepingIssues drops pull requests and fresh issues', async () => {
+  nock(API)
+    .get(`${R}/issues`)
+    .query((q) => q.state === 'open' && q.sort === 'updated' && q.direction === 'asc' && q.per_page === '100')
+    .reply(200, [
+      { ...hkPull(1, 'a', '2026-01-01T00:00:00Z'), pull_request: { url: 'x' } },
+      hkPull(2, 'b', '2026-02-01T00:00:00Z'),
+      hkPull(3, 'c', '2026-12-01T00:00:00Z'),
+    ]);
+  const out = await gh().housekeepingIssues('r', CUTOFF, 20);
+  expect(out.items.map((i) => i.number)).toEqual([2]);
+  expect(out.total).toBe(1);
+  expect(out.more).toBe(false);
+});
+
+const fullProtection = {
+  required_pull_request_reviews: { required_approving_review_count: 1 },
+  required_status_checks: { contexts: [] },
+  allow_force_pushes: { enabled: false },
+  allow_deletions: { enabled: false },
+};
+
+test('protectionAudit: fully protected branch has no findings', async () => {
+  nock(API).get(`${R}/branches/main/protection`).reply(200, fullProtection);
+  expect(await gh().protectionAudit('r', 'main')).toEqual({ protected: true, findings: [] });
+});
+
+test('protectionAudit maps each missing protection to a finding', async () => {
+  nock(API)
+    .get(`${R}/branches/main/protection`)
+    .reply(200, { allow_force_pushes: { enabled: true }, allow_deletions: { enabled: true } });
+  expect(await gh().protectionAudit('r', 'main')).toEqual({
+    protected: true,
+    findings: ['no-required-review', 'no-required-checks', 'force-push-allowed', 'deletion-allowed'],
+  });
+});
+
+test('protectionAudit: 404 means not protected', async () => {
+  nock(API).get(`${R}/branches/main/protection`).reply(404, { message: 'Branch not protected' });
+  expect(await gh().protectionAudit('r', 'main')).toEqual({ protected: false, findings: ['no-protection'] });
+});
+
+test('protectionAudit rethrows 403', async () => {
+  nock(API).get(`${R}/branches/main/protection`).reply(403, { message: 'Resource not accessible by integration' });
+  await expect(gh().protectionAudit('r', 'main')).rejects.toMatchObject({ status: 403 });
+});

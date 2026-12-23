@@ -1,4 +1,4 @@
-import type { BranchInfo, BranchPrState, ChecksState, Finding, HygieneInput, PrSnapshot, Severity } from '@ghm/core';
+import type { BranchInfo, BranchPrState, ChecksState, Finding, HousekeepingItem, HygieneInput, PrSnapshot, ProtectionIssue, Severity } from '@ghm/core';
 import { findingId } from '@ghm/core';
 import { Octokit } from '@octokit/rest';
 
@@ -31,6 +31,14 @@ export interface GitHub {
   hygiene(repo: string, defaultBranch: string): Promise<HygieneInput>;
   /** Files in `.github/workflows` ending in .yml/.yaml. A missing directory yields []. */
   listWorkflowFiles(repo: string): Promise<{ path: string; content: string }[]>;
+  /** Runs created before `cutoffIso`: exact total_count and the created_at of the oldest one (second call, last page). 2 calls. Throws the Octokit error on 403/404. */
+  housekeepingRuns(repo: string, cutoffIso: string): Promise<{ count: number; oldestAt?: string }>;
+  /** Open, non-draft, non-dependabot PRs with updated_at < cutoffIso, stalest first, one page of 100, at most `max` items. `more` = the page was full. 1 call. */
+  housekeepingPrs(repo: string, cutoffIso: string, max: number): Promise<{ items: HousekeepingItem[]; total: number; more: boolean }>;
+  /** Same for open issues; entries with `pull_request` are dropped. 1 call. */
+  housekeepingIssues(repo: string, cutoffIso: string, max: number): Promise<{ items: HousekeepingItem[]; total: number; more: boolean }>;
+  /** Default-branch protection. 404 => { protected: false, findings: ['no-protection'] }. 403 and other errors throw. 1 call. */
+  protectionAudit(repo: string, branch: string): Promise<{ protected: boolean; findings: ProtectionIssue[] }>;
   /** Last seen `x-ratelimit-remaining`; Infinity until a response has been seen. */
   rateRemaining(): number;
   // writes
@@ -538,6 +546,47 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
         out.push({ path: f.path, content: Buffer.from(data.content, 'base64').toString('utf8') });
       }
       return out;
+    },
+
+    async housekeepingRuns(repo, cutoffIso) {
+      const params = { ...r(repo), created: `<${cutoffIso}`, per_page: 1 };
+      const { data } = await octokit.rest.actions.listWorkflowRunsForRepo(params);
+      const count = data.total_count;
+      if (count === 0) return { count: 0 };
+      const last = await octokit.rest.actions.listWorkflowRunsForRepo({ ...params, page: count });
+      const oldestAt = last.data.workflow_runs[0]?.created_at;
+      return oldestAt === undefined ? { count } : { count, oldestAt };
+    },
+
+    async housekeepingPrs(repo, cutoffIso, max) {
+      const { data } = await octokit.rest.pulls.list({ ...r(repo), state: 'open', sort: 'updated', direction: 'asc', per_page: 100 });
+      const stale: HousekeepingItem[] = [];
+      for (const p of data) {
+        if (p.updated_at >= cutoffIso || p.draft || p.user?.login === 'dependabot[bot]') continue;
+        stale.push({ number: p.number, title: p.title, url: p.html_url, updatedAt: p.updated_at, author: p.user?.login ?? '' });
+      }
+      return { items: stale.slice(0, max), total: stale.length, more: data.length >= 100 };
+    },
+
+    async housekeepingIssues(repo, cutoffIso, max) {
+      const { data } = await octokit.rest.issues.listForRepo({ ...r(repo), state: 'open', sort: 'updated', direction: 'asc', per_page: 100 });
+      const stale: HousekeepingItem[] = [];
+      for (const i of data) {
+        if (i.pull_request || i.updated_at >= cutoffIso) continue;
+        stale.push({ number: i.number, title: i.title, url: i.html_url, updatedAt: i.updated_at, author: i.user?.login ?? '' });
+      }
+      return { items: stale.slice(0, max), total: stale.length, more: data.length >= 100 };
+    },
+
+    async protectionAudit(repo, branch) {
+      const prot = await orOn([404], null, async () => (await octokit.rest.repos.getBranchProtection({ ...r(repo), branch })).data);
+      if (prot === null) return { protected: false, findings: ['no-protection'] };
+      const findings: ProtectionIssue[] = [];
+      if (!prot.required_pull_request_reviews) findings.push('no-required-review');
+      if (!prot.required_status_checks) findings.push('no-required-checks');
+      if (prot.allow_force_pushes?.enabled) findings.push('force-push-allowed');
+      if (prot.allow_deletions?.enabled) findings.push('deletion-allowed');
+      return { protected: true, findings };
     },
 
     rateRemaining() {

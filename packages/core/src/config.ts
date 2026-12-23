@@ -79,6 +79,7 @@ export const ConfigSchema = z.object({
 }).strict();
 
 export type Config = z.infer<typeof ConfigSchema>;
+export type MergeMethod = Config['dependabot']['mergeMethod'];
 
 /** Parses and validates YAML config text. Throws on invalid YAML or schema violations. */
 export function loadConfig(yamlText: string): Config {

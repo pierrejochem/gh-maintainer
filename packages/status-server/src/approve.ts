@@ -1,4 +1,4 @@
-import type { AgentEvent, StoredEvent } from '@ghm/core';
+import type { AgentEvent, MergeMethod, StoredEvent } from '@ghm/core';
 import type { GitHub } from '@ghm/github';
 import { RateLimitedError } from '@ghm/github';
 import type { Db } from './db.js';
@@ -65,12 +65,22 @@ async function withOpenApproval(
 const MERGEABLE_STATES: ReadonlySet<string | null> = new Set(['clean', 'has_hooks']);
 
 /**
- * Squash-merges the PR of an open approval when it is still open, green and
+ * Merges the PR of an open approval, with the configured dependabot.mergeMethod
+ * (default squash; squash with one warning when the config is unreadable), when it is still open, green and
  * mergeable (mergeable_state clean/has_hooks; anything else is 409 'blocked by
  * branch protection', approval left open). A PR merged or closed by a human closes the approval (409).
- * GitHub failures throw GitHubCallError and leave the approval open.
+ * GitHub 405 on the merge (method not allowed on the repo) is 409 and leaves the approval open.
+ * Other GitHub failures throw GitHubCallError and leave the approval open.
  */
-export function approve(db: Db, gh: GitHub, id: string, publish: (e: StoredEvent) => void, inFlight: Set<string> = defaultInFlight): Promise<ApprovalResult> {
+export function approve(
+  db: Db,
+  gh: GitHub,
+  id: string,
+  publish: (e: StoredEvent) => void,
+  inFlight: Set<string> = defaultInFlight,
+  getMergeMethod: () => Promise<MergeMethod> = async () => 'squash',
+  warn: (msg: string) => void = () => {},
+): Promise<ApprovalResult> {
   return withOpenApproval(db, id, inFlight, async ({ repo, pr, title }) => {
     const details = await call(() => gh.getPr(repo, pr));
     if (details.merged) {
@@ -86,11 +96,19 @@ export function approve(db: Db, gh: GitHub, id: string, publish: (e: StoredEvent
     // e.g. 'blocked' (required review), 'behind': GitHub would answer 405; say why instead of a 502.
     if (!MERGEABLE_STATES.has(details.mergeableState)) return fail(409, 'blocked by branch protection');
 
+    let method: MergeMethod;
+    try {
+      method = await getMergeMethod();
+    } catch (err) {
+      warn(`approve: merge method lookup failed (${err instanceof Error ? err.message : String(err)}); merging with squash`);
+      method = 'squash';
+    }
     try {
       // Pinned to the sha whose checks were just read: a push in between makes GitHub answer 409.
-      await gh.mergePr(repo, pr, 'squash', details.headSha);
+      await gh.mergePr(repo, pr, method, details.headSha);
     } catch (err) {
       if (httpStatus(err) === 409) return fail(409, 'pr changed, re-check');
+      if (httpStatus(err) === 405) return fail(409, 'merge method not allowed on this repo');
       throw new GitHubCallError(err);
     }
     emit(db, publish, repo, 'pr.merged', { pr, title });

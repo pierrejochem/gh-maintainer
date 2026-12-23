@@ -274,7 +274,7 @@ The **About** tab shows the server's version and commit, the owner, the server's
 | GitHub reports it mergeable | 409 `not mergeable`, the approval stays open |
 | `mergeable_state` is `clean` or `has_hooks` | 409 `blocked by branch protection`, the approval stays open |
 
-Then it squash-merges the PR, pinned to the head SHA it just checked, and emits `pr.merged`. If the PR changed in between, the answer is 409 `pr changed, re-check`. Clicking twice, or approving an approval that is no longer open, gives 409 `approval in progress` or `approval not open`.
+Then it merges the PR with the configured `dependabot.mergeMethod` (squash by default; squash too if the config cannot be read), pinned to the head SHA it just checked, and emits `pr.merged`. If the PR changed in between, the answer is 409 `pr changed, re-check`. If the repository forbids the method, the answer is 409 `merge method not allowed on this repo` and the approval stays open. Clicking twice, or approving an approval that is no longer open, gives 409 `approval in progress` or `approval not open`.
 
 A `blocked by branch protection` answer means GitHub would refuse the merge: give the required review or update the branch on GitHub, then approve again.
 

@@ -4,6 +4,17 @@ All notable changes to gh-maintainer. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Approve now merges with `dependabot.mergeMethod` instead of always
+  squashing. Behaviour change for installs configured with `merge` or
+  `rebase`: Approve used to squash anyway. The config is read on every click
+  and falls back to squash (with a warning in the log) when unreadable. If
+  the repository does not allow the method, Approve answers 409 `merge method
+  not allowed on this repo` and leaves the approval open.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added

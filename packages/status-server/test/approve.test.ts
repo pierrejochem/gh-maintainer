@@ -2,10 +2,13 @@ import type { AgentEvent, StoredEvent } from '@ghm/core';
 import type { GitHub, PrDetails } from '@ghm/github';
 import { RateLimitedError } from '@ghm/github';
 import type { FastifyInstance } from 'fastify';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Db, SseHub } from '../src/index.js';
-import { approve, buildServer, createSseHub, getEventsAfter, ingest, openDb, reconcileApprovals, reject } from '../src/index.js';
+import { approve, buildServer, fileMergeMethod, createSseHub, getEventsAfter, ingest, openDb, reconcileApprovals, reject } from '../src/index.js';
 
 const ID = 'r#7';
 const URL_ID = encodeURIComponent(ID); // r%237
@@ -164,6 +167,60 @@ describe('approve()', () => {
     expect(published).toEqual([]);
   });
 
+  test.each(['squash', 'merge', 'rebase'] as const)('merges with the configured method %s', async (method) => {
+    const gh = fakeGh();
+    expect(await approve(db, gh, ID, publish, undefined, async () => method)).toEqual({ ok: true });
+    expect(gh.mergePr).toHaveBeenCalledWith('r', 7, method, 'sha-checked');
+  });
+
+  test('falls back to squash and warns once when config unreadable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghm-approve-'));
+    const warn = vi.fn();
+    const gh = fakeGh();
+    try {
+      const get = fileMergeMethod(join(dir, 'missing.yaml'), warn);
+      expect(await approve(db, gh, ID, publish, undefined, get, warn)).toEqual({ ok: true });
+      expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash', 'sha-checked');
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('invalid mergeMethod in the file falls back to squash without throwing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghm-approve-'));
+    const path = join(dir, 'config.yaml');
+    writeFileSync(path, 'owner: acme\ndependabot:\n  mergeMethod: bogus\n');
+    const warn = vi.fn();
+    const gh = fakeGh();
+    try {
+      expect(await approve(db, gh, ID, publish, undefined, fileMergeMethod(path, warn))).toEqual({ ok: true });
+      expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash', 'sha-checked');
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('config change between two requests takes effect', async () => {
+    const methods = ['rebase', 'merge'] as const;
+    let i = 0;
+    const get = async () => methods[i++]!;
+    const gh = fakeGh();
+    request('r', 8);
+    await approve(db, gh, ID, publish, undefined, get);
+    await approve(db, gh, 'r#8', publish, undefined, get);
+    expect(gh.mergePr.mock.calls.map((c) => c[2])).toEqual(['rebase', 'merge']);
+  });
+
+  test('maps GitHub 405 to 409 merge method not allowed and leaves approval open', async () => {
+    const gh = fakeGh();
+    gh.mergePr.mockRejectedValueOnce(Object.assign(new Error('Merge commits are not allowed'), { status: 405 }));
+    expect(await approve(db, gh, ID, publish, undefined, async () => 'merge')).toEqual({ ok: false, status: 409, reason: 'merge method not allowed on this repo' });
+    expect(status()).toBe('open');
+    expect(published).toEqual([]);
+  });
+
   test('the lock is released after a GitHub error', async () => {
     const gh = fakeGh();
     gh.mergePr.mockRejectedValueOnce(new Error('boom'));
@@ -233,6 +290,23 @@ describe('routes', () => {
     expect(gh.mergePr).toHaveBeenCalledWith('r', 7, 'squash', 'sha-checked');
     expect(seen.map((e) => e.type)).toEqual(['pr.merged']);
     expect(status()).toBe('merged');
+  });
+
+  test('POST /approve/:id merges with the method in the mounted config, re-read per request', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghm-approve-'));
+    const path = join(dir, 'config.yaml');
+    try {
+      writeFileSync(path, 'owner: acme\ndependabot:\n  mergeMethod: rebase\n');
+      const app2 = buildServer({ db, eventToken: 'tok', gh, hub, logStream: new Writable({ write: (_c, _e, cb) => cb() }), info: { version: 'v', commit: 'c', owner: 'o', startedAt: 'x', configPath: path } });
+      request('r', 8);
+      await app2.inject({ method: 'POST', url: `/approve/${URL_ID}`, headers: JSON_HEADERS, payload: '{}' });
+      writeFileSync(path, 'owner: acme\ndependabot:\n  mergeMethod: merge\n');
+      await app2.inject({ method: 'POST', url: `/approve/${encodeURIComponent('r#8')}`, headers: JSON_HEADERS, payload: '{}' });
+      expect(gh.mergePr.mock.calls.map((c) => c[2])).toEqual(['rebase', 'merge']);
+      await app2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('approve needs no bearer token', async () => {

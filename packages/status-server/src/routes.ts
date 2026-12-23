@@ -8,7 +8,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { ApprovalResult } from './approve.js';
 import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
-import { readInfo, type ServerInfo } from './info.js';
+import { fileMergeMethod, readInfo, type ServerInfo } from './info.js';
 import type { Db } from './db.js';
 import { getConflict, getState, repoConflicts, lastEventId, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
@@ -141,7 +141,10 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
 
   // :id is the URL-encoded `repo#pr`; Fastify has already percent-decoded it.
   app.post<{ Params: { id: string } }>('/approve/:id', { onRequest: requireJson }, (req, reply) =>
-    respond(req, reply, () => approve(db, ctx.gh, req.params.id, hub.publish)),
+    respond(req, reply, () => {
+      const warn = (msg: string): void => req.log.warn(msg);
+      return approve(db, ctx.gh, req.params.id, hub.publish, undefined, fileMergeMethod(ctx.info?.configPath, warn), warn);
+    }),
   );
 
   app.post<{ Params: { id: string } }>('/reject/:id', { onRequest: requireJson }, async (req, reply) => {

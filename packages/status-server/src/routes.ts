@@ -14,6 +14,7 @@ import type { Db } from './db.js';
 import { RUN_EVENTS_DEFAULT_LIMIT, RUNS_DEFAULT_LIMIT } from './db.js';
 import { getConflict, getRun, getState, InvalidCursorError, listRuns, repoConflicts, lastEventId, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
+import { METRICS_CONTENT_TYPE, renderMetrics } from './metrics.js';
 import type { FixSessions } from './fix-sessions.js';
 import type { SseHub } from './sse.js';
 import { openEventStream } from './sse.js';
@@ -182,6 +183,9 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   app.get('/healthz', async () => ({ ok: true }));
 
   app.get('/state', async () => getState(db));
+
+  // Prometheus scrape target. No app-level auth and not in the ingress: in-cluster scraping only (see docs).
+  app.get('/metrics', async (_req, reply) => reply.type(METRICS_CONTENT_TYPE).send(renderMetrics(db, ctx.info)));
 
   // UI routes (behind ingress basic auth): run history. Lists are permanent; per-run events live 30 days.
   app.get<{ Querystring: { limit?: string | string[]; cursor?: string | string[] } }>('/runs', async (req, reply) => {

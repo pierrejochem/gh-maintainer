@@ -130,6 +130,7 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 | `POST /fix-sessions` | with the fix console component | basic auth + `X-Terminal-Token` + JSON content type | Start (or re-attach to) the session of a PR at step 3. Body `{repo, pr}`, answer `{id, ticket}` |
 | `GET /fix-sessions/:id/tty` | with the fix console component | basic auth + the single-use `ticket` query parameter | WebSocket to the session's terminal. The `Origin` header must match `Host`. |
 | `DELETE /fix-sessions/:id` | with the fix console component | basic auth + `X-Terminal-Token` | Close a session and delete its pod |
+| `GET /metrics` | no | none, in-cluster only | Prometheus metrics, see [Metrics](#metrics) |
 | `GET /healthz` | no | none | Readiness and liveness probe: `{"ok": true}` |
 
 The `/fix-sessions` routes exist only when the [fix console](/gh-maintainer/guides/installation/#manual-fix-console-optional) is enabled; otherwise they answer `503 {"error": "terminal disabled"}`. A wrong or missing terminal token gets `401`, a PR that is not at step 3 gets `404`, and `409` means the branch names are not known yet (wait for the next agent run) or the GitHub App is not installed on that repository.
@@ -227,6 +228,33 @@ curl -s -u <user> -X POST -H 'content-type: application/json' -d '{"reason":"bre
 | `503` | `{"error": "github rate limited"}` | GitHub rate limit; the approval stays open |
 
 What each check means is explained in [Approve](/gh-maintainer/guides/manual/#approve).
+
+## Metrics
+
+`GET /metrics` serves Prometheus text format (`text/plain; version=0.0.4`). It is read-only: it queries SQLite and never calls GitHub.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `ghm_runs_total{status}` | counter | Runs recorded, by status (`running`, `finished`, `aborted`, `error`) |
+| `ghm_run_last_start_timestamp_seconds` | gauge | Start of the latest run, Unix seconds |
+| `ghm_run_last_finish_timestamp_seconds` | gauge | Finish of the latest finished run, Unix seconds |
+| `ghm_run_last_status{status}` | gauge | 1 on the status of the latest run, 0 on the others |
+| `ghm_run_merges_total` | counter | Pull requests merged by runs. Merges done through Approve are not included. |
+| `ghm_run_errors_total` | counter | Errors reported by runs |
+| `ghm_approvals{status}` | gauge | Approvals by status (`open`, `merged`, `rejected`, `closed`). Approve merges show up as `merged` here. |
+| `ghm_findings_open{severity}` | gauge | Open findings by severity |
+| `ghm_stuck_prs{step}` | gauge | Stuck Dependabot PRs by ladder step (0 to 3) |
+| `ghm_build_info{version,commit}` | gauge | Always 1; carries the server version and commit |
+
+The counters come from the run, approval, finding and conflict tables, not from events, so the 30 day event pruning does not reset them. A server that has never seen a run omits the two timestamp series and `ghm_run_last_status`. Labels are fixed values: no repository names and no PR titles.
+
+**Exposure.** The endpoint has no authentication of its own and the ingress does not route it, so it is reachable only inside the cluster, through the `status-server` Service. The base NetworkPolicy admits only the ingress controller namespaces and the agent pods. A Prometheus in another namespace therefore needs an overlay NetworkPolicy that allows it to reach port 8080 of the status server. Publishing `/metrics` through the ingress is an explicit overlay opt-in; do it only behind basic auth.
+
+The agent runs every two hours, so a useful alert fires when no run has finished for three:
+
+```
+time() - ghm_run_last_finish_timestamp_seconds > 3 * 3600
+```
 
 ## Retention
 

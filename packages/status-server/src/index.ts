@@ -8,3 +8,4 @@ export * from './info.js';
 export * from './fix-sessions.js';
 export * from './tty.js';
 export * from './preview.js';
+export * from './metrics.js';

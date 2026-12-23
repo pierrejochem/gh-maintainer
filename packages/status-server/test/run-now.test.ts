@@ -396,7 +396,8 @@ describe('POST /run-now abandoned after a timeout', () => {
     const res = await post(app);
     expect(res.statusCode).toBe(502);
     late.resolve();
-    await new Promise((r) => setTimeout(r, 30));
+    // The abandoned work only continues on microtasks (the fake answers without timers): one macrotask lets it finish.
+    await new Promise((r) => setImmediate(r));
     expect(f.calls.filter((c) => c.op === 'create')).toEqual([]);
     expect(f.created).toEqual([]);
   });

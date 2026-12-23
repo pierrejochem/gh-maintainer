@@ -221,6 +221,17 @@ describe('approve()', () => {
     expect(published).toEqual([]);
   });
 
+  test.each([
+    ['an Error with an empty message', new Error('')],
+    ['a non-Error value', { status: 405 }],
+  ])('405 with %s maps to 409 blocked by branch protection', async (_n, err) => {
+    const gh = fakeGh();
+    gh.mergePr.mockRejectedValueOnce(err instanceof Error ? Object.assign(err, { status: 405 }) : err);
+    expect(await approve(db, gh, ID, publish)).toEqual({ ok: false, status: 409, reason: 'blocked by branch protection' });
+    expect(status()).toBe('open');
+    expect(published).toEqual([]);
+  });
+
   test('maps GitHub 405 to 409 merge method not allowed and leaves approval open', async () => {
     const gh = fakeGh();
     gh.mergePr.mockRejectedValueOnce(Object.assign(new Error('Merge commits are not allowed on this repository.'), { status: 405 }));

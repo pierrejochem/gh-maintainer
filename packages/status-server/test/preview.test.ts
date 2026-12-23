@@ -38,16 +38,18 @@ function snap(n: number, over: Partial<PrSnapshot> = {}): PrSnapshot {
   };
 }
 
-type Fake = { listDependabotPrs: ReturnType<typeof vi.fn>; rateRemaining: ReturnType<typeof vi.fn> };
+type Fake = { listDependabotPrs: ReturnType<typeof vi.fn>; rateRemaining: ReturnType<typeof vi.fn>; touched: Set<string> };
 
-/** Fake client: reads are spies, every write method throws. */
+/** Fake client: reads are spies, every write method throws, and every property a preview touches is recorded. */
 function fakeGh(byRepo: Record<string, PrSnapshot[]> = {}, remaining = 5000): GitHub & Fake {
   const reads: Fake = {
     listDependabotPrs: vi.fn(async (repo: string, cap?: number) => (byRepo[repo] ?? []).slice(0, cap)),
     rateRemaining: vi.fn(() => remaining),
+    touched: new Set<string>(),
   };
   return new Proxy(reads, {
     get(t, prop) {
+      if (typeof prop === 'string' && prop !== 'touched') t.touched.add(prop);
       if (typeof prop === 'string' && WRITES.includes(prop)) throw new Error(`write method ${prop} called`);
       return (t as Record<string | symbol, unknown>)[prop];
     },
@@ -175,6 +177,38 @@ describe('POST /preview', () => {
     expect(gh.listDependabotPrs).toHaveBeenCalledTimes(1);
   });
 
+  test('concurrent requests share one failed fetch (one GitHub call, both 502)', async () => {
+    const gh = fakeGh();
+    let fail!: () => void;
+    const gate = new Promise<void>((_, rej) => (fail = () => rej(new Error('boom'))));
+    gh.listDependabotPrs.mockImplementation(() => gate);
+    makeApp(gh);
+    const a = post({ policy: {}, repo: 'r' });
+    const b = post({ policy: {}, repo: 'r' });
+    await vi.waitFor(() => expect(gh.listDependabotPrs).toHaveBeenCalledTimes(1));
+    fail();
+    const [ra, rb] = await Promise.all([a, b]);
+    expect([ra.statusCode, rb.statusCode]).toEqual([502, 502]);
+    expect(gh.listDependabotPrs).toHaveBeenCalledTimes(1);
+  });
+
+  test('a request that waited on another request fetch reports cached false', async () => {
+    const gh = fakeGh({ r: [snap(1)] });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    gh.listDependabotPrs.mockImplementation(async () => {
+      await gate;
+      return [snap(1)];
+    });
+    makeApp(gh);
+    const a = post({ policy: {}, repo: 'r' });
+    const b = post({ policy: {}, repo: 'r' });
+    await vi.waitFor(() => expect(gh.listDependabotPrs).toHaveBeenCalledTimes(1));
+    release();
+    const [ra, rb] = await Promise.all([a, b]);
+    expect([ra.json().cached, rb.json().cached]).toEqual([false, false]);
+  });
+
   test('at most one fetch in flight server-wide', async () => {
     const gh = fakeGh();
     let active = 0;
@@ -204,6 +238,20 @@ describe('POST /preview', () => {
     expect(out.repos).toHaveLength(10);
     expect(out.truncated).toBe(true);
     expect(gh.listDependabotPrs).toHaveBeenCalledTimes(10);
+  });
+
+  test('exactly 10 repos is not truncated', async () => {
+    const byRepo: Record<string, PrSnapshot[]> = {};
+    for (let i = 0; i < 10; i++) {
+      const name = `r${String(i).padStart(2, '0')}`;
+      byRepo[name] = [snap(1)];
+      seedRepo(name, [1]);
+    }
+    const gh = fakeGh(byRepo);
+    makeApp(gh);
+    const out = await json({ policy: {} });
+    expect(out.repos).toHaveLength(10);
+    expect(out.truncated).toBe(false);
   });
 
   test('caps at 100 PRs and sets truncated', async () => {
@@ -299,7 +347,8 @@ describe('POST /preview', () => {
     makeApp(gh, 'owner: o\n');
     const res = await post({ policy: {} , repo: 'r' });
     expect(res.statusCode).toBe(200);
-    for (const w of WRITES) expect(() => (gh as unknown as Record<string, unknown>)[w]).toThrow();
+    // Only the two read methods were reached: a write method would also have been recorded here.
+    expect([...gh.touched].sort()).toEqual(['listDependabotPrs', 'rateRemaining']);
   });
 
   test('repo with zero PRs returns empty list', async () => {

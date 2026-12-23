@@ -3,7 +3,7 @@ import type { GitHub } from '@ghm/github';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
-import { buildServer, createSseHub, getEventsAfter, getRun, ingest, listRuns, openDb } from '../src/index.js';
+import { buildServer, createSseHub, getEventsAfter, getRun, ingest, listRuns, openDb, openEventStream } from '../src/index.js';
 
 let db: Db;
 let app: FastifyInstance;
@@ -47,6 +47,17 @@ describe('corrupt event rows', () => {
     expect(replay.length).toBeGreaterThan(0);
     for (const e of replay) expect(typeof e.data === 'object' && e.data !== null && !Array.isArray(e.data)).toBe(true);
   });
+
+  test('openEventStream replays a corrupt row as a frame with empty data instead of throwing', () => {
+    start('r-c', '2026-12-01T10:00:00.000Z');
+    db.prepare("INSERT INTO events (runId, ts, type, repo, data) VALUES ('r-c', 'x', 'repo.done', NULL, '{not json')").run();
+    const chunks: string[] = [];
+    const close = openEventStream(db, createSseHub(), 0, (c) => void chunks.push(c));
+    close();
+    const frames = chunks.filter((c) => c.startsWith('id: ')).map((c) => JSON.parse(c.split('data: ')[1]!) as { type: string; data: unknown });
+    expect(frames.map((f) => f.type)).toEqual(['run.started', 'repo.done']);
+    expect(frames[1]!.data).toEqual({});
+  });
 });
 
 describe('GET /runs', () => {
@@ -86,14 +97,17 @@ describe('GET /runs', () => {
     ['array of numbers', Buffer.from('[1,2]').toString('base64url')],
     ['three elements', Buffer.from('["a","b","c"]').toString('base64url')],
     ['padded (non canonical)', Buffer.from('["a","bc"]').toString('base64')],
-    ['empty', ''],
   ])('malformed cursor returns 400: %s', async (_n, cursor) => {
     const { status, body } = await getRuns(`?cursor=${encodeURIComponent(cursor)}`);
-    if (cursor === '') expect(status).toBe(200);
-    else {
-      expect(status).toBe(400);
-      expect(body.error).toBe('invalid cursor');
-    }
+    expect(status).toBe(400);
+    expect(body.error).toBe('invalid cursor');
+  });
+
+  test('empty cursor means the first page', async () => {
+    start('2026-12-01T00:00:00.000Z');
+    const { status, body } = await getRuns('?cursor=');
+    expect(status).toBe(200);
+    expect(body.runs).toHaveLength(1);
   });
 
   test('tampered cursor returns 400', async () => {
@@ -243,5 +257,24 @@ describe('corrupt stored JSON', () => {
     const body = res.json<RunDetailResponse>();
     expect(body.events.map((e) => e.type)).toEqual(['run.started', 'repo.done', 'repo.done']);
     expect(body.repos).toEqual([{ repo: 'a', status: 'ok' }, { repo: 'c', status: 'ok' }]);
+  });
+
+  test('GET /runs/:id skips an event whose data is not an object', async () => {
+    start(id);
+    ingest(db, [ev(id, 'repo.done', id, { status: 'ok' }, 'a'), ev(id, 'repo.done', id, { status: 'ok' }, 'b'), ev(id, 'repo.done', id, { status: 'ok' }, 'c')], () => {});
+    db.prepare("UPDATE events SET data = '5' WHERE repo = 'a'").run();
+    db.prepare("UPDATE events SET data = '[1,2]' WHERE repo = 'b'").run();
+    const res = await app.inject({ method: 'GET', url: `/runs/${encodeURIComponent(id)}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<RunDetailResponse>().events.map((e) => [e.type, e.repo])).toEqual([['run.started', undefined], ['repo.done', 'c']]);
+  });
+
+  test('GET /runs/:id ignores a corrupt repo.done row and keeps the other outcomes', async () => {
+    start(id);
+    ingest(db, [ev(id, 'repo.done', id, { status: 'ok' }, 'a'), ev(id, 'repo.done', id, { status: 'ok' }, 'b')], () => {});
+    db.prepare("UPDATE events SET data = '{bad' WHERE repo = 'a'").run();
+    const res = await app.inject({ method: 'GET', url: `/runs/${encodeURIComponent(id)}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<RunDetailResponse>().repos).toEqual([{ repo: 'b', status: 'ok' }]);
   });
 });

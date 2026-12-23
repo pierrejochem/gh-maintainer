@@ -149,7 +149,7 @@ function toRun(r: RunDbRow): RunRow {
   if (r.finishedAt !== null) run.finishedAt = r.finishedAt;
   if (r.totals !== null) {
     const totals = tryParse(r.totals);
-    if (totals !== undefined) run.totals = totals as Record<string, number>;
+    if (totals !== undefined) run.totals = totals as Record<string, number | boolean>;
   }
   return run;
 }
@@ -325,16 +325,22 @@ export function getEventsAfter(db: Db, afterId: number, limit: number): StoredEv
   return rows.map(toEvent);
 }
 
-/** A corrupt or non-object stored payload reads as an empty object instead of throwing. */
-function toData(text: string): Record<string, unknown> {
+/** The stored payload when it is a JSON object; undefined for corrupt JSON, arrays and scalars. */
+function parseObject(text: string): Record<string, unknown> | undefined {
   const d = tryParse(text);
-  return typeof d === 'object' && d !== null && !Array.isArray(d) ? (d as Record<string, unknown>) : {};
+  return typeof d === 'object' && d !== null && !Array.isArray(d) ? (d as Record<string, unknown>) : undefined;
 }
 
-function toEvent(r: EventDbRow): StoredEvent {
-  const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: toData(r.data) };
+/** A stored event from a row and its already parsed payload (undefined reads as an empty object). */
+function eventOf(r: EventDbRow, data: Record<string, unknown> | undefined): StoredEvent {
+  const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: data ?? {} };
   if (r.repo !== null) e.repo = r.repo;
   return e;
+}
+
+/** A corrupt or non-object payload reads as an empty object instead of throwing. */
+function toEvent(r: EventDbRow): StoredEvent {
+  return eventOf(r, parseObject(r.data));
 }
 
 /** Thrown by `listRuns` for a cursor it did not issue. */
@@ -415,9 +421,11 @@ export function getRun(db: Db, id: string, opts: { after?: number; limit: number
   const row = db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as RunDbRow | undefined;
   if (!row) return undefined;
   const limit = Math.min(RUN_EVENTS_MAX_LIMIT, Math.max(1, Math.trunc(opts.limit)));
-  const events = (db.prepare('SELECT id, runId, ts, type, repo, data FROM events WHERE runId = ? AND id > ? ORDER BY id LIMIT ?').all(id, opts.after ?? 0, limit) as EventDbRow[]).flatMap((r) =>
-    tryParse(r.data) === undefined ? [] : [toEvent(r)],
-  );
+  const events = (db.prepare('SELECT id, runId, ts, type, repo, data FROM events WHERE runId = ? AND id > ? ORDER BY id LIMIT ?').all(id, opts.after ?? 0, limit) as EventDbRow[]).flatMap((r) => {
+    // A row whose payload is not an object is corrupt: skip it rather than show an empty event.
+    const data = parseObject(r.data);
+    return data === undefined ? [] : [eventOf(r, data)];
+  });
   const outcomes = new Map<string, RunRepoOutcome>();
   const done = db.prepare("SELECT type, repo, data FROM events WHERE runId = ? AND type IN ('repo.done', 'repo.error') AND repo IS NOT NULL ORDER BY id").all(id) as { type: string; repo: string; data: string }[];
   for (const e of done) {

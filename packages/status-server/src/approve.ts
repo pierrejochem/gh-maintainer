@@ -93,7 +93,8 @@ export function approve(
     }
     if (details.checks !== 'success') return fail(409, 'checks not green');
     if (details.mergeable !== true) return fail(409, 'not mergeable');
-    // e.g. 'blocked' (required review), 'behind': GitHub would answer 405 for the merge; say why instead of a 502. (A 405 that still arrives is told apart below by its message.)
+    // e.g. 'blocked' (required review), 'behind': GitHub would answer 405 for the merge.
+    // Say why instead of a 502. (A 405 that still arrives is told apart below by its message.)
     if (!MERGEABLE_STATES.has(details.mergeableState)) return fail(409, 'blocked by branch protection');
 
     let method: MergeMethod;

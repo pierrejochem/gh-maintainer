@@ -82,7 +82,7 @@ export function createKubePods(opts: KubePodsOptions): KubePods {
     if (!cached) {
       const kc = opts.kubeConfig ?? new KubeConfig();
       if (!opts.kubeConfig) kc.loadFromCluster();
-      cached = kc.makeApiClient(CoreV1Api) as unknown as CoreApiLike;
+      cached = kc.makeApiClient(CoreV1Api);
     }
     return cached;
   };

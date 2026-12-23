@@ -222,7 +222,7 @@ export function lazyBatchApi(kubeConfig?: KubeConfig): BatchApiLike {
     if (!cached) {
       const kc = kubeConfig ?? new KubeConfig();
       if (!kubeConfig) kc.loadFromCluster();
-      cached = kc.makeApiClient(BatchV1Api) as unknown as BatchApiLike;
+      cached = kc.makeApiClient(BatchV1Api);
     }
     return cached;
   };

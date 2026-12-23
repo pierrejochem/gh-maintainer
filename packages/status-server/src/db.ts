@@ -250,6 +250,13 @@ interface ConflictDbRow {
   updatedAt: string;
 }
 
+/** The stored file list: only the strings of a JSON array. Corrupt JSON or any other shape reads as null (unknown). */
+function parseFiles(text: string | null): string[] | null {
+  if (text === null) return null;
+  const v = tryParse(text);
+  return Array.isArray(v) ? v.filter((f): f is string => typeof f === 'string') : null;
+}
+
 function toConflict(r: ConflictDbRow): ConflictRow {
   return {
     id: r.id,
@@ -269,7 +276,7 @@ function toConflict(r: ConflictDbRow): ConflictRow {
     baseRef: r.baseRef ?? '',
     runId: r.runId,
     updatedAt: r.updatedAt,
-    files: r.files === null ? null : (JSON.parse(r.files) as string[]),
+    files: parseFiles(r.files),
     ...(r.filesTruncated ? { filesTruncated: true } : {}),
     ...(r.filesError !== null ? { filesError: r.filesError } : {}),
   };

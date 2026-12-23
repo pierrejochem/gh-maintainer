@@ -1,5 +1,5 @@
 import type { Config, PreviewPr, PreviewResponse, PreviewVerdict } from '@ghm/core';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { postPreview } from '../api.js';
 import { safeHref } from '../url.js';
 
@@ -82,7 +82,11 @@ export function PolicyPreview({ dependabot, baseUrl = '' }: { dependabot: Depend
   const [repo, setRepo] = useState('');
   const [run, setRun] = useState<Run>({ status: 'idle' });
 
+  /** Set synchronously: two clicks in one tick cannot both post. aria-disabled (not disabled) keeps focus on the button. */
+  const posting = useRef(false);
+
   const submit = async (): Promise<void> => {
+    if (posting.current) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -94,8 +98,10 @@ export function PolicyPreview({ dependabot, baseUrl = '' }: { dependabot: Depend
       setRun({ status: 'error', reason: 'The policy must be a JSON object.', issues: [] });
       return;
     }
+    posting.current = true;
     setRun({ status: 'busy' });
     const r = await postPreview({ ...dependabot, ...parsed }, repo.trim() === '' ? undefined : repo.trim(), { baseUrl });
+    posting.current = false;
     setRun(r.ok ? { status: 'done', data: r.data } : { status: 'error', reason: r.reason, issues: r.issues });
   };
 
@@ -114,7 +120,7 @@ export function PolicyPreview({ dependabot, baseUrl = '' }: { dependabot: Depend
       </label>
       <input id={`${id}-repo`} className="preview-repo" type="text" placeholder="all repositories with open PRs" value={repo} onChange={(e) => setRepo(e.target.value)} />
       <div className="panel-actions">
-        <button type="button" className="btn" disabled={run.status === 'busy'} onClick={() => void submit()}>
+        <button type="button" className="btn" aria-disabled={run.status === 'busy'} onClick={() => void submit()}>
           {run.status === 'busy' ? 'Evaluating…' : 'Preview'}
         </button>
       </div>

@@ -108,7 +108,7 @@ describe('RunsView list', () => {
     const more = await screen.findByRole('button', { name: 'Load more' });
     fireEvent.click(more);
     const busy = await screen.findByRole('button', { name: /Loading/ });
-    expect((busy as HTMLButtonElement).disabled).toBe(true);
+    expect(busy.getAttribute('aria-disabled')).toBe('true');
     expect(String(fn.mock.calls.at(-1)![0])).toContain('cursor=abc');
     release(json(200, { runs: [run({ id: 'b' })], nextCursor: null }));
     await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
@@ -157,19 +157,53 @@ describe('RunsView list a11y and races', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('cursor=abc')) return late;
-        return url.startsWith('http://two') ? json(200, { runs: [run({ id: 'two' })], nextCursor: null }) : json(200, { runs: [run({ id: 'one' })], nextCursor: 'abc' });
+        return url.startsWith('http://two') ? json(200, { runs: [run({ id: 'two', status: 'aborted' })], nextCursor: null }) : json(200, { runs: [run({ id: 'one' })], nextCursor: 'abc' });
       }),
     );
     const { rerender } = render(<RunsView baseUrl="http://one" now={0} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
     rerender(<RunsView baseUrl="http://two" now={0} />);
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Load more|Loading/ })).toBeNull());
+    // The reloaded list ("two" is the only aborted run) is on screen before the stale answer arrives.
+    await screen.findByText('aborted');
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
     await act(async () => {
-      release(json(200, { runs: [run({ id: 'stale' })], nextCursor: null }));
+      release(json(200, { runs: [run({ id: 'stale', status: 'error' })], nextCursor: null }));
       await late;
     });
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.queryByText('error')).toBeNull();
+  });
+
+  test('Retry moves focus to the heading only after the reload has settled', async () => {
+    let release!: (r: Response) => void;
+    const second = new Promise<Response>((r) => (release = r));
+    const pages = [() => Promise.resolve(json(500, {})), () => second];
+    vi.stubGlobal('fetch', vi.fn(async () => pages.shift()!()));
+    render(<RunsView now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByText('Loading runs…');
+    expect(document.activeElement).not.toBe(screen.getByRole('heading', { name: 'Run history' }));
+    release(json(200, { runs: [run()], nextCursor: null }));
+    await screen.findByRole('listitem');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Run history' })));
+  });
+
+  test('Load more keeps focus on the button while busy (aria-disabled) and a second click does nothing', async () => {
+    let release!: (r: Response) => void;
+    const second = new Promise<Response>((r) => (release = r));
+    const fn = vi.fn(async (input: RequestInfo | URL) => (String(input).includes('cursor=abc') ? second : json(200, { runs: [run({ id: 'a' })], nextCursor: 'abc' })));
+    vi.stubGlobal('fetch', fn);
+    render(<RunsView now={0} />);
+    const more = (await screen.findByRole('button', { name: 'Load more' })) as HTMLButtonElement;
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() => expect(more.getAttribute('aria-disabled')).toBe('true'));
+    expect(more.disabled).toBe(false);
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(more);
+    expect(fn.mock.calls.filter(([u]) => String(u).includes('cursor=abc'))).toHaveLength(1);
+    release(json(200, { runs: [run({ id: 'b' })], nextCursor: null }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
   });
 
   test('Retry moves focus to the heading; Load more moves it to the first new run', async () => {

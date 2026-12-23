@@ -141,8 +141,8 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
   const loadingMore = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
-  /** Where focus goes once the next render has the content: the heading (after Retry) or a run (after Load more). */
-  const [focusTarget, setFocusTarget] = useState<'heading' | number | null>(null);
+  /** Where focus goes next. `needsReload`: wait until a reload has started and settled (after Retry the old content is replaced). */
+  const focusRef = useRef<{ to: 'heading' | number; needsReload: boolean } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -158,13 +158,19 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
     };
   }, [baseUrl, attempt]);
 
-  // The control that was clicked is gone after a Retry or a page load: put focus where the new content starts.
+  // The control that was clicked is gone after a Retry or a page load: once the new content is on screen, put focus where it starts.
   useEffect(() => {
-    if (focusTarget === null || page.status === 'loading') return;
-    if (focusTarget === 'heading') headingRef.current?.focus();
-    else listRef.current?.querySelectorAll<HTMLElement>('.run-head')[focusTarget]?.focus();
-    setFocusTarget(null);
-  }, [focusTarget, page]);
+    const f = focusRef.current;
+    if (!f) return;
+    if (page.status === 'loading') {
+      f.needsReload = false;
+      return;
+    }
+    if (f.needsReload) return;
+    if (f.to === 'heading') headingRef.current?.focus();
+    else listRef.current?.querySelectorAll<HTMLElement>('.run-head')[f.to]?.focus();
+    focusRef.current = null;
+  }, [page]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore.current || page.status !== 'ok' || page.nextCursor === null) return;
@@ -176,7 +182,7 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
     const r = await fetchRuns({ cursor }, { baseUrl });
     if (gen !== generation.current) return;
     loadingMore.current = false;
-    if (r.ok) setFocusTarget(before);
+    if (r.ok) focusRef.current = { to: before, needsReload: false };
     setPage((p) => {
       if (p.status !== 'ok') return p;
       return r.ok ? { status: 'ok', runs: [...p.runs, ...r.data.runs], nextCursor: r.data.nextCursor, more: 'idle' } : { ...p, more: { error: r.reason } };
@@ -203,7 +209,7 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
                   type="button"
                   className="btn"
                   onClick={() => {
-                    setFocusTarget('heading');
+                    focusRef.current = { to: 'heading', needsReload: true };
                     setAttempt((n) => n + 1);
                   }}
                 >
@@ -228,7 +234,7 @@ export function RunsView({ baseUrl = '', now }: { baseUrl?: string; now: number 
         )}
         {page.status === 'ok' && page.nextCursor !== null && (
           <div className="panel-actions">
-            <button type="button" className="btn" disabled={page.more === 'busy'} onClick={() => void loadMore()}>
+            <button type="button" className="btn" aria-disabled={page.more === 'busy'} onClick={() => void loadMore()}>
               {page.more === 'busy' ? 'Loading…' : 'Load more'}
             </button>
           </div>

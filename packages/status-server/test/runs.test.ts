@@ -3,7 +3,7 @@ import type { GitHub } from '@ghm/github';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { Db } from '../src/index.js';
-import { buildServer, createSseHub, getEventsAfter, getRun, ingest, listRuns, openDb, openEventStream } from '../src/index.js';
+import { buildServer, createSseHub, getConflict, getEventsAfter, getRun, ingest, listRuns, openDb, openEventStream, repoConflicts } from '../src/index.js';
 
 let db: Db;
 let app: FastifyInstance;
@@ -276,5 +276,64 @@ describe('corrupt stored JSON', () => {
     const res = await app.inject({ method: 'GET', url: `/runs/${encodeURIComponent(id)}` });
     expect(res.statusCode).toBe(200);
     expect(res.json<RunDetailResponse>().repos).toEqual([{ repo: 'b', status: 'ok' }]);
+  });
+
+  test.each([
+    ['not json', '{bad'],
+    ['an object', '{"a":1}'],
+    ['a scalar', '5'],
+  ])('a conflicts row whose files column is %s does not break /state, getConflict or repoConflicts', async (_n, bad) => {
+    ingest(
+      db,
+      [
+        ev(id, 'pr.conflict', id, {
+          pr: 4,
+          title: 't',
+          url: 'https://github.com/o/r/pull/4',
+          state: 'dirty',
+          files: ['a.lock'],
+          step: 0,
+          stuckSince: id,
+          nextStep: null,
+          nextStepAt: null,
+          headSha: 'h',
+          baseSha: 'b',
+          headRef: 'x',
+          baseRef: 'main',
+        }, 'r'),
+      ],
+      () => {},
+    );
+    db.prepare('UPDATE conflicts SET files = ?').run(bad);
+    const res = await app.inject({ method: 'GET', url: '/state' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().conflicts).toHaveLength(1);
+    expect(res.json().conflicts[0].files).toBeNull();
+    expect(getConflict(db, 'r#4')!.files).toBeNull();
+    expect(repoConflicts(db, 'r')[4]!.files).toBeNull();
+    expect((await app.inject({ method: 'GET', url: '/conflicts/r', headers: { authorization: 'Bearer t' } })).statusCode).toBe(200);
+  });
+});
+
+describe('GET /runs/:id repo outcomes', () => {
+  const id = '2026-12-01T10:00:00.000Z';
+  const outcomes = async () => (await app.inject({ method: 'GET', url: `/runs/${encodeURIComponent(id)}` })).json<RunDetailResponse>().repos;
+
+  test('the last event of a repo wins: error then done', async () => {
+    start(id);
+    ingest(db, [ev(id, 'repo.error', id, { message: 'boom' }, 'a'), ev(id, 'repo.done', id, { status: 'ok' }, 'a')], () => {});
+    expect(await outcomes()).toEqual([{ repo: 'a', status: 'ok' }]);
+  });
+
+  test('the last event of a repo wins: done then error', async () => {
+    start(id);
+    ingest(db, [ev(id, 'repo.done', id, { status: 'ok' }, 'a'), ev(id, 'repo.error', id, { message: 'boom' }, 'a')], () => {});
+    expect(await outcomes()).toEqual([{ repo: 'a', status: 'error', message: 'boom' }]);
+  });
+
+  test('a repeated repo moves to the end of the list', async () => {
+    start(id);
+    ingest(db, [ev(id, 'repo.done', id, { status: 'ok' }, 'a'), ev(id, 'repo.done', id, { status: 'ok' }, 'b'), ev(id, 'repo.done', id, { status: 'ok' }, 'a')], () => {});
+    expect((await outcomes()).map((r) => r.repo)).toEqual(['b', 'a']);
   });
 });

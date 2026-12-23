@@ -144,15 +144,23 @@ test.each(['[1]', '"text"', 'null', '5'])('policy input %s that is not a JSON ob
   expect(fn).not.toHaveBeenCalled();
 });
 
-test('the button is disabled and reads Evaluating while a request is in flight', async () => {
+test('the button is aria-disabled, keeps focus and reads Evaluating while in flight; a second click posts nothing', async () => {
   let release: (r: Response) => void = () => {};
-  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((res) => (release = res))));
+  const fn = vi.fn(() => new Promise<Response>((res) => (release = res)));
+  vi.stubGlobal('fetch', fn);
   render(<PolicyPreview dependabot={live} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  const btn = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+  btn.focus();
+  fireEvent.click(btn);
   const busy = (await screen.findByRole('button', { name: 'Evaluating…' })) as HTMLButtonElement;
-  expect(busy.disabled).toBe(true);
+  expect(busy.getAttribute('aria-disabled')).toBe('true');
+  expect(busy.disabled).toBe(false);
+  expect(document.activeElement).toBe(busy);
+  fireEvent.click(busy);
+  expect(fn).toHaveBeenCalledTimes(1);
   release(json(200, response));
-  expect(((await screen.findByRole('button', { name: 'Preview' })) as HTMLButtonElement).disabled).toBe(false);
+  const done = (await screen.findByRole('button', { name: 'Preview' })) as HTMLButtonElement;
+  expect(done.getAttribute('aria-disabled')).toBe('false');
 });
 
 test('a verdict group without PRs is not rendered', async () => {

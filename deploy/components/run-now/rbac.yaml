@@ -1,7 +1,10 @@
 # The ServiceAccount itself lives in the base (deploy/base/status-server.yaml).
 # What the status server may do in its own namespace to start a run by hand
 # (packages/status-server/src/run-now.ts):
-#   cronjobs  get          read the CronJob's jobTemplate (one named object)
+#   cronjobs  get          read the CronJob's jobTemplate (the code reads only the one
+#                          named by RUN_NOW_CRONJOB; the grant itself covers every
+#                          CronJob in the namespace, because it is not limited by
+#                          resourceNames: overlays may rename the CronJob)
 #   jobs      create, list create the manual Job; list its Jobs to refuse a second run
 # `create` cannot be limited by resourceNames, so the Role covers every Job in the
 # namespace. `list` cannot be limited either (the code filters by label).

@@ -89,6 +89,19 @@ The `fixer` section and `dependabot.conflicts.fixAfterHours` no longer exist, an
 |---|---|---|---|
 | `security.localScanIntervalHours` | positive number | `24` | Minimum time between two local scans (trivy, gitleaks, osv-scanner) of the same repository. GitHub alerts, hygiene and the workflow audit run on every run. |
 
+### `housekeeping`
+
+The read-only [Housekeeping page](/gh-maintainer/guides/manual/#housekeeping). It needs the **Actions** and **Issues** read permissions on the token; without them the matching sections show "not available".
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `housekeeping.enabled` | boolean | `true` | Scan old runs, stale pull requests and issues, and branch protection. With `false` nothing is read, and the page keeps its last rows. |
+| `housekeeping.workflowRunDays` | positive integer | `30` | Workflow runs older than this many days count as old. GitHub caps workflow-run listings that use a date filter at 1,000 results, so the count can top out at 1000. |
+| `housekeeping.staleDays` | positive integer | `60` | Open pull requests and issues without activity for this many days count as stale. |
+| `housekeeping.maxItems` | integer, 1 to 100 | `20` | The most pull requests and the most issues listed per repository. |
+
+Housekeeping makes at most 6 GitHub calls per repository and never writes.
+
 ## Fixed limits
 
 These values are set in code and are not configurable:
@@ -124,6 +137,11 @@ branches:
   keep: [main, master, develop, "release/*"]
 security:
   localScanIntervalHours: 24
+housekeeping:
+  enabled: true
+  workflowRunDays: 30
+  staleDays: 60
+  maxItems: 20
 ```
 
 A stricter live setup: only patch bumps merge on their own, one large monorepo is excluded and long-lived `support/*` branches are kept:
@@ -168,6 +186,7 @@ data:
     dependabot: { autoMergeTypes: [patch, minor] }
     branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
     security: { localScanIntervalHours: 24 }
+    housekeeping: { enabled: true, workflowRunDays: 30, staleDays: 60, maxItems: 20 }
 ```
 
 The patch replaces the whole `config.yaml` value, so include every setting you want to keep.

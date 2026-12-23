@@ -77,11 +77,15 @@ Create the token at GitHub → Settings → Developer settings → Fine-grained 
 |---|---|---|
 | Contents | Read and write | Reading branches and deleting stale ones |
 | Pull requests | Read and write | Listing, merging and commenting on pull requests |
-| Administration | Read-only | Reading branch protection for the hygiene check |
+| Administration | Read-only | Reading branch protection for the hygiene check and the Housekeeping protection audit |
+| Actions | Read-only | Reading old workflow runs (Housekeeping) |
+| Issues | Read-only | Reading stale issues (Housekeeping) |
 | Dependabot alerts | Read-only | Security findings |
 | Code scanning alerts | Read-only | Security findings |
 | Secret scanning alerts | Read-only | Security findings |
 | Metadata | Read-only | Mandatory for every fine-grained token |
+
+The Actions and Issues permissions are new with the Housekeeping page. If you installed an earlier version, add both to your existing token. Without them the matching Housekeeping sections show "not available" instead of data. Housekeeping only reads: it never deletes runs or closes anything.
 
 **Do not grant Workflows.** The agent never pushes code, and without the Workflows permission GitHub would reject a push that changes `.github/workflows` anyway.
 

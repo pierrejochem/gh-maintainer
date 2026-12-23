@@ -6,6 +6,22 @@ All notable changes to gh-maintainer. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Housekeeping page (`#/housekeeping`, `GET /housekeeping`, event
+  `housekeeping.repo`): a read-only report of old workflow runs, stale pull
+  requests and issues, and a default-branch protection audit per repository.
+  New config section `housekeeping` (`enabled: true`, `workflowRunDays: 30`,
+  `staleDays: 60`, `maxItems: 20`). The base Ingress routes `/housekeeping`
+  (Exact); apply the manifests to use it. With `enabled: false` the page keeps
+  its last rows.
+
+### Changed
+
+- The GitHub token needs two more read-only permissions for Housekeeping:
+  **Actions** and **Issues**. Existing installs must add them, or the matching
+  sections show "not available".
+
 ## [1.6.0] - 2026-12-23
 
 ### Added

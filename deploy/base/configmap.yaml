@@ -13,3 +13,5 @@ data:
     dependabot: { autoMergeTypes: [patch, minor], mergeMethod: squash }
     branches: { staleDays: 90, keep: [main, master, develop, "release/*"] }
     security: { localScanIntervalHours: 24 }
+    # Read-only Housekeeping page (needs the Actions and Issues read permissions):
+    # housekeeping: { enabled: true, workflowRunDays: 30, staleDays: 60, maxItems: 20 }

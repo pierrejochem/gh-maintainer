@@ -49,6 +49,20 @@ Every event has the same envelope:
 | `repo.error` | A repository failed; the run continues with the next one | `message` (string, with secrets removed) |
 | `repo.findings` | The security module finished a repository | `sources` (list of finding sources that were checked), `findings` (list of [findings](#finding-object)) |
 
+### Housekeeping events
+
+| Type | When | `data` |
+|---|---|---|
+| `housekeeping.repo` | The Housekeeping module finished a repository (not sent when `housekeeping.enabled` is `false`, the repository is empty, or a rate limit interrupted it) | `runs`, `prs`, `issues`, `protection`: four sections, each `{"status": "ok", ...}` or `{"status": "unavailable", "reason": "forbidden" \| "not-found" \| "error"}` |
+
+The `ok` sections carry these fields:
+
+- `runs`: `oldCount` (number of workflow runs older than `workflowRunDays`, at most 1000) and `oldestAt` (when known).
+- `prs` and `issues`: `stale` (list of `number`, `title`, `url`, `updatedAt`, `author`; titles cut to 200 characters), `total` (stale items found) and `more` (`true` when the page of 100 was full, so more may exist).
+- `protection`: `branch`, `protected` and `findings` (`no-protection`, `no-required-review`, `no-required-checks`, `force-push-allowed`, `deletion-allowed`).
+
+The status server keeps only the latest event per repository; it does not appear in the activity feed.
+
 ### Pull request events
 
 | Type | When | `data` |
@@ -133,6 +147,7 @@ The status server listens on port 8080. The ingress exposes only the UI routes, 
 | `DELETE /fix-sessions/:id` | with the fix console component | basic auth + `X-Terminal-Token` | Close a session and delete its pod |
 | `POST /run-now` | with the run-now component | basic auth + JSON content type + same `Origin` | Start an agent run now. Body `{}`, answer `202 {"job": "<name>"}`, see [POST /run-now](#post-run-now) |
 | `POST /preview` | yes | basic auth + JSON content type | Dry-evaluate a Dependabot policy against open PRs (widget policy preview) |
+| `GET /housekeeping` | yes | basic auth | Latest Housekeeping data per repository: `{evaluatedAt, repos: [{repo, updatedAt, runs, prs, issues, protection}]}` |
 | `GET /runs` | yes | basic auth | Run history, newest first. Query `limit` and `cursor` |
 | `GET /runs/:id` | yes | basic auth | One run with its events. Query `after` and `limit` |
 | `GET /metrics` | no | none, in-cluster only | Prometheus metrics, see [Metrics](#metrics) |

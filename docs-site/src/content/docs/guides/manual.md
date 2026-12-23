@@ -12,7 +12,7 @@ The agent runs as a Kubernetes CronJob every two hours (`0 */2 * * *`). Each run
 1. Emits `run.started` with the current `dryRun` flag.
 2. Lists the repositories of the configured `owner`, drops archived repositories and forks, and applies `repos.include` and `repos.exclude`.
 3. Rotates the list so a different repository goes first each run. The repositories at the end of the list are not always the ones cut off by time budgets or rate limits.
-4. For each repository, runs the **Dependabot**, **Branches** and **Security** modules in that order, between `repo.started` and `repo.done` (or `repo.error`).
+4. For each repository, runs the **Dependabot**, **Branches**, **Security** and **Housekeeping** modules in that order, between `repo.started` and `repo.done` (or `repo.error`).
 5. Emits `run.finished` with totals: `merged`, `approvals`, `branchesDeleted`, `errors` and `rateLimited`.
 
 An error in one repository emits `repo.error` and the run continues with the next one. A run can take at most 90 minutes (`activeDeadlineSeconds: 5400`); a run that never finishes is marked `aborted` when the next one starts.
@@ -254,6 +254,21 @@ The filter chips (**All**, **Changes**, **Approvals**, **Findings**, **Errors**,
 ### Run now
 
 With the [run-now component](/gh-maintainer/guides/installation/#run-now-optional), the dashboard shows a **Run now** button. It starts an agent run right away and shows the Job's name. While another run is active it answers `a run is already active` and starts nothing. The click appears in the activity feed as `run requested manually`, and the run itself shows in the run history with a **manual** badge. Without the component the button is not shown.
+
+### Housekeeping
+
+The **Housekeeping** page (`#/housekeeping`) is a read-only report. gh-maintainer never deletes, closes or comments on anything here. Each agent run reads four things per repository and the page shows the latest result, with "scanned" and how long ago for each repository:
+
+- **Old workflow runs:** how many workflow runs are older than `housekeeping.workflowRunDays` (default 30 days) and the date of the oldest one. GitHub caps workflow-run listings that use a date filter at 1,000 results, so this count can top out at 1000.
+- **Stale pull requests:** open pull requests without activity for `housekeeping.staleDays` (default 60 days), stalest first. Draft pull requests and pull requests opened by Dependabot are left out.
+- **Stale issues:** open issues without activity for the same `staleDays`, stalest first. Pull requests are never listed as issues.
+- **Branch protection:** an audit of the default branch. The findings are no protection, no required review, no required checks, force pushes allowed and deletion allowed.
+
+Each list shows at most `housekeeping.maxItems` entries (default 20) per section; titles are cut to 200 characters and scrubbed of secrets. The agent looks at the oldest 100 items of each kind. When that page was full, the count is shown with a plus sign, for example "20+", because more may exist. The protection section says "N of M repos have findings".
+
+A section the token cannot read shows "not available" with a reason: access denied (403), not found (404) or could not be read (any other error). Other sections of the same repository still show. A branch without protection is not an error: it is reported as the finding "no protection". An empty report reads "No data yet. Run the agent once."
+
+This needs the **Actions** and **Issues** token permissions, see [Token permissions](/gh-maintainer/guides/installation/#github-fine-grained-token-github_token). Set `housekeeping.enabled: false` to stop scanning. The page then keeps the last rows it has and does not refresh them. See the [configuration reference](/gh-maintainer/reference/configuration/#housekeeping).
 
 ### Agent config
 

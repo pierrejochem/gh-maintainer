@@ -1,4 +1,4 @@
-import type { Approval, ConflictRow, ConflictState, Finding, RepoRow, RunRow, StateSnapshot, StoredEvent } from '@ghm/core';
+import type { Approval, ConflictRow, ConflictState, Finding, RepoRow, RunDetailResponse, RunRepoOutcome, RunRow, RunsResponse, RunSummary, StateSnapshot, StoredEvent } from '@ghm/core';
 import Database from 'better-sqlite3';
 
 export type Db = Database.Database;
@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
 CREATE INDEX IF NOT EXISTS events_type ON events (type);
+CREATE INDEX IF NOT EXISTS events_run ON events (runId);
 
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -315,4 +316,94 @@ function toEvent(r: EventDbRow): StoredEvent {
   const e: StoredEvent = { id: r.id, runId: r.runId ?? '', ts: r.ts, type: r.type, data: JSON.parse(r.data) as Record<string, unknown> };
   if (r.repo !== null) e.repo = r.repo;
   return e;
+}
+
+/** Thrown by `listRuns` for a cursor it did not issue. */
+export class InvalidCursorError extends Error {
+  constructor() {
+    super('invalid cursor');
+  }
+}
+
+export const RUNS_DEFAULT_LIMIT = 20;
+export const RUNS_MAX_LIMIT = 100;
+export const RUN_EVENTS_DEFAULT_LIMIT = 200;
+export const RUN_EVENTS_MAX_LIMIT = 500;
+
+function encodeCursor(startedAt: string, id: string): string {
+  return Buffer.from(JSON.stringify([startedAt, id])).toString('base64url');
+}
+
+/** Decodes `(startedAt, id)`. Accepts only what `encodeCursor` emits (canonical base64url of a 2-string array). */
+function decodeCursor(cursor: string): { startedAt: string; id: string } {
+  try {
+    const v: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'string' && encodeCursor(v[0], v[1]) === cursor) {
+      return { startedAt: v[0], id: v[1] };
+    }
+  } catch {
+    // fall through
+  }
+  throw new InvalidCursorError();
+}
+
+/** `dryRun` / `trigger` per run id, from the runs' `run.started` events (absent once events are pruned). */
+function startInfo(db: Db, ids: string[]): Map<string, Pick<RunSummary, 'dryRun' | 'trigger'>> {
+  const out = new Map<string, Pick<RunSummary, 'dryRun' | 'trigger'>>();
+  if (ids.length === 0) return out;
+  const marks = ids.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT runId, data FROM events WHERE type = 'run.started' AND runId IN (${marks}) ORDER BY id`).all(...ids) as { runId: string; data: string }[];
+  for (const r of rows) {
+    const d = JSON.parse(r.data) as Record<string, unknown>;
+    const info: Pick<RunSummary, 'dryRun' | 'trigger'> = {};
+    if (typeof d.dryRun === 'boolean') info.dryRun = d.dryRun;
+    if (d.trigger === 'manual' || d.trigger === 'schedule') info.trigger = d.trigger;
+    out.set(r.runId, info);
+  }
+  return out;
+}
+
+function toSummary(r: RunDbRow, info: Pick<RunSummary, 'dryRun' | 'trigger'> | undefined): RunSummary {
+  const s: RunSummary = { ...toRun(r), ...info };
+  if (s.finishedAt !== undefined) {
+    const ms = Date.parse(s.finishedAt) - Date.parse(r.startedAt);
+    if (Number.isFinite(ms)) s.durationMs = Math.max(0, ms);
+  }
+  return s;
+}
+
+/** One page of runs, newest first (`startedAt DESC, id DESC`). Throws InvalidCursorError on a bad cursor. */
+export function listRuns(db: Db, opts: { limit: number; cursor?: string }): RunsResponse {
+  const limit = Math.min(RUNS_MAX_LIMIT, Math.max(1, Math.trunc(opts.limit)));
+  const cur = opts.cursor === undefined ? undefined : decodeCursor(opts.cursor);
+  const rows = (
+    cur
+      ? db.prepare('SELECT * FROM runs WHERE startedAt < ? OR (startedAt = ? AND id < ?) ORDER BY startedAt DESC, id DESC LIMIT ?').all(cur.startedAt, cur.startedAt, cur.id, limit + 1)
+      : db.prepare('SELECT * FROM runs ORDER BY startedAt DESC, id DESC LIMIT ?').all(limit + 1)
+  ) as RunDbRow[];
+  const page = rows.slice(0, limit);
+  const info = startInfo(db, page.map((r) => r.id));
+  const last = page[page.length - 1];
+  return {
+    runs: page.map((r) => toSummary(r, info.get(r.id))),
+    nextCursor: rows.length > limit && last ? encodeCursor(last.startedAt, last.id) : null,
+  };
+}
+
+/** One run with its events (id > `after`, at most `limit`) and per repo outcomes; undefined when unknown. */
+export function getRun(db: Db, id: string, opts: { after?: number; limit: number }): RunDetailResponse | undefined {
+  const row = db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as RunDbRow | undefined;
+  if (!row) return undefined;
+  const limit = Math.min(RUN_EVENTS_MAX_LIMIT, Math.max(1, Math.trunc(opts.limit)));
+  const events = (db.prepare('SELECT id, runId, ts, type, repo, data FROM events WHERE runId = ? AND id > ? ORDER BY id LIMIT ?').all(id, opts.after ?? 0, limit) as EventDbRow[]).map(toEvent);
+  const outcomes = new Map<string, RunRepoOutcome>();
+  const done = db.prepare("SELECT type, repo, data FROM events WHERE runId = ? AND type IN ('repo.done', 'repo.error') AND repo IS NOT NULL ORDER BY id").all(id) as { type: string; repo: string; data: string }[];
+  for (const e of done) {
+    const d = JSON.parse(e.data) as Record<string, unknown>;
+    const o: RunRepoOutcome = { repo: e.repo, status: e.type === 'repo.error' ? 'error' : typeof d.status === 'string' ? d.status : 'ok' };
+    if (e.type === 'repo.error' && typeof d.message === 'string') o.message = d.message;
+    outcomes.delete(e.repo);
+    outcomes.set(e.repo, o);
+  }
+  return { ...toSummary(row, startInfo(db, [id]).get(id)), events, repos: [...outcomes.values()] };
 }

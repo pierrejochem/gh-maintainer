@@ -11,7 +11,8 @@ import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.
 import { fileMergeMethod, readAgentConfig, readInfo, type ServerInfo } from './info.js';
 import { createPreview, PREVIEW_BODY_LIMIT, PreviewError } from './preview.js';
 import type { Db } from './db.js';
-import { getConflict, getState, repoConflicts, lastEventId, lastLocalScan } from './db.js';
+import { RUN_EVENTS_DEFAULT_LIMIT, RUNS_DEFAULT_LIMIT } from './db.js';
+import { getConflict, getRun, getState, InvalidCursorError, listRuns, repoConflicts, lastEventId, lastLocalScan } from './db.js';
 import { ingest } from './ingest.js';
 import type { FixSessions } from './fix-sessions.js';
 import type { SseHub } from './sse.js';
@@ -181,6 +182,25 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   app.get('/healthz', async () => ({ ok: true }));
 
   app.get('/state', async () => getState(db));
+
+  // UI routes (behind ingress basic auth): run history. Lists are permanent; per-run events live 30 days.
+  app.get<{ Querystring: { limit?: string | string[]; cursor?: string | string[] } }>('/runs', async (req, reply) => {
+    const { limit, cursor } = req.query;
+    if (Array.isArray(cursor) || Array.isArray(limit)) return reply.code(400).send({ error: 'invalid cursor' });
+    try {
+      return listRuns(db, { limit: parseLimit(limit, RUNS_DEFAULT_LIMIT), ...(cursor ? { cursor } : {}) });
+    } catch (err) {
+      if (err instanceof InvalidCursorError) return reply.code(400).send({ error: 'invalid cursor' });
+      throw err;
+    }
+  });
+
+  app.get<{ Params: { id: string }; Querystring: { after?: string; limit?: string } }>('/runs/:id', async (req, reply) => {
+    const { after, limit } = req.query;
+    if (after !== undefined && !/^\d+$/.test(String(after))) return reply.code(400).send({ error: 'invalid after' });
+    const run = getRun(db, req.params.id, { ...(after !== undefined ? { after: Number(after) } : {}), limit: parseLimit(limit, RUN_EVENTS_DEFAULT_LIMIT) });
+    return run ?? reply.code(404).send({ error: 'run not found' });
+  });
 
   // UI route (behind ingress basic auth): version, owner and the live agent config, read-only.
   app.get('/info', async () => readInfo(ctx.info));
@@ -466,4 +486,10 @@ function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, require
       },
     );
   });
+}
+
+/** `?limit=`: a non-numeric value means the default; the clamp to the route's maximum is done by the query. */
+function parseLimit(v: string | string[] | undefined, dflt: number): number {
+  const n = typeof v === 'string' ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : dflt;
 }

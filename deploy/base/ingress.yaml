@@ -40,6 +40,9 @@ spec:
           - path: /preview
             pathType: Exact
             backend: { service: { name: status-server, port: { name: http } } }
+          - path: /runs
+            pathType: Prefix
+            backend: { service: { name: status-server, port: { name: http } } }
           - path: /stream
             pathType: Exact
             backend: { service: { name: status-server, port: { name: http } } }

@@ -97,41 +97,45 @@ function candidateRepos(db: Db): string[] {
  */
 export function createPreview(deps: PreviewDeps): (body: unknown) => Promise<PreviewResponse> {
   const now = deps.now ?? Date.now;
-  const cache = new Map<string, { at: number; prs: PrSnapshot[] }>();
+  /** `cap`: how many PRs the fetch was allowed to return; fewer returned than that means the list is complete. */
+  const cache = new Map<string, { at: number; cap: number; prs: PrSnapshot[] }>();
   const inflight = new Map<string, Promise<PrSnapshot[]>>();
   /** Server-wide: one fetch at a time. */
   let tail: Promise<unknown> = Promise.resolve();
 
-  const fresh = (repo: string): PrSnapshot[] | undefined => {
+  /** A cached snapshot that is young enough and holds at least `want` PRs (or the whole list). */
+  const fresh = (repo: string, want: number): PrSnapshot[] | undefined => {
     const hit = cache.get(repo);
     if (!hit) return undefined;
     if (now() - hit.at >= SNAPSHOT_TTL_MS) {
       cache.delete(repo);
       return undefined;
     }
-    return hit.prs;
+    return hit.prs.length < hit.cap || hit.cap >= want ? hit.prs : undefined;
   };
 
-  const fetchRepo = (repo: string): Promise<PrSnapshot[]> => {
-    const running = inflight.get(repo);
+  /** At most `want` PRs are fetched (4 GitHub calls each); the list may be longer when the repo has more. */
+  const fetchRepo = (repo: string, want: number): Promise<PrSnapshot[]> => {
+    const key = `${repo}:${want}`;
+    const running = inflight.get(key);
     if (running) return running;
     const job = tail.then(async () => {
-      const hit = fresh(repo);
+      const hit = fresh(repo, want);
       if (hit) return hit;
       if (deps.gh.rateRemaining() < RATE_FLOOR) throw new PreviewError(503, { error: 'github rate limit low' });
       let prs: PrSnapshot[];
       try {
-        prs = await deps.gh.listDependabotPrs(repo);
+        prs = await deps.gh.listDependabotPrs(repo, want);
       } catch (err) {
         if (err instanceof RateLimitedError) throw new PreviewError(503, { error: 'github rate limited' });
         throw new PreviewError(502, { error: 'github error' });
       }
-      cache.set(repo, { at: now(), prs });
+      cache.set(repo, { at: now(), cap: want, prs });
       while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value as string);
       return prs;
     });
-    const settled = job.finally(() => inflight.delete(repo));
-    inflight.set(repo, settled);
+    const settled = job.finally(() => inflight.delete(key));
+    inflight.set(key, settled);
     tail = settled.catch(() => undefined);
     return settled;
   };
@@ -145,7 +149,9 @@ export function createPreview(deps: PreviewDeps): (body: unknown) => Promise<Pre
     const live = await deps.liveConfig();
     const at = new Date(now());
 
-    let names = parsed.data.repo !== undefined ? [parsed.data.repo] : candidateRepos(deps.db);
+    // A named repo must be one the server already shows (repos table): no GitHub read for others.
+    const known = (repo: string): boolean => deps.db.prepare('SELECT 1 FROM repos WHERE name = ?').get(repo) !== undefined;
+    let names = parsed.data.repo !== undefined ? (known(parsed.data.repo) ? [parsed.data.repo] : []) : candidateRepos(deps.db);
     let truncated = false;
     if (names.length > MAX_REPOS) {
       names = names.slice(0, MAX_REPOS);
@@ -160,11 +166,13 @@ export function createPreview(deps: PreviewDeps): (body: unknown) => Promise<Pre
         truncated = true;
         break;
       }
-      const wasCached = fresh(repo) !== undefined;
-      let snaps = await fetchRepo(repo);
+      // One more than allowed, to tell "exactly at the cap" from "more than the cap".
+      const room = MAX_PRS - total;
+      const wasCached = fresh(repo, room + 1) !== undefined;
+      let snaps = await fetchRepo(repo, room + 1);
       if (!wasCached) fetched = true;
-      if (total + snaps.length > MAX_PRS) {
-        snaps = snaps.slice(0, MAX_PRS - total);
+      if (snaps.length > room) {
+        snaps = snaps.slice(0, room);
         truncated = true;
       }
       total += snaps.length;

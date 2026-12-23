@@ -22,7 +22,8 @@ export interface AlertsResult {
 export interface GitHub {
   // reads
   listRepos(owner: string): Promise<RepoSummary[]>;
-  listDependabotPrs(repo: string): Promise<PrSnapshot[]>;
+  /** Open Dependabot PRs with checks and commits. `cap` stops the (4 calls per PR) detail fetching after that many PRs; default: all. */
+  listDependabotPrs(repo: string, cap?: number): Promise<PrSnapshot[]>;
   getPr(repo: string, pr: number): Promise<PrDetails>;
   failedJobLogs(repo: string, pr: number, maxLines: number): Promise<string>;
   listBranches(repo: string): Promise<BranchInfo[]>;
@@ -337,11 +338,12 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       }));
     },
 
-    async listDependabotPrs(repo) {
+    async listDependabotPrs(repo, cap) {
       const open = await octokit.paginate(octokit.rest.pulls.list, { ...r(repo), state: 'open', per_page: 100 });
       const out: PrSnapshot[] = [];
       for (const p of open) {
         if (p.user?.login !== DEPENDABOT) continue;
+        if (cap !== undefined && out.length >= cap) break;
         const d = await prDetails(repo, p.number);
         out.push({
           number: d.number,

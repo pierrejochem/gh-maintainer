@@ -9,7 +9,7 @@ export type DryRunEmit = (type: `action.would_${string}`, repo: string, data: ob
 export function withDryRun(gh: GitHub, emit: DryRunEmit): GitHub {
   return {
     listRepos: (owner) => gh.listRepos(owner),
-    listDependabotPrs: (repo) => gh.listDependabotPrs(repo),
+    listDependabotPrs: (repo, cap) => (cap === undefined ? gh.listDependabotPrs(repo) : gh.listDependabotPrs(repo, cap)),
     getPr: (repo, pr) => gh.getPr(repo, pr),
     failedJobLogs: (repo, pr, maxLines) => gh.failedJobLogs(repo, pr, maxLines),
     listBranches: (repo) => gh.listBranches(repo),

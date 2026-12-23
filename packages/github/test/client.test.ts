@@ -129,6 +129,21 @@ test('listDependabotPrs keeps only dependabot PRs and derives checks/conflict', 
   ]);
 });
 
+test('listDependabotPrs with a cap stops detail calls at the cap', async () => {
+  nock(API)
+    .get(`${R}/pulls`)
+    .query(true)
+    .reply(200, [pull(1, 'dependabot[bot]'), pull(2, 'human'), pull(3, 'dependabot[bot]'), pull(4, 'dependabot[bot]')]);
+  for (const n of [1, 3]) {
+    nock(API).get(`${R}/pulls/${n}`).reply(200, pull(n, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean' }));
+    mockChecks(`sha${n}`, [{ status: 'completed', conclusion: 'success' }]);
+    mockCommits(n);
+  }
+  // PR 4 has no mocks: a detail call for it fails the test (net connect disabled, pending mocks checked).
+  const prs = await gh().listDependabotPrs('r', 2);
+  expect(prs.map((p) => p.number)).toEqual([1, 3]);
+});
+
 test('a failing commit status makes checks failure even when check-runs pass', async () => {
   nock(API).get(`${R}/pulls`).query(true).reply(200, [pull(1, 'dependabot[bot]')]);
   nock(API).get(`${R}/pulls/1`).reply(200, pull(1, 'dependabot[bot]', { mergeable: true, mergeable_state: 'clean', body: null }));

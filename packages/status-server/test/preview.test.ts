@@ -42,7 +42,7 @@ type Fake = { listDependabotPrs: ReturnType<typeof vi.fn>; rateRemaining: Return
 /** Fake client: reads are spies, every write method throws. */
 function fakeGh(byRepo: Record<string, PrSnapshot[]> = {}, remaining = 5000): GitHub & Fake {
   const reads: Fake = {
-    listDependabotPrs: vi.fn(async (repo: string) => byRepo[repo] ?? []),
+    listDependabotPrs: vi.fn(async (repo: string, cap?: number) => (byRepo[repo] ?? []).slice(0, cap)),
     rateRemaining: vi.fn(() => remaining),
   };
   return new Proxy(reads, {
@@ -54,6 +54,8 @@ function fakeGh(byRepo: Record<string, PrSnapshot[]> = {}, remaining = 5000): Gi
 }
 
 function makeApp(gh: GitHub, config?: string): void {
+  // Named repos must be known to the server (repos table); seed a default set.
+  for (const name of ['r', 'a', 'b', 'c']) db.prepare("INSERT OR IGNORE INTO repos (name, status, lastRunId) VALUES (?, 'ok', 'r1')").run(name);
   let configPath: string | undefined;
   if (config !== undefined) {
     configPath = join(dir, 'config.yaml');
@@ -211,6 +213,21 @@ describe('POST /preview', () => {
     expect(out.truncated).toBe(true);
   });
 
+  test('asks GitHub for at most 101 PRs (cap + 1 to detect truncation)', async () => {
+    const many = Array.from({ length: 150 }, (_, i) => snap(i + 1));
+    const gh = fakeGh({ r: many });
+    makeApp(gh);
+    const out = await json({ policy: {}, repo: 'r' });
+    expect(gh.listDependabotPrs).toHaveBeenCalledWith('r', 101);
+    expect(out.repos[0]!.prs).toHaveLength(100);
+    expect(out.truncated).toBe(true);
+  });
+
+  test('a PR count exactly at the cap is not truncated', async () => {
+    makeApp(fakeGh({ r: Array.from({ length: 100 }, (_, i) => snap(i + 1)) }));
+    expect((await json({ policy: {}, repo: 'r' })).truncated).toBe(false);
+  });
+
   test('stops fetching further repos once 100 PRs are collected', async () => {
     const hundred = Array.from({ length: 100 }, (_, i) => snap(i + 1));
     seedRepo('a', [1]);
@@ -221,6 +238,7 @@ describe('POST /preview', () => {
     expect(out.repos.map((r) => r.repo)).toEqual(['a']);
     expect(out.truncated).toBe(true);
     expect(gh.listDependabotPrs).toHaveBeenCalledTimes(1);
+    expect(gh.listDependabotPrs).toHaveBeenCalledWith('a', 101);
   });
 
   test('rate floor 500 returns 503', async () => {
@@ -265,10 +283,30 @@ describe('POST /preview', () => {
   });
 
   test('repo with zero PRs returns empty list', async () => {
+    seedRepo('empty', []);
     makeApp(fakeGh());
     const res = await post({ policy: {}, repo: 'empty' });
     expect(res.statusCode).toBe(200);
     expect(res.json().repos).toEqual([{ repo: 'empty', prs: [] }]);
+  });
+
+  test('named repo absent from the repos table returns empty with no GitHub call', async () => {
+    const gh = fakeGh({ unknown: [snap(1)] });
+    makeApp(gh);
+    const res = await post({ policy: {}, repo: 'unknown' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().repos).toEqual([]);
+    expect(gh.listDependabotPrs).not.toHaveBeenCalled();
+  });
+
+  test('repo in the table whose GitHub call 404s returns 502, no write', async () => {
+    seedRepo('r', [1]);
+    const gh = fakeGh();
+    gh.listDependabotPrs.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+    makeApp(gh);
+    const res = await post({ policy: {}, repo: 'r' });
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'github error' });
   });
 
   test.each(['a/b', '..', '', 'x'.repeat(101)])('invalid repo name %j returns 400', async (repo) => {

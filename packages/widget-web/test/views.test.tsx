@@ -237,3 +237,13 @@ describe('App navigation', () => {
     expect(await screen.findByText('1.4.0')).toBeTruthy();
   });
 });
+
+describe('ConfigView policy preview', () => {
+  test('shows the Try a policy panel prefilled from the live config', async () => {
+    stubFetch(() => json(200, info));
+    render(<ConfigView />);
+    const panel = await screen.findByRole('region', { name: 'Try a policy' });
+    const box = within(panel).getByLabelText('Policy (JSON)') as HTMLTextAreaElement;
+    expect(JSON.parse(box.value).autoMergeTypes).toEqual(['patch', 'minor']);
+  });
+});

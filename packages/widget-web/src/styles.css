@@ -1681,3 +1681,55 @@ a.pr-link {
 .fix-leave {
   margin-top: 8px;
 }
+
+/* Policy preview */
+.panel-preview .preview-label {
+  display: block;
+  margin: 12px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.preview-policy,
+.preview-repo {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+}
+.preview-policy {
+  resize: vertical;
+}
+.preview-error ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.preview-group h3 {
+  margin: 14px 0 6px;
+  font-size: 13px;
+}
+.preview-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.preview-pr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-left: 3px solid transparent;
+}
+.preview-changed {
+  border-left-color: var(--pending);
+  background: color-mix(in srgb, var(--pending) 10%, transparent);
+}
+.preview-now,
+.preview-note {
+  font-size: 12px;
+}

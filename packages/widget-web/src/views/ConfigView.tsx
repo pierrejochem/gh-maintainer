@@ -1,5 +1,6 @@
 import type { Config } from '@ghm/core';
 import type { ReactNode } from 'react';
+import { PolicyPreview } from '../components/PolicyPreview.js';
 import { useInfo } from '../useInfo.js';
 import { InfoStatus } from './InfoStatus.js';
 
@@ -55,7 +56,7 @@ function Group({ id, title, children }: { id: string; title: string; children: R
   );
 }
 
-function ConfigPanels({ config }: { config: Config }) {
+function ConfigPanels({ config, baseUrl }: { config: Config; baseUrl: string }) {
   const { owner, dryRun, repos, dependabot, branches, security } = config;
   return (
     <>
@@ -125,6 +126,8 @@ function ConfigPanels({ config }: { config: Config }) {
           <span className="val">every {plural(security.localScanIntervalHours, 'hour')}</span>
         </Row>
       </Group>
+
+      <PolicyPreview dependabot={dependabot} baseUrl={baseUrl} />
     </>
   );
 }
@@ -137,7 +140,7 @@ export function ConfigView({ baseUrl = '' }: { baseUrl?: string }) {
       {state.status !== 'ok' ? (
         <InfoStatus state={state} retry={retry} />
       ) : state.info.config ? (
-        <ConfigPanels config={state.info.config} />
+        <ConfigPanels config={state.info.config} baseUrl={baseUrl} />
       ) : (
         <section className="panel panel-error" aria-labelledby="cfg-error-h">
           <h2 id="cfg-error-h">Config not available</h2>

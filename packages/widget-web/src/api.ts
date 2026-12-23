@@ -1,4 +1,4 @@
-import type { InfoResponse, StateSnapshot, StoredEvent } from '@ghm/core';
+import type { InfoResponse, PreviewResponse, StateSnapshot, StoredEvent } from '@ghm/core';
 import { applyEvent, fromSnapshot, type UiState } from './state.js';
 
 export type ActionResult = { ok: true } | { ok: false; reason: string };
@@ -60,6 +60,42 @@ export function approve(id: string, opts: ApiOptions = {}): Promise<ActionResult
 /** POST /reject/:id with an optional reason. */
 export function reject(id: string, reason?: string, opts: ApiOptions = {}): Promise<ActionResult> {
   return post(`/reject/${encodeURIComponent(id)}`, { reason }, opts);
+}
+
+export type PreviewResult = { ok: true; data: PreviewResponse } | { ok: false; status: number; reason: string; issues: string[] };
+
+/** One line per validation issue of a 400 body: `path: message`. */
+function issueLines(body: unknown): string[] {
+  const issues = (body as { issues?: unknown } | null)?.issues;
+  if (!Array.isArray(issues)) return [];
+  return issues.map((i: { path?: unknown; message?: unknown }) => {
+    const path = Array.isArray(i?.path) ? i.path.join('.') : '';
+    const message = typeof i?.message === 'string' ? i.message : 'invalid';
+    return path === '' ? message : `${path}: ${message}`;
+  });
+}
+
+/** POST /preview: what would the candidate Dependabot policy do to the open PRs. Never throws. */
+export async function postPreview(policy: unknown, repo?: string, opts: ApiOptions = {}): Promise<PreviewResult> {
+  const fetchFn = opts.fetch ?? globalThis.fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(`${opts.baseUrl ?? ''}/preview`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(repo ? { policy, repo } : { policy }),
+    });
+  } catch (err) {
+    return { ok: false, status: 0, reason: err instanceof Error ? err.message : String(err), issues: [] };
+  }
+  const body = await jsonOrNull(res);
+  if (res.ok) {
+    const data = body as Partial<PreviewResponse> | null;
+    if (!data || !Array.isArray(data.repos)) return { ok: false, status: res.status, reason: 'invalid response', issues: [] };
+    return { ok: true, data: data as PreviewResponse };
+  }
+  const error = (body as { error?: unknown } | null)?.error;
+  return { ok: false, status: res.status, reason: typeof error === 'string' && error !== '' ? error : `HTTP ${res.status}`, issues: issueLines(body) };
 }
 
 /** The part of EventSource that connect() uses. */

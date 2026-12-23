@@ -61,7 +61,7 @@ The `ok` sections carry these fields:
 - `prs` and `issues`: `stale` (list of `number`, `title`, `url`, `updatedAt`, `author`; titles cut to 200 characters), `total` (stale items found) and `more` (`true` when the page of 100 was full, so more may exist).
 - `protection`: `branch`, `protected` and `findings` (`no-protection`, `no-required-review`, `no-required-checks`, `force-push-allowed`, `deletion-allowed`).
 
-The status server keeps only the latest event per repository; it does not appear in the activity feed.
+The status server stores every event, but the Housekeeping page shows only the latest data per repository.
 
 ### Pull request events
 

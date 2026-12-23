@@ -58,6 +58,8 @@ export function describeEvent(e: StoredEvent): string {
       return `done: ${text(d.status) || 'ok'}`;
     case 'repo.error':
       return `error: ${text(d.message)}`;
+    case 'housekeeping.repo':
+      return 'Housekeeping scan';
     case 'repo.findings':
       return `scanned: ${Array.isArray(d.findings) ? d.findings.length : 0} findings`;
     case 'pr.merged':

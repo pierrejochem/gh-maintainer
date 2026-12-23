@@ -67,6 +67,8 @@ GitHub → Settings → Developer settings → Fine-grained tokens. Resource own
 | Contents | Read and write |
 | Pull requests | Read and write |
 | Administration | Read-only |
+| Actions | Read-only |
+| Issues | Read-only |
 | Dependabot alerts | Read-only |
 | Code scanning alerts | Read-only |
 | Secret scanning alerts | Read-only |

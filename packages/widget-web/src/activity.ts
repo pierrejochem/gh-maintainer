@@ -35,6 +35,8 @@ export function categoryOf(type: string): Category | 'info' | null {
     case 'repo.started':
     case 'repo.done':
     case 'repo.findings':
+    // Shown by the Housekeeping page instead.
+    case 'housekeeping.repo':
     // Shown by the Conflicts panel instead.
     case 'pr.conflict':
     case 'repo.dependabot_prs':

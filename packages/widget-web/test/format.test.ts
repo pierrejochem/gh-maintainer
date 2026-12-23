@@ -34,6 +34,13 @@ describe('describeEvent(pr.pending)', () => {
   test('other reasons are shown as-is', () => expect(describeEvent(ev({ pr: 5, reason: 'checks', title: 'Bump a' }))).toContain('(checks)'));
 });
 
+describe('describeEvent(housekeeping.repo)', () => {
+  test('short human text, not the raw type', () => {
+    const e = { id: 1, runId: 'r', ts: 't', type: 'housekeeping.repo', data: {} } as unknown as StoredEvent;
+    expect(describeEvent(e)).toBe('Housekeeping scan');
+  });
+});
+
 describe('ladderText()', () => {
   const NOW = Date.parse('2026-12-02T03:00:00.000Z');
   const c = (over: Partial<ConflictRow>): ConflictRow => ({

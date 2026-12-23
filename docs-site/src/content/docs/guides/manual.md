@@ -266,7 +266,7 @@ The **Housekeeping** page (`#/housekeeping`) is a read-only report. gh-maintaine
 
 Each list shows at most `housekeeping.maxItems` entries (default 20) per section; titles are cut to 200 characters and scrubbed of secrets. The agent looks at the oldest 100 items of each kind. When that page was full, the count is shown with a plus sign, for example "20+", because more may exist. The protection section says "N of M repos have findings".
 
-A section the token cannot read shows "not available" with a reason: access denied (403), not found (404) or could not be read (any other error). Other sections of the same repository still show. A branch without protection is not an error: it is reported as the finding "no protection". An empty report reads "No data yet. Run the agent once."
+A section the token cannot read shows "not available" with a reason: access denied, not found (404) or could not be read (any other error). Other sections of the same repository still show. A branch without protection is not an error: it is reported as the finding "no protection". An empty report reads "No data yet. Run the agent once."
 
 This needs the **Actions** and **Issues** token permissions, see [Token permissions](/gh-maintainer/guides/installation/#github-fine-grained-token-github_token). Set `housekeeping.enabled: false` to stop scanning. The page then keeps the last rows it has and does not refresh them. See the [configuration reference](/gh-maintainer/reference/configuration/#housekeeping).
 

@@ -50,6 +50,7 @@ describe('categoryOf()', () => {
     ['repo.started', null],
     ['repo.done', null],
     ['repo.findings', null],
+    ['housekeeping.repo', null],
     ['run.started', null],
     ['run.finished', null],
   ])('%s → %s', (type, cat) => {

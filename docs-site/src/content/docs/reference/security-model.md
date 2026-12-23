@@ -19,7 +19,7 @@ gh-maintainer holds a token that can merge pull requests and delete branches in 
 The agent and the status server share one **fine-grained personal access token**:
 
 - Contents and Pull requests: read and write.
-- Administration, Dependabot alerts, Code scanning alerts, Secret scanning alerts and Metadata: read-only.
+- Administration, Actions, Issues, Dependabot alerts, Code scanning alerts, Secret scanning alerts and Metadata: read-only.
 - **No Workflows permission.** GitHub then rejects any push that adds or changes a file under `.github/workflows`.
 
 The exact list is in the [installation guide](/gh-maintainer/guides/installation/#github-fine-grained-token-github_token).

@@ -1,4 +1,4 @@
-import type { Approval, ConflictRow, ConflictState, Finding, RepoRow, RunDetailResponse, RunRepoOutcome, RunRow, RunsResponse, RunSummary, StateSnapshot, StoredEvent } from '@ghm/core';
+import type { Approval, ConflictRow, ConflictState, Finding, HousekeepingResponse, HousekeepingRow, RepoRow, RunDetailResponse, RunRepoOutcome, RunRow, RunsResponse, RunSummary, StateSnapshot, StoredEvent } from '@ghm/core';
 import Database from 'better-sqlite3';
 
 export type Db = Database.Database;
@@ -82,6 +82,12 @@ CREATE TABLE IF NOT EXISTS conflicts (
 CREATE TABLE IF NOT EXISTS scan_meta (
   repo TEXT PRIMARY KEY,
   lastLocalScanAt TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS housekeeping (
+  repo TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  updatedAt TEXT NOT NULL
 );
 `;
 
@@ -444,4 +450,27 @@ export function getRun(db: Db, id: string, opts: { after?: number; limit: number
     outcomes.set(e.repo, o);
   }
   return { ...toSummary(row, startInfo(db, [id]).get(id)), events, repos: [...outcomes.values()] };
+}
+
+const HOUSEKEEPING_SECTIONS = ['runs', 'prs', 'issues', 'protection'] as const;
+
+function isHousekeepingData(v: unknown): v is Record<string, unknown> {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  return HOUSEKEEPING_SECTIONS.every((k) => {
+    const sec = o[k];
+    return typeof sec === 'object' && sec !== null && typeof (sec as { status?: unknown }).status === 'string';
+  });
+}
+
+/** Latest Housekeeping data per known repo, sorted by repo name. A corrupt stored row is skipped. */
+export function getHousekeeping(db: Db, now: Date): HousekeepingResponse {
+  const rows = db
+    .prepare('SELECT h.repo AS repo, h.data AS data, h.updatedAt AS updatedAt FROM housekeeping h JOIN repos r ON r.name = h.repo ORDER BY h.repo')
+    .all() as { repo: string; data: string; updatedAt: string }[];
+  const repos = rows.flatMap((r): HousekeepingRow[] => {
+    const d = tryParse(r.data);
+    return isHousekeepingData(d) ? [{ ...(d as unknown as Omit<HousekeepingRow, 'repo' | 'updatedAt'>), repo: r.repo, updatedAt: r.updatedAt }] : [];
+  });
+  return { evaluatedAt: now.toISOString(), repos };
 }

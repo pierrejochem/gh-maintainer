@@ -12,7 +12,7 @@ import { fileMergeMethod, readAgentConfig, readInfo, type ServerInfo } from './i
 import { createPreview, PREVIEW_BODY_LIMIT, PreviewError } from './preview.js';
 import { clusterErrSummary, createManualRun, createMutex, type RunNowContext } from './run-now.js';
 import type { Db } from './db.js';
-import { getConflict, getRun, getState, InvalidCursorError, listRuns, repoConflicts, lastEventId, lastLocalScan, RUN_EVENTS_DEFAULT_LIMIT, RUNS_DEFAULT_LIMIT } from './db.js';
+import { getConflict, getHousekeeping, getRun, getState, InvalidCursorError, listRuns, repoConflicts, lastEventId, lastLocalScan, RUN_EVENTS_DEFAULT_LIMIT, RUNS_DEFAULT_LIMIT } from './db.js';
 import { ingest } from './ingest.js';
 import { METRICS_CONTENT_TYPE, renderMetrics } from './metrics.js';
 import type { FixSessions } from './fix-sessions.js';
@@ -208,6 +208,9 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     const run = getRun(db, req.params.id, { ...(after !== undefined ? { after: Number(after) } : {}), limit: parseLimit(limit, RUN_EVENTS_DEFAULT_LIMIT) });
     return run ?? reply.code(404).send({ error: 'run not found' });
   });
+
+  // UI route (behind ingress basic auth): latest read-only Housekeeping data per repo.
+  app.get('/housekeeping', async () => getHousekeeping(db, new Date()));
 
   // UI route (behind ingress basic auth): version, owner and the live agent config, read-only.
   app.get('/info', async () => readInfo(ctx.info, { runNow: ctx.runNow !== undefined }));

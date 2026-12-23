@@ -188,6 +188,19 @@ function apply(db: Db, e: AgentEvent): Derived[] {
       return [];
     }
 
+    case 'housekeeping.repo': {
+      const repo = needRepo(e);
+      const d = e.data;
+      if (!['runs', 'prs', 'issues', 'protection'].every((k) => isRecord(d[k]) && typeof (d[k] as Record<string, unknown>).status === 'string')) {
+        fail(e, 'invalid housekeeping data');
+      }
+      db.prepare(
+        `INSERT INTO housekeeping (repo, data, updatedAt) VALUES (?, ?, ?)
+         ON CONFLICT (repo) DO UPDATE SET data = excluded.data, updatedAt = excluded.updatedAt`,
+      ).run(repo, JSON.stringify(d), e.ts);
+      return [];
+    }
+
     case 'repo.findings':
       return applyFindings(db, e);
 

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 
-export type Route = 'dashboard' | 'config' | 'about' | 'fix' | 'runs';
+export type Route = 'dashboard' | 'config' | 'about' | 'fix' | 'runs' | 'housekeeping';
 
 export const ROUTES: { route: Route; hash: string; label: string }[] = [
   { route: 'dashboard', hash: '#/', label: 'Dashboard' },
   { route: 'runs', hash: '#/runs', label: 'Runs' },
+  { route: 'housekeeping', hash: '#/housekeeping', label: 'Housekeeping' },
   { route: 'config', hash: '#/config', label: 'Agent config' },
   { route: 'about', hash: '#/about', label: 'About' },
 ];
@@ -30,6 +31,7 @@ export function parseHash(hash: string): Route {
   if (path === '/config') return 'config';
   if (path === '/about') return 'about';
   if (path === '/runs') return 'runs';
+  if (path === '/housekeeping') return 'housekeeping';
   if (parseFixTarget(hash)) return 'fix';
   return 'dashboard';
 }

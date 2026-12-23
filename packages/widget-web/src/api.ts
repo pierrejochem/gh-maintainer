@@ -1,4 +1,4 @@
-import type { InfoResponse, PreviewResponse, RunDetailResponse, RunsResponse, StateSnapshot, StoredEvent } from '@ghm/core';
+import type { HousekeepingResponse, InfoResponse, PreviewResponse, RunDetailResponse, RunsResponse, StateSnapshot, StoredEvent } from '@ghm/core';
 import { applyEvent, fromSnapshot, type UiState } from './state.js';
 
 export type ActionResult = { ok: true } | { ok: false; reason: string };
@@ -297,6 +297,15 @@ export async function fetchRuns(q: { cursor?: string; limit?: number } = {}, opt
   const data = r.body as Partial<RunsResponse> | null;
   if (!data || !Array.isArray(data.runs)) return { ok: false, reason: 'invalid response' };
   return { ok: true, data: { runs: data.runs, nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null } };
+}
+
+/** GET /housekeeping. Throws an Error with a readable message on network, HTTP or shape errors. */
+export async function fetchHousekeeping(baseUrl: string): Promise<HousekeepingResponse> {
+  const r = await getJson('/housekeeping', { baseUrl });
+  if (!r.ok) throw new Error(r.reason);
+  const data = r.body as Partial<HousekeepingResponse> | null;
+  if (!data || !Array.isArray(data.repos)) throw new Error('invalid response');
+  return { evaluatedAt: typeof data.evaluatedAt === 'string' ? data.evaluatedAt : '', repos: data.repos };
 }
 
 const DETAIL_PAGE = 200;

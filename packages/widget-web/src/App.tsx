@@ -12,6 +12,7 @@ import { emptyState, type UiState } from './state.js';
 import { AboutView } from './views/AboutView.js';
 import { ConfigView } from './views/ConfigView.js';
 import { FixView } from './views/FixView.js';
+import { HousekeepingView } from './views/HousekeepingView.js';
 import { RunsView } from './views/RunsView.js';
 
 /** Re-render every `ms` so relative times stay current. */
@@ -55,6 +56,8 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
         <FixView key={`${fix.repo}#${fix.pr}`} repo={fix.repo} pr={fix.pr} conflict={state.conflicts[`${fix.repo}#${fix.pr}`]} baseUrl={baseUrl} />
       ) : route === 'runs' ? (
         <RunsView baseUrl={baseUrl} now={now} />
+      ) : route === 'housekeeping' ? (
+        <HousekeepingView baseUrl={baseUrl} now={now} />
       ) : route === 'about' ? (
         <AboutView baseUrl={baseUrl} now={now} />
       ) : (

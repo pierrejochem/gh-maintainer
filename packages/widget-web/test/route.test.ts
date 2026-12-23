@@ -58,3 +58,11 @@ describe('parseFixTarget', () => {
     expect(parseFixTarget(h)).toBeNull();
   });
 });
+
+describe('housekeeping route', () => {
+  test('parseHash maps #/housekeeping and the header lists it', () => {
+    expect(parseHash('#/housekeeping')).toBe('housekeeping');
+    expect(parseHash('#/housekeeping/')).toBe('housekeeping');
+    expect(ROUTES).toContainEqual({ route: 'housekeeping', hash: '#/housekeeping', label: 'Housekeeping' });
+  });
+});

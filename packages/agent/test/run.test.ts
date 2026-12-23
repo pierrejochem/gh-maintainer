@@ -103,6 +103,22 @@ function fakeGitHub(fixtures: RepoFixture[], rate: () => number = () => 5000) {
     async listWorkflowFiles(repo) {
       return get('listWorkflowFiles', repo, [repo]).workflows ?? [];
     },
+    async housekeepingRuns(repo) {
+      get('housekeepingRuns', repo, [repo]);
+      return { count: 0 };
+    },
+    async housekeepingPrs(repo) {
+      get('housekeepingPrs', repo, [repo]);
+      return { items: [], total: 0, more: false };
+    },
+    async housekeepingIssues(repo) {
+      get('housekeepingIssues', repo, [repo]);
+      return { items: [], total: 0, more: false };
+    },
+    async protectionAudit(repo, branch) {
+      get('protectionAudit', repo, [repo, branch]);
+      return { protected: true, findings: [] };
+    },
     rateRemaining: () => rate(),
     async mergePr(repo, pr, method, sha) {
       write('mergePr', repo, sha === undefined ? [repo, pr, method] : [repo, pr, method, sha]);
@@ -686,8 +702,28 @@ describe('runAll: event order', () => {
       'pr.merged',
       'branch.deleted',
       'repo.findings',
+      'housekeeping.repo',
       'repo.done',
     ]);
+  });
+
+  test('housekeeping error sections do not change repo.done status or totals', async () => {
+    const err = Object.assign(new Error('boom'), { status: 500 });
+    const t = setup([{ summary: { name: 'a' }, fail: { housekeepingRuns: err, housekeepingPrs: err, protectionAudit: err } }]);
+    const res = await runAll(t.deps);
+    const hk = ofType(t.events, 'housekeeping.repo')[0]!;
+    expect((hk.data as { runs: unknown }).runs).toEqual({ status: 'unavailable', reason: 'error' });
+    expect(ofType(t.events, 'repo.done')[0]?.data).toMatchObject({ status: 'ok', merged: 0, approvals: 0, branchesDeleted: 0 });
+    expect(ofType(t.events, 'repo.error')).toEqual([]);
+    expect(res.errors).toBe(0);
+  });
+
+  test('housekeeping RateLimitedError emits no housekeeping event and ends the run rate_limited', async () => {
+    const t = setup([{ summary: { name: 'a' }, fail: { housekeepingIssues: new RateLimitedError('limited', 5) } }]);
+    const res = await runAll(t.deps);
+    expect(ofType(t.events, 'housekeeping.repo')).toEqual([]);
+    expect(ofType(t.events, 'repo.done')[0]?.data).toMatchObject({ status: 'pending', rateLimited: true });
+    expect(res.rateLimited).toBe(true);
   });
 
   test('listRepos failure propagates (main treats it as fatal)', async () => {

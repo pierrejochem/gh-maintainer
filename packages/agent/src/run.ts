@@ -4,6 +4,7 @@ import type { Emitter, ServerMeta } from './emitter.js';
 import { runBranches } from './modules/branches.js';
 import { newCounts, type ModuleContext } from './modules/context.js';
 import { runDependabot } from './modules/dependabot.js';
+import { runHousekeeping } from './modules/housekeeping.js';
 import { runSecurity } from './modules/security.js';
 import type { runScanners } from './scanners/run.js';
 import { scrubSecrets } from './scrub.js';
@@ -142,6 +143,7 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
       await runDependabot(ctx);
       await runBranches(ctx);
       await runSecurity(ctx);
+      await runHousekeeping(ctx);
     } catch (e) {
       if (e instanceof RateLimitedError) {
         totals.rateLimited = true;

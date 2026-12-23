@@ -15,11 +15,13 @@ components:
   - ../../components/private-ca
   # Manual fix console (RBAC, /fix-sessions ingress path, fix-shell egress policy).
   - ../../components/fix-console
+  # Run now button (Job create/list and CronJob get for the status server, /run-now ingress path).
+  - ../../components/run-now
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: "1.5.0"
+    newTag: "1.6.0"
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: "1.5.0"
+    newTag: "1.6.0"
 patches:
   # Full agent config: owner pierrejochem, dryRun false.
   - path: config-live.yaml
@@ -33,7 +35,7 @@ patches:
         path: /spec/template/spec/containers/0/env/1/value
         value: pierrejochem
   # Keep after the OWNER patch: that one addresses env by index.
-  # fix-shell is published from release 1.5.0; deploy only after that release exists
+  # fix-shell is published from release 1.5.0 (pinned with the others); deploy only after that release exists
   # (bump this together with the two newTag values above).
   - target: { group: apps, version: v1, kind: Deployment, name: status-server }
     patch: |-
@@ -47,7 +49,7 @@ patches:
               - name: status-server
                 env:
                   - name: FIX_SHELL_IMAGE
-                    value: ghcr.io/pierrejochem/gh-maintainer-fix-shell:1.5.0
+                    value: ghcr.io/pierrejochem/gh-maintainer-fix-shell:1.6.0
   - target: { version: v1, kind: PersistentVolumeClaim, name: status-server-data }
     patch: |-
       - op: add

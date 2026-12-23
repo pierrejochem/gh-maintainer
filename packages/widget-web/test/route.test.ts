@@ -9,6 +9,11 @@ describe('parseHash', () => {
     expect(parseHash('#/about/')).toBe('about');
     expect(parseHash('#/nope')).toBe('dashboard');
   });
+  test('parseHash maps #/runs', () => {
+    expect(parseHash('#/runs')).toBe('runs');
+    expect(parseHash('#/runs/')).toBe('runs');
+    expect(ROUTES.map((r) => r.route)).toContain('runs');
+  });
   test('a valid fix hash is the fix route', () => {
     expect(parseHash('#/fix/acme%2Fapi/142')).toBe('fix');
     expect(parseHash('#/fix/demo/7/')).toBe('fix');

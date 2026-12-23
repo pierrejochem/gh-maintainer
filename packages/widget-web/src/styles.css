@@ -1733,3 +1733,54 @@ a.pr-link {
 .preview-note {
   font-size: 12px;
 }
+
+/* Run history */
+.run-list,
+.run-repos,
+.run-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.run-item {
+  border-top: 1px solid var(--border);
+}
+.run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 4px;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.run-head:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+.run-head:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: -2px;
+}
+.run-status-running {
+  color: var(--pending);
+}
+.run-status-aborted {
+  color: var(--bad, var(--pending));
+}
+.run-detail {
+  padding: 0 4px 12px 12px;
+  font-size: 13px;
+}
+.run-repos li,
+.run-events li {
+  padding: 2px 0;
+}
+.run-events {
+  max-height: 320px;
+  overflow: auto;
+}

@@ -1,0 +1,161 @@
+import type { RunDetailResponse, RunsResponse, RunSummary } from '@ghm/core';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { fetchRunDetail, fetchRuns } from '../src/api.js';
+import { RunsView } from '../src/views/RunsView.js';
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+const run = (over: Partial<RunSummary> = {}): RunSummary => ({
+  id: 'r1',
+  status: 'finished',
+  startedAt: '2026-12-22T08:00:00.000Z',
+  finishedAt: '2026-12-22T08:02:05.000Z',
+  durationMs: 125_000,
+  totals: { merged: 3, approvals: 1, branchesDeleted: 2, errors: 0, rateLimited: 0 },
+  dryRun: false,
+  trigger: 'schedule',
+  ...over,
+});
+
+/** Routes by URL; `runs` answers GET /runs in order, `detail` answers GET /runs/:id. */
+function stub(opts: { runs?: (() => Response)[]; detail?: (url: string) => Response }) {
+  const pages = [...(opts.runs ?? [])];
+  const fn = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (/\/runs\/[^?]+/.test(url)) return opts.detail ? opts.detail(url) : json(404, {});
+    if (url.includes('/runs')) return (pages.shift() ?? (() => json(500, {})))();
+    return json(404, {});
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+describe('RunsView list', () => {
+  test('list renders status, duration, totals', async () => {
+    stub({ runs: [() => json(200, { runs: [run()], nextCursor: null } satisfies RunsResponse)] });
+    render(<RunsView now={Date.parse('2026-12-22T09:00:00.000Z')} />);
+    const row = await screen.findByRole('listitem');
+    expect(within(row).getByText('finished')).toBeTruthy();
+    expect(within(row).getByText('2m 5s')).toBeTruthy();
+    expect(row.textContent).toContain('3 merged');
+    expect(row.textContent).toContain('1 approvals');
+    expect(row.textContent).toContain('2 branches deleted');
+    expect(row.textContent).toContain('0 errors');
+  });
+
+  test('manual badge shown for trigger manual, none otherwise', async () => {
+    stub({ runs: [() => json(200, { runs: [run({ id: 'a', trigger: 'manual' }), run({ id: 'b', trigger: undefined })], nextCursor: null })] });
+    render(<RunsView now={0} />);
+    const rows = await screen.findAllByRole('listitem');
+    expect(within(rows[0]!).getByText('manual')).toBeTruthy();
+    expect(within(rows[1]!).queryByText('manual')).toBeNull();
+  });
+
+  test('dry-run badge shown when dryRun', async () => {
+    stub({ runs: [() => json(200, { runs: [run({ dryRun: true })], nextCursor: null })] });
+    render(<RunsView now={0} />);
+    expect(await screen.findByText('dry run')).toBeTruthy();
+  });
+
+  test('a running run shows its status', async () => {
+    stub({ runs: [() => json(200, { runs: [run({ status: 'running', finishedAt: undefined, durationMs: undefined, totals: undefined })], nextCursor: null })] });
+    render(<RunsView now={Date.parse('2026-12-22T09:00:00.000Z')} />);
+    const row = await screen.findByRole('listitem');
+    expect(within(row).getByText('running')).toBeTruthy();
+  });
+
+  test('empty list shows an empty state', async () => {
+    stub({ runs: [() => json(200, { runs: [], nextCursor: null })] });
+    render(<RunsView now={0} />);
+    expect(await screen.findByText(/No runs recorded yet/)).toBeTruthy();
+  });
+
+  test('fetch error shows a message and retry reloads', async () => {
+    stub({ runs: [() => json(500, {}), () => json(200, { runs: [run()], nextCursor: null })] });
+    render(<RunsView now={0} />);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('HTTP 500');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('listitem')).toBeTruthy();
+  });
+
+  test('load more uses nextCursor, is busy while loading and disappears when null', async () => {
+    let release!: (r: Response) => void;
+    const second = new Promise<Response>((r) => (release = r));
+    const fn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('cursor=abc')) return second;
+      return json(200, { runs: [run({ id: 'a' })], nextCursor: 'abc' });
+    });
+    vi.stubGlobal('fetch', fn);
+    render(<RunsView now={0} />);
+    const more = await screen.findByRole('button', { name: 'Load more' });
+    fireEvent.click(more);
+    const busy = await screen.findByRole('button', { name: /Loading/ });
+    expect((busy as HTMLButtonElement).disabled).toBe(true);
+    expect(String(fn.mock.calls.at(-1)![0])).toContain('cursor=abc');
+    release(json(200, { runs: [run({ id: 'b' })], nextCursor: null }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+    expect(screen.queryByRole('button', { name: /Load more|Loading/ })).toBeNull();
+  });
+});
+
+describe('RunsView detail', () => {
+  test('expanded detail shows "no longer stored" when events pruned', async () => {
+    const pruned = run({ dryRun: undefined, trigger: undefined });
+    stub({
+      runs: [() => json(200, { runs: [pruned], nextCursor: null })],
+      detail: () => json(200, { ...pruned, events: [], repos: [] } satisfies RunDetailResponse),
+    });
+    render(<RunsView now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: /r1|finished/ }));
+    expect(await screen.findByText(/no longer stored/)).toBeTruthy();
+  });
+
+  test('detail shows repo outcomes and pages events by last id', async () => {
+    const events = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: from + i, runId: 'r1', ts: '2026-12-22T08:00:00.000Z', type: 'repo.started', repo: 'acme/api', data: {} }));
+    const urls: string[] = [];
+    stub({
+      runs: [() => json(200, { runs: [run()], nextCursor: null })],
+      detail: (url) => {
+        urls.push(url);
+        const body = url.includes('after=200') ? { events: events(201, 3) } : { events: events(1, 200) };
+        return json(200, { ...run(), ...body, repos: [{ repo: 'acme/api', status: 'done' }] });
+      },
+    });
+    render(<RunsView now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: /finished/ }));
+    expect(within(await screen.findByRole('list', { name: 'Repositories' })).getByText('acme/api')).toBeTruthy();
+    await waitFor(() => expect(urls).toHaveLength(2));
+    expect(urls[1]).toContain('after=200');
+    expect(screen.getByText('203 events')).toBeTruthy();
+  });
+
+  test('detail error is shown', async () => {
+    stub({ runs: [() => json(200, { runs: [run()], nextCursor: null })], detail: () => json(404, { error: 'not found' }) });
+    render(<RunsView now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: /finished/ }));
+    expect((await screen.findAllByRole('alert')).some((a) => a.textContent?.includes('not found'))).toBe(true);
+  });
+});
+
+describe('api', () => {
+  test('fetchRuns builds the query and reports errors', async () => {
+    const fn = stub({ runs: [() => json(200, { runs: [], nextCursor: null }), () => json(400, { error: 'bad cursor' })] });
+    expect(await fetchRuns({ cursor: 'a b', limit: 5 })).toEqual({ ok: true, data: { runs: [], nextCursor: null } });
+    expect(String(fn.mock.calls[0]![0])).toBe('/runs?limit=5&cursor=a%20b');
+    expect(await fetchRuns({})).toEqual({ ok: false, reason: 'bad cursor' });
+  });
+  test('fetchRunDetail on network failure does not throw', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('boom'); }));
+    expect(await fetchRunDetail('r1')).toEqual({ ok: false, reason: 'boom' });
+  });
+});

@@ -1,4 +1,4 @@
-import type { InfoResponse, PreviewResponse, StateSnapshot, StoredEvent } from '@ghm/core';
+import type { InfoResponse, PreviewResponse, RunDetailResponse, RunsResponse, StateSnapshot, StoredEvent } from '@ghm/core';
 import { applyEvent, fromSnapshot, type UiState } from './state.js';
 
 export type ActionResult = { ok: true } | { ok: false; reason: string };
@@ -266,4 +266,54 @@ export function fixSessionSocketUrl(id: string, ticket: string, location: { prot
   const where = baseUrl !== '' ? new URL(baseUrl) : location;
   const scheme = where.protocol === 'https:' ? 'wss' : 'ws';
   return `${scheme}://${where.host}/fix-sessions/${encodeURIComponent(id)}/tty?ticket=${encodeURIComponent(ticket)}`;
+}
+
+export type RunsResult = { ok: true; data: RunsResponse } | { ok: false; reason: string };
+export type RunDetailResult = { ok: true; data: RunDetailResponse } | { ok: false; reason: string };
+
+/** GET `path`; a non-2xx answer becomes `{ error }` from the body or `HTTP <status>`. Never throws. */
+async function getJson(path: string, opts: ApiOptions): Promise<{ ok: true; body: unknown } | { ok: false; reason: string }> {
+  const fetchFn = opts.fetch ?? globalThis.fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(`${opts.baseUrl ?? ''}${path}`);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+  const body = await jsonOrNull(res);
+  if (res.ok) return { ok: true, body };
+  const error = (body as { error?: unknown } | null)?.error;
+  return { ok: false, reason: typeof error === 'string' && error !== '' ? error : `HTTP ${res.status}` };
+}
+
+/** GET /runs: one page of run history. Never throws. */
+export async function fetchRuns(q: { cursor?: string; limit?: number } = {}, opts: ApiOptions = {}): Promise<RunsResult> {
+  const params: string[] = [];
+  if (q.limit !== undefined) params.push(`limit=${q.limit}`);
+  if (q.cursor !== undefined) params.push(`cursor=${encodeURIComponent(q.cursor)}`);
+  const r = await getJson(`/runs${params.length > 0 ? `?${params.join('&')}` : ''}`, opts);
+  if (!r.ok) return r;
+  const data = r.body as Partial<RunsResponse> | null;
+  if (!data || !Array.isArray(data.runs)) return { ok: false, reason: 'invalid response' };
+  return { ok: true, data: { runs: data.runs, nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null } };
+}
+
+const DETAIL_PAGE = 200;
+const DETAIL_MAX_PAGES = 10;
+
+/** GET /runs/:id, paging events by last event id until a short page (at most DETAIL_MAX_PAGES pages). Never throws. */
+export async function fetchRunDetail(id: string, opts: ApiOptions = {}): Promise<RunDetailResult> {
+  let detail: RunDetailResponse | undefined;
+  let after = 0;
+  for (let page = 0; page < DETAIL_MAX_PAGES; page++) {
+    const r = await getJson(`/runs/${encodeURIComponent(id)}?after=${after}&limit=${DETAIL_PAGE}`, opts);
+    if (!r.ok) return r;
+    const body = r.body as Partial<RunDetailResponse> | null;
+    if (!body || !Array.isArray(body.events)) return { ok: false, reason: 'invalid response' };
+    detail = detail ? { ...detail, events: [...detail.events, ...body.events] } : ({ ...body, repos: body.repos ?? [] } as RunDetailResponse);
+    const last = body.events.at(-1);
+    if (body.events.length < DETAIL_PAGE || !last) break;
+    after = last.id;
+  }
+  return { ok: true, data: detail! };
 }

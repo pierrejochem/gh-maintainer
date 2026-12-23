@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 
-export type Route = 'dashboard' | 'config' | 'about' | 'fix';
+export type Route = 'dashboard' | 'config' | 'about' | 'fix' | 'runs';
 
 export const ROUTES: { route: Route; hash: string; label: string }[] = [
   { route: 'dashboard', hash: '#/', label: 'Dashboard' },
+  { route: 'runs', hash: '#/runs', label: 'Runs' },
   { route: 'config', hash: '#/config', label: 'Agent config' },
   { route: 'about', hash: '#/about', label: 'About' },
 ];
@@ -23,11 +24,12 @@ export function parseFixTarget(hash: string): { repo: string; pr: number } | nul
   return { repo, pr };
 }
 
-/** '#/config' -> 'config', '#/about' -> 'about', a valid '#/fix/...' -> 'fix', anything else -> 'dashboard'. */
+/** '#/config' -> 'config', '#/about' -> 'about', '#/runs' -> 'runs', a valid '#/fix/...' -> 'fix', anything else -> 'dashboard'. */
 export function parseHash(hash: string): Route {
   const path = hash.replace(/^#/, '').replace(/\/+$/, '');
   if (path === '/config') return 'config';
   if (path === '/about') return 'about';
+  if (path === '/runs') return 'runs';
   if (parseFixTarget(hash)) return 'fix';
   return 'dashboard';
 }

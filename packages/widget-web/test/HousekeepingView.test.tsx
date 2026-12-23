@@ -33,7 +33,7 @@ const row = (repo: string, over: Partial<HousekeepingRow> = {}): HousekeepingRow
 });
 const body = (repos: HousekeepingRow[]): HousekeepingResponse => ({ evaluatedAt: '2026-12-23T12:00:00.000Z', repos });
 const stub = (...answers: (() => Response | Promise<Response>)[]) => vi.stubGlobal('fetch', vi.fn(async () => answers.shift()!()));
-const section = (name: string) => screen.getByRole('region', { name: new RegExp(`^${name}`) });
+const section = (name: string) => screen.getByRole('region', { name });
 
 describe('fetchHousekeeping', () => {
   test('returns the body and throws on HTTP errors and bad bodies', async () => {
@@ -68,6 +68,7 @@ describe('HousekeepingView', () => {
     for (const n of ['Old workflow runs', 'Stale pull requests', 'Stale issues', 'Branch protection']) {
       expect(within(section(n)).getByText('Nothing to report')).toBeTruthy();
     }
+    expect(within(section('Branch protection')).getByText('0 of 2 repos have findings')).toBeTruthy();
   });
 
   test('runs sorted by oldCount desc with plural-correct counts', async () => {
@@ -148,6 +149,7 @@ describe('HousekeepingView', () => {
     expect(items[0]!.textContent).toContain('No required review');
     expect(items[1]!.textContent).toContain('zzz');
     expect(items[1]!.textContent).toContain('Not protected');
+    expect(within(section('Branch protection')).getByText('2 of 3 repos have findings')).toBeTruthy();
   });
 
   test('unavailable section shows not available with the reason', async () => {
@@ -170,9 +172,39 @@ describe('HousekeepingView', () => {
     expect(runs.getByText(/not available/)).toBeTruthy();
     expect(runs.getByText(/access denied/)).toBeTruthy();
     expect(runs.queryByText('Nothing to report')).toBeNull();
+    expect(runs.queryByText(/\d+ runs?/)).toBeNull();
+    expect(within(section('Stale pull requests')).queryByText(/\d+\+? PRs?/)).toBeNull();
+    expect(within(section('Stale issues')).queryByText(/\d+\+? issues?/)).toBeNull();
+    expect(screen.getByRole('main').textContent).not.toMatch(/permission/i);
+    expect(within(section('Branch protection')).getByText('0 of 1 repo has findings')).toBeTruthy();
     expect(within(section('Stale pull requests')).getByText(/not found/)).toBeTruthy();
     expect(within(section('Stale issues')).getByText(/could not be read/)).toBeTruthy();
     expect(within(section('Branch protection')).getByText(/not available/)).toBeTruthy();
+  });
+
+  test('every repo row shows its own scan age with the ISO in a title', async () => {
+    const at = '2026-12-23T10:00:00.000Z';
+    stub(() =>
+      json(
+        200,
+        body([
+          row('a', {
+            updatedAt: at,
+            runs: { status: 'ok', oldCount: 2 },
+            prs: { status: 'ok', stale: [item(1)], total: 1, more: false },
+            issues: { status: 'ok', stale: [item(2)], total: 1, more: false },
+            protection: { status: 'ok', branch: 'main', protected: false, findings: ['no-protection'] },
+          }),
+        ]),
+      ),
+    );
+    render(<HousekeepingView baseUrl="" now={NOW} />);
+    await screen.findByText(/read-only/);
+    for (const n of ['Old workflow runs', 'Stale pull requests', 'Stale issues', 'Branch protection']) {
+      const li = within(section(n)).getAllByRole('listitem')[0]!;
+      const el = within(li).getByText('scanned 2h 0m ago');
+      expect(el.getAttribute('title')).toBe(at);
+    }
   });
 
   test('HTML-like titles render as text', async () => {
@@ -201,7 +233,7 @@ describe('HousekeepingView', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Housekeeping' })));
   });
 
-  test('live region is mounted empty', () => {
+  test('has a polite live region', () => {
     stub(() => new Promise<Response>(() => {}));
     const { container } = render(<HousekeepingView baseUrl="" now={NOW} />);
     const live = container.querySelector('[aria-live]')!;

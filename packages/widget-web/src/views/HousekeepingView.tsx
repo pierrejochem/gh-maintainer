@@ -21,25 +21,33 @@ const FINDING: Record<ProtectionIssue, string> = {
   'deletion-allowed': 'Deletion allowed',
 };
 
-function Unavailable({ repo, reason }: { repo: string; reason: UnavailableReason }) {
+function Scanned({ at, now }: { at: string; now: number }) {
+  return (
+    <span className="muted" title={at}>
+      scanned {formatAgo(at, now)}
+    </span>
+  );
+}
+
+function Unavailable({ repo, reason, at, now }: { repo: string; reason: UnavailableReason; at: string; now: number }) {
   const text = REASON[reason] ?? REASON.error;
   return (
     <li>
       <span className="val-mono">{repo}</span>
-      <span className="muted" title={text}>
-        not available ({text})
-      </span>
+      <span className="muted">not available ({text})</span>
+      <Scanned at={at} now={now} />
     </li>
   );
 }
 
-function Panel({ id, title, total, children, empty }: { id: string; title: string; total?: string; children: ReactNode; empty: boolean }) {
+function Panel({ id, title, total, note, children, empty }: { id: string; title: string; total?: string; note?: string; children: ReactNode; empty: boolean }) {
   return (
-    <section className="panel" aria-labelledby={id}>
-      <h3 id={id}>
-        {title}
+    <section className="panel" aria-labelledby={`${id}-t`}>
+      <h3>
+        <span id={`${id}-t`}>{title}</span>
         {total !== undefined && <span className="hk-count muted">{total}</span>}
       </h3>
+      {note !== undefined && <p className="muted">{note}</p>}
       {empty ? <p className="empty">Nothing to report</p> : <ul className="hk-list">{children}</ul>}
     </section>
   );
@@ -50,12 +58,13 @@ type ItemKey = 'prs' | 'issues';
 function itemsPanel(rows: HousekeepingRow[], key: ItemKey, id: string, title: string, one: string, many: string, now: number) {
   const items: { repo: string; item: HousekeepingItem }[] = [];
   const unavailable: ReactNode[] = [];
+  const scanned = new Map(rows.map((r) => [r.repo, r.updatedAt]));
   let total = 0;
   let more = false;
   for (const r of rows) {
     const s: Section<{ stale: HousekeepingItem[]; total: number; more: boolean }> = r[key];
     if (s.status === 'unavailable') {
-      unavailable.push(<Unavailable key={r.repo} repo={r.repo} reason={s.reason} />);
+      unavailable.push(<Unavailable key={r.repo} repo={r.repo} reason={s.reason} at={r.updatedAt} now={now} />);
       continue;
     }
     total += s.total;
@@ -76,6 +85,7 @@ function itemsPanel(rows: HousekeepingRow[], key: ItemKey, id: string, title: st
           <span className="muted">
             #{item.number} by {item.author}, updated {formatAgo(item.updatedAt, now)}
           </span>
+          <Scanned at={scanned.get(repo) ?? ''} now={now} />
         </li>
       ))}
       {unavailable}
@@ -171,27 +181,29 @@ export function HousekeepingView({ baseUrl = '', now }: { baseUrl?: string; now:
           <Panel id="hk-runs" title="Old workflow runs" total={runTotal > 0 ? count(runTotal, 'run', 'runs') : undefined} empty={runs.length === 0}>
             {runs.map(({ r, s }) =>
               s.status === 'unavailable' ? (
-                <Unavailable key={r.repo} repo={r.repo} reason={s.reason} />
+                <Unavailable key={r.repo} repo={r.repo} reason={s.reason} at={r.updatedAt} now={now} />
               ) : (
                 <li key={r.repo}>
                   <span className="val-mono">{r.repo}</span>
                   <span>{count(s.oldCount, 'run', 'runs')}</span>
                   {s.oldestAt && <span className="muted">oldest {formatAgo(s.oldestAt, now)}</span>}
+                  <Scanned at={r.updatedAt} now={now} />
                 </li>
               ),
             )}
           </Panel>
           {itemsPanel(rows, 'prs', 'hk-prs', 'Stale pull requests', 'PR', 'PRs', now)}
           {itemsPanel(rows, 'issues', 'hk-issues', 'Stale issues', 'issue', 'issues', now)}
-          <Panel id="hk-prot" title="Branch protection" empty={prot.length === 0}>
+          <Panel id="hk-prot" title="Branch protection" note={`${prot.filter(({ s }) => s.status === 'ok').length} of ${count(rows.length, 'repo', 'repos')} ${rows.length === 1 ? 'has' : 'have'} findings`} empty={prot.length === 0}>
             {prot.map(({ r, s }) =>
               s.status === 'unavailable' ? (
-                <Unavailable key={r.repo} repo={r.repo} reason={s.reason} />
+                <Unavailable key={r.repo} repo={r.repo} reason={s.reason} at={r.updatedAt} now={now} />
               ) : (
                 <li key={r.repo}>
                   <span className="val-mono">{r.repo}</span>
                   <span className="muted">{s.branch}</span>
                   <span>{s.findings.map((f) => FINDING[f] ?? f).join(', ')}</span>
+                  <Scanned at={r.updatedAt} now={now} />
                 </li>
               ),
             )}

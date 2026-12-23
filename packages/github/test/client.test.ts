@@ -774,3 +774,59 @@ test('protectionAudit rethrows 403', async () => {
   nock(API).get(`${R}/branches/main/protection`).reply(403, { message: 'Resource not accessible by integration' });
   await expect(gh().protectionAudit('r', 'main')).rejects.toMatchObject({ status: 403 });
 });
+
+// --- housekeeping review round 1 ---
+
+test('housekeepingRuns: 422 on the last-page call (1,000 result cap) keeps the count without oldestAt', async () => {
+  nock(API)
+    .get(`${R}/actions/runs`)
+    .query((q) => q.page === undefined || q.page === '1')
+    .reply(200, { total_count: 1000, workflow_runs: [{ id: 1, created_at: '2026-10-30T00:00:00Z' }] });
+  nock(API)
+    .get(`${R}/actions/runs`)
+    .query((q) => q.page === '1000')
+    .reply(422, { message: 'Cannot access beyond the first 1000 results' });
+  expect(await gh().housekeepingRuns('r', CUTOFF)).toEqual({ count: 1000 });
+});
+
+test('housekeepingRuns: an empty last page keeps the count without oldestAt', async () => {
+  nock(API)
+    .get(`${R}/actions/runs`)
+    .query((q) => q.page === undefined || q.page === '1')
+    .reply(200, { total_count: 4, workflow_runs: [{ id: 1, created_at: '2026-10-30T00:00:00Z' }] });
+  nock(API).get(`${R}/actions/runs`).query((q) => q.page === '4').reply(200, { total_count: 4, workflow_runs: [] });
+  expect(await gh().housekeepingRuns('r', CUTOFF)).toEqual({ count: 4 });
+});
+
+test('housekeepingRuns: 403 on the first call still throws', async () => {
+  nock(API).get(`${R}/actions/runs`).query(true).reply(403, { message: 'Resource not accessible by integration' });
+  await expect(gh().housekeepingRuns('r', CUTOFF)).rejects.toMatchObject({ status: 403 });
+});
+
+test('updated_at equal to the cutoff is not stale (PRs and issues)', async () => {
+  nock(API).get(`${R}/pulls`).query(true).reply(200, [hkPull(1, 'a', CUTOFF)]);
+  nock(API).get(`${R}/issues`).query(true).reply(200, [hkPull(2, 'a', CUTOFF)]);
+  expect((await gh().housekeepingPrs('r', CUTOFF, 20)).items).toEqual([]);
+  expect((await gh().housekeepingIssues('r', CUTOFF, 20)).items).toEqual([]);
+});
+
+test('cutoff with milliseconds compares by time, not by string', async () => {
+  const cutoff = '2026-10-31T23:59:59.500Z';
+  nock(API).get(`${R}/pulls`).query(true).reply(200, [hkPull(1, 'a', '2026-10-31T23:59:59Z')]);
+  nock(API).get(`${R}/issues`).query(true).reply(200, [hkPull(2, 'a', '2026-10-31T23:59:59Z')]);
+  expect((await gh().housekeepingPrs('r', cutoff, 20)).items.map((i) => i.number)).toEqual([1]);
+  expect((await gh().housekeepingIssues('r', cutoff, 20)).items.map((i) => i.number)).toEqual([2]);
+});
+
+test('full 100-entry page with stale items sets more=true for PRs and issues', async () => {
+  const page = Array.from({ length: 100 }, (_, i) => hkPull(i + 1, 'a', '2026-01-01T00:00:00Z'));
+  nock(API).get(`${R}/pulls`).query(true).reply(200, page);
+  nock(API).get(`${R}/issues`).query(true).reply(200, page);
+  const prs = await gh().housekeepingPrs('r', CUTOFF, 20);
+  const issues = await gh().housekeepingIssues('r', CUTOFF, 20);
+  for (const o of [prs, issues]) {
+    expect(o.items).toHaveLength(20);
+    expect(o.total).toBe(100);
+    expect(o.more).toBe(true);
+  }
+});

@@ -553,26 +553,30 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       const { data } = await octokit.rest.actions.listWorkflowRunsForRepo(params);
       const count = data.total_count;
       if (count === 0) return { count: 0 };
-      const last = await octokit.rest.actions.listWorkflowRunsForRepo({ ...params, page: count });
-      const oldestAt = last.data.workflow_runs[0]?.created_at;
+      // GitHub caps `created`-filtered listings at 1,000 results: `count` may be capped, and the last page can 422.
+      const last = await orOn([422], null, async () => (await octokit.rest.actions.listWorkflowRunsForRepo({ ...params, page: count })).data);
+      const oldestAt = last?.workflow_runs[0]?.created_at;
       return oldestAt === undefined ? { count } : { count, oldestAt };
     },
 
     async housekeepingPrs(repo, cutoffIso, max) {
+      const cutoffMs = Date.parse(cutoffIso);
       const { data } = await octokit.rest.pulls.list({ ...r(repo), state: 'open', sort: 'updated', direction: 'asc', per_page: 100 });
       const stale: HousekeepingItem[] = [];
       for (const p of data) {
-        if (p.updated_at >= cutoffIso || p.draft || p.user?.login === 'dependabot[bot]') continue;
+        // Compare as times: the cutoff may carry milliseconds, GitHub's timestamps do not.
+        if (Date.parse(p.updated_at) >= cutoffMs || p.draft || p.user?.login === 'dependabot[bot]') continue;
         stale.push({ number: p.number, title: p.title, url: p.html_url, updatedAt: p.updated_at, author: p.user?.login ?? '' });
       }
       return { items: stale.slice(0, max), total: stale.length, more: data.length >= 100 };
     },
 
     async housekeepingIssues(repo, cutoffIso, max) {
+      const cutoffMs = Date.parse(cutoffIso);
       const { data } = await octokit.rest.issues.listForRepo({ ...r(repo), state: 'open', sort: 'updated', direction: 'asc', per_page: 100 });
       const stale: HousekeepingItem[] = [];
       for (const i of data) {
-        if (i.pull_request || i.updated_at >= cutoffIso) continue;
+        if (i.pull_request || Date.parse(i.updated_at) >= cutoffMs) continue;
         stale.push({ number: i.number, title: i.title, url: i.html_url, updatedAt: i.updated_at, author: i.user?.login ?? '' });
       }
       return { items: stale.slice(0, max), total: stale.length, more: data.length >= 100 };

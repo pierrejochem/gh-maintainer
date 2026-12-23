@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   findingId,
   loadConfig,
@@ -639,22 +639,19 @@ describe('runAll: security module', () => {
 });
 
 describe('runAll: trigger', () => {
-  test('run.started carries trigger manual when GHM_TRIGGER=manual, otherwise schedule', async () => {
-    const started = async () => {
-      const t = setup([]);
-      await runAll(t.deps);
-      return ofType(t.events, 'run.started')[0]?.data;
-    };
-    try {
-      vi.stubEnv('GHM_TRIGGER', 'manual');
-      expect(await started()).toMatchObject({ trigger: 'manual' });
-      vi.stubEnv('GHM_TRIGGER', 'bogus');
-      expect(await started()).toMatchObject({ trigger: 'schedule' });
-      vi.stubEnv('GHM_TRIGGER', '');
-      expect(await started()).toMatchObject({ trigger: 'schedule' });
-    } finally {
-      vi.unstubAllEnvs();
-    }
+  afterEach(() => vi.unstubAllEnvs());
+
+  test.each([
+    ['manual', 'manual'],
+    ['bogus', 'schedule'],
+    ['', 'schedule'],
+    [undefined, 'schedule'],
+  ])('GHM_TRIGGER=%j gives run.started trigger %s', async (env, expected) => {
+    if (env === undefined) vi.stubEnv('GHM_TRIGGER', undefined);
+    else vi.stubEnv('GHM_TRIGGER', env);
+    const t = setup([]);
+    await runAll(t.deps);
+    expect(ofType(t.events, 'run.started')[0]?.data).toMatchObject({ trigger: expected });
   });
 });
 

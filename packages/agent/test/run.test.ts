@@ -418,7 +418,7 @@ describe('runAll: dry run', () => {
     // The stuck PR is still reported; the stored step does not advance in dry run.
     expect(ofType(t.events, 'pr.conflict')[0]?.data).toMatchObject({ pr: 2, step: 0 });
     expect(ofType(t.events, 'action.would_delete_branch')[0]?.data).toEqual({ branch: 'old' });
-    expect(ofType(t.events, 'run.started')[0]?.data).toEqual({ dryRun: true });
+    expect(ofType(t.events, 'run.started')[0]?.data).toEqual({ dryRun: true, trigger: 'schedule' });
     // The would_* events are the record: no outcome events, nothing counted.
     expect(ofType(t.events, 'pr.merged')).toEqual([]);
     expect(ofType(t.events, 'pr.rebase_requested')).toEqual([]);
@@ -638,6 +638,26 @@ describe('runAll: security module', () => {
   });
 });
 
+describe('runAll: trigger', () => {
+  test('run.started carries trigger manual when GHM_TRIGGER=manual, otherwise schedule', async () => {
+    const started = async () => {
+      const t = setup([]);
+      await runAll(t.deps);
+      return ofType(t.events, 'run.started')[0]?.data;
+    };
+    try {
+      vi.stubEnv('GHM_TRIGGER', 'manual');
+      expect(await started()).toMatchObject({ trigger: 'manual' });
+      vi.stubEnv('GHM_TRIGGER', 'bogus');
+      expect(await started()).toMatchObject({ trigger: 'schedule' });
+      vi.stubEnv('GHM_TRIGGER', '');
+      expect(await started()).toMatchObject({ trigger: 'schedule' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('runAll: event order', () => {
   test('run.started/run.finished bracket everything; each repo is repo.started … repo.done', async () => {
     const t = setup([
@@ -647,7 +667,7 @@ describe('runAll: event order', () => {
     ]);
     const res = await runAll(t.deps);
     const ev = t.events;
-    expect(ev[0]).toEqual({ type: 'run.started', repo: undefined, data: { dryRun: false } });
+    expect(ev[0]).toEqual({ type: 'run.started', repo: undefined, data: { dryRun: false, trigger: 'schedule' } });
     expect(ev.at(-1)).toEqual({
       type: 'run.finished',
       repo: undefined,

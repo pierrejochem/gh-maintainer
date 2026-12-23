@@ -93,7 +93,10 @@ export async function runAll(deps: RunDeps): Promise<RunResult> {
   const totals: RunResult = { merged: 0, approvals: 0, branchesDeleted: 0, errors: 0, rateLimited: false };
   const finish = () => emit.emit('run.finished', undefined, { ...totals });
 
-  emit.emit('run.started', undefined, { dryRun: cfg.dryRun });
+  emit.emit('run.started', undefined, {
+    dryRun: cfg.dryRun,
+    trigger: process.env.GHM_TRIGGER === 'manual' ? 'manual' : 'schedule',
+  });
 
   let repos: RepoSummary[];
   try {

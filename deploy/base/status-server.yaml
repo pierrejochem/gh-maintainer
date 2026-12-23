@@ -10,6 +10,14 @@ spec:
     requests:
       storage: 1Gi
 ---
+# Own account (no API token mounted). The fix-console component grants it a Role and
+# turns the token mount on; the run-now component does the same for its Role.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: status-server
+  namespace: gh-maintainer
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,6 +38,7 @@ spec:
       labels:
         app: status-server
     spec:
+      serviceAccountName: status-server
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

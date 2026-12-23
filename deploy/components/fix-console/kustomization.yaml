@@ -28,9 +28,6 @@ patches:
   # patches that address the base env by index (OWNER is env/1) keep working.
   - target: { group: apps, version: v1, kind: Deployment, name: status-server }
     patch: |-
-      - op: add
-        path: /spec/template/spec/serviceAccountName
-        value: status-server
       # Needed for the Kubernetes API (pods, exec). The base turns it off.
       - op: replace
         path: /spec/template/spec/automountServiceAccountToken

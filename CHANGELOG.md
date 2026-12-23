@@ -6,6 +6,8 @@ All notable changes to gh-maintainer. The format follows
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-23
+
 ### Fixed
 
 - Approve now merges with `dependabot.mergeMethod` instead of always
@@ -243,6 +245,7 @@ First stable release.
   desktop guide, operations, troubleshooting, configuration, events and
   security reference: https://pierrejochem.github.io/gh-maintainer/
 
+[1.5.1]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.5.1
 [1.5.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.5.0
 [1.4.1]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.4.1
 [1.4.0]: https://github.com/pierrejochem/gh-maintainer/releases/tag/v1.4.0

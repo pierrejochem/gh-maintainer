@@ -13,14 +13,14 @@ function totalsLine(t: Record<string, number>): string {
   return parts.join(' · ');
 }
 
-type Detail = { status: 'loading' } | { status: 'error'; reason: string } | { status: 'ok'; data: RunDetailResponse };
+type Detail = { status: 'loading' } | { status: 'error'; reason: string } | { status: 'ok'; data: RunDetailResponse; truncated: boolean };
 
 function RunDetail({ id, baseUrl }: { id: string; baseUrl: string }) {
   const [d, setD] = useState<Detail>({ status: 'loading' });
   useEffect(() => {
     let live = true;
     void fetchRunDetail(id, { baseUrl }).then((r) => {
-      if (live) setD(r.ok ? { status: 'ok', data: r.data } : { status: 'error', reason: r.reason });
+      if (live) setD(r.ok ? { status: 'ok', data: r.data, truncated: r.truncated } : { status: 'error', reason: r.reason });
     });
     return () => {
       live = false;
@@ -63,7 +63,7 @@ function RunDetail({ id, baseUrl }: { id: string; baseUrl: string }) {
           ))}
         </ul>
       )}
-      <p className="muted">{data.events.length} events</p>
+      <p className="muted">{d.truncated ? `${data.events.length}+ events (truncated)` : `${data.events.length} events`}</p>
       {data.events.length > 0 && (
         <ul className="run-events" aria-label="Events">
           {data.events.map((e) => (

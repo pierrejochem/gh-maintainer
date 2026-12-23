@@ -269,7 +269,8 @@ export function fixSessionSocketUrl(id: string, ticket: string, location: { prot
 }
 
 export type RunsResult = { ok: true; data: RunsResponse } | { ok: false; reason: string };
-export type RunDetailResult = { ok: true; data: RunDetailResponse } | { ok: false; reason: string };
+/** `truncated`: the page cap was hit, so `data.events` is only the first part of the run. */
+export type RunDetailResult = { ok: true; data: RunDetailResponse; truncated: boolean } | { ok: false; reason: string };
 
 /** GET `path`; a non-2xx answer becomes `{ error }` from the body or `HTTP <status>`. Never throws. */
 async function getJson(path: string, opts: ApiOptions): Promise<{ ok: true; body: unknown } | { ok: false; reason: string }> {
@@ -305,6 +306,7 @@ const DETAIL_MAX_PAGES = 10;
 export async function fetchRunDetail(id: string, opts: ApiOptions = {}): Promise<RunDetailResult> {
   let detail: RunDetailResponse | undefined;
   let after = 0;
+  let truncated = false;
   for (let page = 0; page < DETAIL_MAX_PAGES; page++) {
     const r = await getJson(`/runs/${encodeURIComponent(id)}?after=${after}&limit=${DETAIL_PAGE}`, opts);
     if (!r.ok) return r;
@@ -314,6 +316,7 @@ export async function fetchRunDetail(id: string, opts: ApiOptions = {}): Promise
     const last = body.events.at(-1);
     if (body.events.length < DETAIL_PAGE || !last) break;
     after = last.id;
+    if (page === DETAIL_MAX_PAGES - 1) truncated = true;
   }
-  return { ok: true, data: detail! };
+  return { ok: true, data: detail!, truncated };
 }

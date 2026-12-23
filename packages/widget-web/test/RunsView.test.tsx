@@ -147,6 +147,68 @@ describe('RunsView detail', () => {
   });
 });
 
+describe('fetchRunDetail paging', () => {
+  const evs = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: from + i, runId: 'r1', ts: '2026-12-22T08:00:00.000Z', type: 'repo.started', repo: 'acme/api', data: {} }));
+  const body = (events: unknown[]) => ({ ...run(), events, repos: [] });
+
+  test('always-full pages stop at exactly 10 fetches and are truncated', async () => {
+    let next = 1;
+    const fn = vi.fn(async () => {
+      const e = evs(next, 200);
+      next += 200;
+      return json(200, body(e));
+    });
+    vi.stubGlobal('fetch', fn);
+    const r = await fetchRunDetail('r1');
+    expect(fn).toHaveBeenCalledTimes(10);
+    expect(r.ok && r.truncated).toBe(true);
+    expect(r.ok && r.data.events).toHaveLength(2000);
+  });
+
+  test('an empty page ends the loop, not truncated', async () => {
+    const pages = [evs(1, 200), []];
+    const fn = vi.fn(async () => json(200, body(pages.shift()!)));
+    vi.stubGlobal('fetch', fn);
+    const r = await fetchRunDetail('r1');
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(r.ok && r.truncated).toBe(false);
+    expect(r.ok && r.data.events).toHaveLength(200);
+  });
+
+  test('after advances to the last event id on each fetch', async () => {
+    const pages = [evs(10, 200), evs(500, 200), evs(900, 5)];
+    const fn = vi.fn(async () => json(200, body(pages.shift()!)));
+    vi.stubGlobal('fetch', fn);
+    await fetchRunDetail('r1');
+    const afters = fn.mock.calls.map((c) => /after=(\d+)/.exec(String((c as unknown[])[0]))![1]);
+    expect(afters).toEqual(['0', '209', '699']);
+  });
+
+  test('a mid-loop error is an error, not a partial list', async () => {
+    const pages = [() => json(200, body(evs(1, 200))), () => json(500, {})];
+    vi.stubGlobal('fetch', vi.fn(async () => pages.shift()!()));
+    expect(await fetchRunDetail('r1')).toEqual({ ok: false, reason: 'HTTP 500' });
+  });
+
+  test('RunsView shows the truncated text', async () => {
+    let next = 1;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (/\/runs\/r1/.test(String(input))) {
+          const e = evs(next, 200);
+          next += 200;
+          return json(200, body(e));
+        }
+        return json(200, { runs: [run()], nextCursor: null });
+      }),
+    );
+    render(<RunsView now={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: /finished/ }));
+    expect(await screen.findByText('2000+ events (truncated)')).toBeTruthy();
+  });
+});
+
 describe('api', () => {
   test('fetchRuns builds the query and reports errors', async () => {
     const fn = stub({ runs: [() => json(200, { runs: [], nextCursor: null }), () => json(400, { error: 'bad cursor' })] });

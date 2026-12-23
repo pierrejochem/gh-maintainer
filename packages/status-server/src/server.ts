@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import type { Db } from './db.js';
 import type { ServerInfo } from './info.js';
 import { registerRoutes, type TerminalContext } from './routes.js';
+import type { RunNowContext } from './run-now.js';
 import type { SseHub } from './sse.js';
 import { createSseHub } from './sse.js';
 
@@ -28,6 +29,8 @@ export interface BuildServerOptions {
   logStream?: NodeJS.WritableStream;
   /** Manual-fix terminal (sessions, pod exec, token). Absent: its routes answer 503. */
   terminal?: TerminalContext;
+  /** Run now (Batch API seam and CronJob). Absent: POST /run-now answers 503. */
+  runNow?: RunNowContext;
 }
 
 /** Never log credentials, whatever object they come in. */
@@ -63,6 +66,7 @@ export function buildServer(opts: BuildServerOptions): FastifyInstance {
     ...(opts.pingIntervalMs !== undefined ? { pingIntervalMs: opts.pingIntervalMs } : {}),
     ...(opts.previewNow ? { previewNow: opts.previewNow } : {}),
     ...(opts.terminal ? { terminal: opts.terminal } : {}),
+    ...(opts.runNow ? { runNow: opts.runNow } : {}),
   });
   if (opts.staticDir !== undefined) {
     void app.register(fastifyStatic, { root: resolve(opts.staticDir), index: 'index.html' });

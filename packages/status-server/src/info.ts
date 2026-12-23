@@ -1,4 +1,4 @@
-import { loadConfig, type Config, type InfoResponse, type MergeMethod } from '@ghm/core';
+import { loadConfig, type Config, type InfoCapabilities, type InfoResponse, type MergeMethod } from '@ghm/core';
 import { readFile } from 'node:fs/promises';
 
 /** Static facts about this server, plus where the agent config is mounted. */
@@ -35,8 +35,8 @@ export async function readAgentConfig(configPath?: string): Promise<{ config: Co
 }
 
 /** Builds the GET /info body. Never throws: config problems end up in `configError`. */
-export async function readInfo(info: ServerInfo): Promise<InfoResponse> {
-  const base = { version: info.version, commit: info.commit, owner: info.owner, startedAt: info.startedAt };
+export async function readInfo(info: ServerInfo, capabilities: InfoCapabilities = { runNow: false }): Promise<InfoResponse> {
+  const base = { version: info.version, commit: info.commit, owner: info.owner, startedAt: info.startedAt, capabilities };
   const read = await readAgentConfig(info.configPath);
   return 'config' in read ? { ...base, config: read.config } : { ...base, config: null, configError: read.error };
 }

@@ -6,6 +6,7 @@ import { openDb, pruneEvents } from './db.js';
 import { createFixSessions, type FixSessions } from './fix-sessions.js';
 import { createKubePods } from './kube-pods.js';
 import type { TerminalContext } from './routes.js';
+import { lazyBatchApi, parseRunNowEnv, type RunNowConfig } from './run-now.js';
 import { buildServer } from './server.js';
 import { createSseHub } from './sse.js';
 import { createPodExec, terminalEnv } from './tty.js';
@@ -62,6 +63,15 @@ if (termEnv.kind === 'enabled') {
   terminal = { token: termEnv.token, sessions, exec: createPodExec({ namespace: termEnv.namespace }) };
 }
 
+// Run now: optional, both env vars or neither.
+let runNowCfg: RunNowConfig | null;
+try {
+  runNowCfg = parseRunNowEnv(process.env);
+} catch (err) {
+  console.error(`status-server: ${(err as Error).message}`);
+  process.exit(1);
+}
+
 const db = openDb(dbPath);
 const gh = createGitHub(githubToken, owner);
 const hub = createSseHub();
@@ -72,7 +82,19 @@ const info = {
   configPath: process.env.AGENT_CONFIG_PATH || '/config/config.yaml',
   startedAt: new Date().toISOString(),
 };
-const app = buildServer({ db, eventToken, gh, hub, info, staticDir, logStream: process.stdout, ...(terminal ? { terminal } : {}) });
+const app = buildServer({
+  db,
+  eventToken,
+  gh,
+  hub,
+  info,
+  staticDir,
+  logStream: process.stdout,
+  ...(terminal ? { terminal } : {}),
+  ...(runNowCfg ? { runNow: { batch: lazyBatchApi(), cfg: runNowCfg } } : {}),
+});
+if (runNowCfg) app.log.info({ cronJob: runNowCfg.cronJob, namespace: runNowCfg.namespace }, 'run now enabled');
+else app.log.info('run now disabled (RUN_NOW_CRONJOB, RUN_NOW_NAMESPACE unset)');
 
 const prune = (): void => {
   try {

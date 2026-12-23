@@ -10,6 +10,7 @@ import type { ApprovalResult } from './approve.js';
 import { approve, GitHubCallError, reconcileApprovals, reject } from './approve.js';
 import { fileMergeMethod, readAgentConfig, readInfo, type ServerInfo } from './info.js';
 import { createPreview, PREVIEW_BODY_LIMIT, PreviewError } from './preview.js';
+import { clusterErrSummary, createManualRun, createMutex, type RunNowContext } from './run-now.js';
 import type { Db } from './db.js';
 import { RUN_EVENTS_DEFAULT_LIMIT, RUNS_DEFAULT_LIMIT } from './db.js';
 import { getConflict, getRun, getState, InvalidCursorError, listRuns, repoConflicts, lastEventId, lastLocalScan } from './db.js';
@@ -48,6 +49,8 @@ export interface RouteContext {
   previewNow?: () => number;
   /** Manual-fix terminal. Absent: disabled, its routes answer 503. */
   terminal?: TerminalContext;
+  /** Run now (creates an agent Job from the CronJob). Absent: disabled, POST /run-now answers 503. */
+  runNow?: RunNowContext;
 }
 
 export interface TerminalContext {
@@ -207,7 +210,7 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   });
 
   // UI route (behind ingress basic auth): version, owner and the live agent config, read-only.
-  app.get('/info', async () => readInfo(ctx.info));
+  app.get('/info', async () => readInfo(ctx.info, { runNow: ctx.runNow !== undefined }));
 
   app.post('/events', { onRequest: requireBearer, bodyLimit: EVENTS_BODY_LIMIT }, async (req, reply) => {
     const parsed = eventsBody.safeParse(req.body);
@@ -274,6 +277,7 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
   });
 
   registerTerminalRoutes(app, ctx, requireJson);
+  registerRunNowRoutes(app, ctx, requireJson);
 }
 
 type Hook = (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
@@ -317,6 +321,39 @@ export function sameOrigin(origin: unknown, host: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+function registerRunNowRoutes(app: FastifyInstance, ctx: RouteContext, requireJson: Hook): void {
+  const runNow = ctx.runNow;
+  if (!runNow) {
+    // onRequest: answered before any body parsing.
+    const disabled: Hook = async (_req, reply) => {
+      await reply.code(503).send({ error: 'run now disabled' });
+    };
+    app.post('/run-now', { onRequest: disabled }, async (): Promise<never> => {
+      throw new Error('run now disabled');
+    });
+    return;
+  }
+  // Unlike approve/reject a click is not idempotent and costs cluster resources: also refuse a foreign Origin.
+  const sameOriginGuard: Hook = async (req, reply) => {
+    if (!sameOrigin(req.headers.origin, req.headers.host)) await reply.code(403).send({ error: 'forbidden origin' });
+  };
+  // One lock per server: check-and-create never overlaps (single replica).
+  const mutex = createMutex();
+  app.post('/run-now', { onRequest: [requireJson, sameOriginGuard] }, async (req, reply) => {
+    let result: Awaited<ReturnType<typeof createManualRun>>;
+    try {
+      result = await createManualRun({ batch: runNow.batch, cfg: runNow.cfg, mutex, ...(runNow.now ? { now: runNow.now } : {}) });
+    } catch (err) {
+      req.log.error({ err: clusterErrSummary(err) }, 'run now failed');
+      return reply.code(502).send({ error: 'cluster error' });
+    }
+    if ('conflict' in result) return reply.code(409).send({ error: 'a run is already active', job: result.conflict });
+    req.log.info({ job: result.job }, 'run now: job created');
+    ingest(ctx.db, [{ runId: 'server', ts: new Date().toISOString(), type: 'run.requested', data: { job: result.job } }], ctx.hub.publish);
+    return reply.code(202).send({ job: result.job });
+  });
 }
 
 function registerTerminalRoutes(app: FastifyInstance, ctx: RouteContext, requireJson: Hook): void {

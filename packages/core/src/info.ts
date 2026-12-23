@@ -1,5 +1,11 @@
 import type { Config } from './config.js';
 
+/** Optional server features, as configured by env (not whether the cluster last answered). */
+export interface InfoCapabilities {
+  /** POST /run-now is enabled (RUN_NOW_CRONJOB and RUN_NOW_NAMESPACE set). */
+  runNow: boolean;
+}
+
 /** Body of the status-server's GET /info (widget "Agent config" and "About" views). */
 export interface InfoResponse {
   /** Release version ("1.2.3"), branch name ("main") or "dev" for local builds. */
@@ -14,4 +20,6 @@ export interface InfoResponse {
   config: Config | null;
   /** Why `config` is null. */
   configError?: string;
+  /** Optional features. Absent (servers before 1.6.0): all off. */
+  capabilities?: InfoCapabilities;
 }

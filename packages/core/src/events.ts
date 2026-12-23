@@ -4,6 +4,7 @@ export type EventType =
   | 'run.started'
   | 'run.finished'
   | 'run.rate_limited'
+  | 'run.requested'
   | 'repo.started'
   | 'repo.done'
   | 'repo.error'
@@ -36,6 +37,11 @@ export interface StoredEvent extends AgentEvent {
 }
 
 export type ApprovalReason = 'major' | 'manual-fix' | 'conflict-fix';
+
+/** `data` payload of a `run.requested` event (runId 'server': Run now created this Job). */
+export interface RunRequestedData {
+  job: string;
+}
 
 /** `data` payload of a `repo.findings` event. */
 export interface RepoFindingsData {

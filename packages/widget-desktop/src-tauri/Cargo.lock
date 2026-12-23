@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "ghm-widget-desktop"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "futures-util",
  "reqwest 0.12.28",
@@ -4143,7 +4143,7 @@ dependencies = [
 
 [[package]]
 name = "tray-core"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "percent-encoding",
  "serde",

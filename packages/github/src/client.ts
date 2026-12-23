@@ -553,7 +553,8 @@ export function createGitHub(token: string, owner: string, opts: CreateGitHubOpt
       const { data } = await octokit.rest.actions.listWorkflowRunsForRepo(params);
       const count = data.total_count;
       if (count === 0) return { count: 0 };
-      // GitHub caps `created`-filtered listings at 1,000 results: `count` may be capped, and the last page can 422.
+      // GitHub caps `created`-filtered listings (observed: total_count 2,500); pages past 1,000 results come back 200 with an empty list.
+      // So `oldestAt` is only known for up to 1,000 old runs. A 422 is tolerated too.
       const last = await orOn([422], null, async () => (await octokit.rest.actions.listWorkflowRunsForRepo({ ...params, page: count })).data);
       const oldestAt = last?.workflow_runs[0]?.created_at;
       return oldestAt === undefined ? { count } : { count, oldestAt };

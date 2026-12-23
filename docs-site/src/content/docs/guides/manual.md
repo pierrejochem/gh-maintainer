@@ -259,12 +259,12 @@ With the [run-now component](/gh-maintainer/guides/installation/#run-now-optiona
 
 The **Housekeeping** page (`#/housekeeping`) is a read-only report. gh-maintainer never deletes, closes or comments on anything here. Each agent run reads four things per repository and the page shows the latest result, with "scanned" and how long ago for each repository:
 
-- **Old workflow runs:** how many workflow runs are older than `housekeeping.workflowRunDays` (default 30 days) and the date of the oldest one. GitHub caps workflow-run listings that use a date filter at 1,000 results, so this count can top out at 1000.
+- **Old workflow runs:** how many workflow runs are older than `housekeeping.workflowRunDays` (default 30 days) and the date of the oldest one. GitHub caps this count (observed: 2,500), and the oldest date is only known for up to 1,000 old runs.
 - **Stale pull requests:** open pull requests without activity for `housekeeping.staleDays` (default 60 days), stalest first. Draft pull requests and pull requests opened by Dependabot are left out.
 - **Stale issues:** open issues without activity for the same `staleDays`, stalest first. Pull requests are never listed as issues.
 - **Branch protection:** an audit of the default branch. The findings are no protection, no required review, no required checks, force pushes allowed and deletion allowed.
 
-Each list shows at most `housekeeping.maxItems` entries (default 20) per section; titles are cut to 200 characters and scrubbed of secrets. The agent looks at the oldest 100 items of each kind. When that page was full, the count is shown with a plus sign, for example "20+", because more may exist. The protection section says "N of M repos have findings".
+Each list shows at most `housekeeping.maxItems` entries (default 20) per section; titles are cut to 200 characters and scrubbed of secrets. The agent looks at the oldest 100 items of each kind. A plus sign, for example "20+", appears when those 100 items include at least one stale item and the page was full, because more may exist. When all 100 oldest items are Dependabot PRs or drafts, the section shows "Nothing to report". The protection section says "N of M repos have findings".
 
 A section the token cannot read shows "not available" with a reason: access denied, not found (404) or could not be read (any other error). Other sections of the same repository still show. A branch without protection is not an error: it is reported as the finding "no protection". An empty report reads "No data yet. Run the agent once."
 

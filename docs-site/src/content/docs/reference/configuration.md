@@ -96,7 +96,7 @@ The read-only [Housekeeping page](/gh-maintainer/guides/manual/#housekeeping). I
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `housekeeping.enabled` | boolean | `true` | Scan old runs, stale pull requests and issues, and branch protection. With `false` nothing is read, and the page keeps its last rows. |
-| `housekeeping.workflowRunDays` | positive integer | `30` | Workflow runs older than this many days count as old. GitHub caps workflow-run listings that use a date filter at 1,000 results, so the count can top out at 1000. |
+| `housekeeping.workflowRunDays` | positive integer | `30` | Workflow runs older than this many days count as old. GitHub caps this count (observed: 2,500), and the oldest date is only known for up to 1,000 old runs. |
 | `housekeeping.staleDays` | positive integer | `60` | Open pull requests and issues without activity for this many days count as stale. |
 | `housekeeping.maxItems` | integer, 1 to 100 | `20` | The most pull requests and the most issues listed per repository. |
 

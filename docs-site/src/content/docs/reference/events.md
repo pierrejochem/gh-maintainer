@@ -53,11 +53,11 @@ Every event has the same envelope:
 
 | Type | When | `data` |
 |---|---|---|
-| `housekeeping.repo` | The Housekeeping module finished a repository (not sent when `housekeeping.enabled` is `false`, the repository is empty, or a rate limit interrupted it) | `runs`, `prs`, `issues`, `protection`: four sections, each `{"status": "ok", ...}` or `{"status": "unavailable", "reason": "forbidden" \| "not-found" \| "error"}` |
+| `housekeeping.repo` | The Housekeeping module finished a repository (not sent when `housekeeping.enabled` is `false`, the repository is empty, a rate limit interrupted it, or an earlier module (Dependabot, Branches, Security) failed for that repository in the same run, because Housekeeping runs after them) | `runs`, `prs`, `issues`, `protection`: four sections, each `{"status": "ok", ...}` or `{"status": "unavailable", "reason": "forbidden" \| "not-found" \| "error"}` |
 
 The `ok` sections carry these fields:
 
-- `runs`: `oldCount` (number of workflow runs older than `workflowRunDays`, at most 1000) and `oldestAt` (when known).
+- `runs`: `oldCount` (number of workflow runs older than `workflowRunDays`; GitHub caps this count, observed at 2,500) and `oldestAt` (only known when there are at most 1,000 old runs).
 - `prs` and `issues`: `stale` (list of `number`, `title`, `url`, `updatedAt`, `author`; titles cut to 200 characters), `total` (stale items found) and `more` (`true` when the page of 100 was full, so more may exist).
 - `protection`: `branch`, `protected` and `findings` (`no-protection`, `no-required-review`, `no-required-checks`, `force-push-allowed`, `deletion-allowed`).
 

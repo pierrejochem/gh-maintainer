@@ -2,6 +2,7 @@ import type { HousekeepingItem, HousekeepingResponse, HousekeepingRow, Protectio
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { fetchHousekeeping } from '../api.js';
 import { formatAgo } from '../format.js';
+import { safeHref } from '../url.js';
 
 type Page = { status: 'loading' } | { status: 'error'; reason: string } | { status: 'ok'; data: HousekeepingResponse };
 
@@ -79,9 +80,13 @@ function itemsPanel(rows: HousekeepingRow[], key: ItemKey, id: string, title: st
       {items.map(({ repo, item }) => (
         <li key={`${repo}#${item.number}`}>
           <span className="val-mono">{repo}</span>
-          <a href={item.url} target="_blank" rel="noopener">
-            {item.title}
-          </a>
+          {safeHref(item.url) ? (
+            <a href={safeHref(item.url)} target="_blank" rel="noopener noreferrer">
+              {item.title}
+            </a>
+          ) : (
+            <span>{item.title}</span>
+          )}
           <span className="muted">
             #{item.number} by {item.author}, updated {formatAgo(item.updatedAt, now)}
           </span>

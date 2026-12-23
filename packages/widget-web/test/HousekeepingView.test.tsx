@@ -109,7 +109,7 @@ describe('HousekeepingView', () => {
     const links = sec.getAllByRole('link');
     expect(links.map((l) => l.textContent)).toEqual(['Title 2', 'Title 1']);
     expect(links[0]!.getAttribute('target')).toBe('_blank');
-    expect(links[0]!.getAttribute('rel')).toBe('noopener');
+    expect(links[0]!.getAttribute('rel')).toBe('noopener noreferrer');
     expect(links[0]!.getAttribute('href')).toBe('https://github.com/acme/x/pull/2');
     expect(sec.getByText('21+ PRs')).toBeTruthy();
   });
@@ -205,6 +205,24 @@ describe('HousekeepingView', () => {
       const el = within(li).getByText('scanned 2h 0m ago');
       expect(el.getAttribute('title')).toBe(at);
     }
+  });
+
+  test('unsafe URLs are not linked: the title stays as text', async () => {
+    stub(() =>
+      json(
+        200,
+        body([
+          row('a', {
+            prs: { status: 'ok', stale: [item(1, { title: 'JS one', url: 'javascript:alert(1)' })], total: 1, more: false },
+            issues: { status: 'ok', stale: [item(2, { title: 'Data one', url: 'data:text/html,x' })], total: 1, more: false },
+          }),
+        ]),
+      ),
+    );
+    render(<HousekeepingView baseUrl="" now={NOW} />);
+    expect(await screen.findByText('JS one')).toBeTruthy();
+    expect(screen.getByText('Data one')).toBeTruthy();
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 
   test('HTML-like titles render as text', async () => {

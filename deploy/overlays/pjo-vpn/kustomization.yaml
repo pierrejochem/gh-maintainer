@@ -19,9 +19,9 @@ components:
   - ../../components/run-now
 images:
   - name: ghcr.io/pierrejochem/gh-maintainer-agent
-    newTag: "1.6.0"
+    newTag: "1.7.0"
   - name: ghcr.io/pierrejochem/gh-maintainer-status-server
-    newTag: "1.6.0"
+    newTag: "1.7.0"
 patches:
   # Full agent config: owner pierrejochem, dryRun false.
   - path: config-live.yaml

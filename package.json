@@ -1,6 +1,6 @@
 {
   "name": "gh-maintainer",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@9.15.9",
@@ -10,6 +10,12 @@
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "test:rust": "cargo test --manifest-path packages/widget-desktop/tray-core/Cargo.toml"
+  },
+  "pnpm": {
+    "overrides": {
+      "svgo>css-select": "^7.0.0",
+      "svgo>css-what": "^8.1.0"
+    }
   },
   "devDependencies": {
     "@types/node": "^26",

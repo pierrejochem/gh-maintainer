@@ -22,6 +22,7 @@ export type EventType =
   | 'branch.deleted'
   | 'finding.new'
   | 'finding.resolved'
+  | 'housekeeping.repo'
   | `action.would_${string}`;
 
 export interface AgentEvent {

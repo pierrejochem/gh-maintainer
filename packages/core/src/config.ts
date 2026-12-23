@@ -78,6 +78,15 @@ export const ConfigSchema = z.object({
     })
     .strict()
     .prefault({}),
+  housekeeping: z
+    .object({
+      enabled: z.boolean().default(true),
+      workflowRunDays: z.number().int().positive().default(30),
+      staleDays: z.number().int().positive().default(60),
+      maxItems: z.number().int().min(1).max(100).default(20),
+    })
+    .strict()
+    .prefault({}),
 }).strict();
 
 export type Config = z.infer<typeof ConfigSchema>;

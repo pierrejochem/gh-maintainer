@@ -20,6 +20,7 @@ const info: InfoResponse = {
     dependabot: { autoMergeTypes: ['patch', 'minor'], mergeMethod: 'squash', commitBumps: [], minReleaseAgeHours: 0, overrides: [], conflicts: { enabled: true, recreateAfterHours: 24, manualAfterHours: 48 } },
     branches: { staleDays: 45, keep: ['main', 'release/*'] },
     security: { localScanIntervalHours: 24 },
+    housekeeping: { enabled: true, workflowRunDays: 30, staleDays: 60, maxItems: 20 },
   },
 };
 

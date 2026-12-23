@@ -7,6 +7,7 @@ export * from './info.js';
 export * from './pattern.js';
 export * from './preview.js';
 export * from './runs.js';
+export * from './housekeeping.js';
 export * from './policy/semver.js';
 export * from './policy/conflicts.js';
 export * from './policy/dependabot.js';

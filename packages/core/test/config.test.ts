@@ -80,3 +80,22 @@ test('config parses identically after schema extraction', () => {
   expect(DependabotConfigSchema.parse(parse(yaml).dependabot)).toEqual(cfg.dependabot);
   expect(DependabotConfigSchema.parse(undefined)).toEqual(loadConfig('owner: octocat').dependabot);
 });
+
+test('housekeeping defaults when the section is absent', () => {
+  expect(loadConfig('owner: octocat').housekeeping).toEqual({
+    enabled: true,
+    workflowRunDays: 30,
+    staleDays: 60,
+    maxItems: 20,
+  });
+});
+
+test('housekeeping rejects unknown keys and out-of-range values', () => {
+  expect(() => loadConfig('owner: x\nhousekeeping: {nope: 1}')).toThrow();
+  expect(() => loadConfig('owner: x\nhousekeeping: {maxItems: 0}')).toThrow();
+  expect(() => loadConfig('owner: x\nhousekeeping: {maxItems: 101}')).toThrow();
+  expect(() => loadConfig('owner: x\nhousekeeping: {maxItems: 1.5}')).toThrow();
+  expect(() => loadConfig('owner: x\nhousekeeping: {staleDays: 0}')).toThrow();
+  expect(() => loadConfig('owner: x\nhousekeeping: {workflowRunDays: 0}')).toThrow();
+  expect(loadConfig('owner: x\nhousekeeping: {maxItems: 100, enabled: false}').housekeeping.maxItems).toBe(100);
+});
